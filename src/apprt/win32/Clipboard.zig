@@ -875,3 +875,77 @@ test "Windows clipboard private station preserves arbitrary native MIME and exac
     try t.expectEqual(@as(usize, 1), exact.contents.items.len);
     try t.expectEqualSlices(u8, foreign, exact.contents.items[0].data);
 }
+
+/// Publish one format the way an unrelated native application does: a plain
+/// HGLOBAL handed to SetClipboardData, bypassing Ghostty's own publisher.
+fn testPublishNative(format: u32, bytes: []const u8) !void {
+    if (w32.OpenClipboard(null) == 0) return error.ClipboardUnavailable;
+    defer _ = w32.CloseClipboard();
+    if (w32.EmptyClipboard() == 0) return error.ClipboardWriteFailed;
+    const mem = w32.GlobalAlloc(w32.GMEM_MOVEABLE, @max(bytes.len, 1)) orelse return error.OutOfMemory;
+    errdefer _ = w32.GlobalFree(mem);
+    const dest = w32.GlobalLock(mem) orelse return error.ClipboardWriteFailed;
+    @memcpy(dest[0..bytes.len], bytes);
+    _ = w32.GlobalUnlock(mem);
+    if (w32.SetClipboardData(format, mem) == null) return error.ClipboardWriteFailed;
+}
+
+test "Windows clipboard private station ordinary paste yields exactly the copied text" {
+    if (!privateTestStation()) return error.SkipZigTest;
+    const t = std.testing;
+    const noPaths = struct {
+        fn read(_: Allocator, _: w32.HDROP) error{}!?[]u8 {
+            return null;
+        }
+    };
+    var pool: std.heap.ArenaAllocator = .init(t.allocator);
+    defer pool.deinit();
+    const a = pool.allocator();
+    const paste: apprt.ClipboardRequest = .{ .paste = .standard };
+    const utf16 = std.unicode.utf8ToUtf16LeStringLiteral;
+
+    // Text placed by another application. Each allocation is larger than
+    // its string and holds stale units after the terminator, as producers
+    // that reuse or over-allocate buffers do. Nothing past the terminator
+    // and no carriage return of a CRLF pair may reach the terminal.
+    const stale = utf16("STALE\r\n\u{4e2d}");
+    const Foreign = struct { wide: []const u16, expected: []const u8 };
+    const foreign = [_]Foreign{
+        .{ .wide = utf16("plain"), .expected = "plain" },
+        .{ .wide = utf16("one\r\ntwo\r\n"), .expected = "one\ntwo\n" },
+        .{ .wide = utf16("lone\rcr and\nlf\r\n\r\nend"), .expected = "lone\rcr and\nlf\n\nend" },
+        .{ .wide = utf16("caf\u{e9} \u{2014} \u{201c}q\u{201d} \u{2192} \u{4e2d}\u{6587} \u{1f600}\u{a0}x\ty"), .expected = "caf\u{e9} \u{2014} \u{201c}q\u{201d} \u{2192} \u{4e2d}\u{6587} \u{1f600}\u{a0}x\ty" },
+        .{ .wide = utf16("  indented\r\n    code {\r\n    }\r\n"), .expected = "  indented\n    code {\n    }\n" },
+    };
+    for (foreign) |case| {
+        var units: std.ArrayList(u16) = .empty;
+        try units.appendSlice(a, case.wide);
+        try units.append(a, 0);
+        try units.appendSlice(a, stale);
+        try testPublishNative(w32.CF_UNICODETEXT, std.mem.sliceAsBytes(units.items));
+        const got = try read(a, null, paste, noPaths.read);
+        try t.expectEqual(@as(usize, 1), got.contents.items.len);
+        try t.expectEqualStrings("text/plain", got.contents.items[0].mime);
+        try t.expectEqualStrings(case.expected, got.contents.items[0].data);
+    }
+
+    // A legacy producer offers only CF_TEXT. Windows synthesizes the
+    // Unicode form, including its terminator.
+    try testPublishNative(1, "ansi line\r\nsecond\x00STALE");
+    const legacy = try read(a, null, paste, noPaths.read);
+    try t.expectEqual(@as(usize, 1), legacy.contents.items.len);
+    try t.expectEqualStrings("ansi line\nsecond", legacy.contents.items[0].data);
+
+    // Text copied by Ghostty itself with the default mixed format. The
+    // HTML representation must not leak into an ordinary paste.
+    const copied = "copied \u{4e2d}\u{6587} \u{1f600}\nsecond line\n\n  indented";
+    try write(t.allocator, &.{
+        .{ .mime = "text/plain", .data = copied },
+        .{ .mime = "text/html", .data = "<pre>copied <b>\u{4e2d}\u{6587}</b></pre>" },
+    });
+    const own = try read(a, null, paste, noPaths.read);
+    try t.expectEqual(@as(usize, 1), own.contents.items.len);
+    try t.expectEqualStrings("text/plain", own.contents.items[0].mime);
+    try t.expectEqualStrings(copied, own.contents.items[0].data);
+    std.debug.print("Ordinary paste returned exactly the native and Ghostty-copied text.\n", .{});
+}
