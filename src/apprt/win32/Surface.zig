@@ -1146,6 +1146,16 @@ fn completeClipboardRequestWithConfirmation(
     contents: []const terminal.clipboard.Content,
     available: []const []const u8,
 ) apprt.ClipboardReadResult {
+    return self.completeClipboardRequestWithNative(state, contents, available, Clipboard);
+}
+
+fn completeClipboardRequestWithNative(
+    self: *Surface,
+    state: apprt.ClipboardRequest,
+    contents: []const terminal.clipboard.Content,
+    available: []const []const u8,
+    comptime native: type,
+) apprt.ClipboardReadResult {
     const core_app = self.app.core_app;
     const surface_id = self.core_surface.id;
     self.core_surface.completeClipboardRequest(state, .{
@@ -1160,8 +1170,8 @@ fn completeClipboardRequestWithConfirmation(
             },
         }
         const result = switch (state) {
-            .kitty_write => |req| Clipboard.confirm(core_app.alloc, self.parent_window.hwnd, state, req.contents),
-            else => Clipboard.confirm(core_app.alloc, self.parent_window.hwnd, state, contents),
+            .kitty_write => |req| native.confirm(core_app.alloc, self.parent_window.hwnd, state, req.contents),
+            else => native.confirm(core_app.alloc, self.parent_window.hwnd, state, contents),
         };
         // The modal dialog pumps messages, including child exits.
         const cs = core_app.findSurfaceByID(surface_id) orelse {
@@ -2958,9 +2968,13 @@ pub fn handleMouseMove(self: *Surface, lparam: isize) void {
 }
 
 /// Handle WM_DROPFILES — a file (or files) was dropped onto this
-/// surface. Convert each path to UTF-8, quote if it contains
-/// whitespace, and paste into the terminal at the cursor.
+/// surface. Convert the paths to one UTF-8 string, each path
+/// double-quoted, and paste it into the terminal.
 pub fn handleDropFiles(self: *Surface, wparam: usize) void {
+    self.handleDropFilesWithNative(wparam, Clipboard);
+}
+
+fn handleDropFilesWithNative(self: *Surface, wparam: usize, comptime native: type) void {
     if (!self.core_surface_ready) return;
     const hdrop: w32.HDROP = @ptrFromInt(wparam);
     defer w32.DragFinish(hdrop);
@@ -2972,19 +2986,22 @@ pub fn handleDropFiles(self: *Surface, wparam: usize) void {
     }) orelse return;
     defer alloc.free(text);
 
-    // Send through keyCallback as text so it goes through the same
-    // path as IME/clipboard input (PTY-bound, encoding-correct).
-    _ = self.core_surface.keyCallback(.{
-        .action = .press,
-        .key = .unidentified,
-        .mods = .{},
-        .consumed_mods = .{},
-        .composing = false,
-        .utf8 = text,
-        .unshifted_codepoint = 0,
-    }) catch |err| {
-        log.err("drop-files keyCallback: {}", .{err});
-    };
+    // Paste the paths rather than sending them as a key event: the core key
+    // encoder is silent while Win32 Input Mode is set, which ConPTY requests
+    // for its sessions, so a key event would be discarded. A paste is also
+    // framed as a bracketed paste when the program asked for that.
+    //
+    // Complete it as a clipboard paste so that paste protection applies, as
+    // it does when the same paths are pasted from the clipboard: a name
+    // holding a line break is not written until the user confirms. That
+    // confirmation is modal and the surface may be closed before it returns,
+    // so `self` must not be used after this call.
+    _ = self.completeClipboardRequestWithNative(
+        .{ .paste = .standard },
+        &.{.{ .mime = "text/plain", .data = text }},
+        &.{},
+        native,
+    );
 }
 
 /// Convert the path list in an HDROP into one shell-ready UTF-8 string:
@@ -3039,7 +3056,7 @@ fn hdropPathsToUtf8(alloc: Allocator, hdrop: w32.HDROP) Allocator.Error!?[]u8 {
         // shell is on the other end: $(...) and backticks still expand
         // inside double quotes under bash/zsh/PowerShell, as does %VAR%
         // under cmd.exe. The core unsafe-paste check does not cover these
-        // (input/paste.zig isSafe only looks for \n and \x1b[201~), but
+        // (input/paste.zig isSafe only looks for line breaks and \x1b[201~), but
         // pasting never submits a line on its own.
         //
         // Separate from whatever we already appended rather than keying off
@@ -4137,5 +4154,124 @@ test "Win32 Input Mode key-downs and IME commits honor scroll-to-bottom keystrok
         term.scrollViewport(.top);
         surface.sendImeText(&.{0x4E2D});
         try testing.expectEqual(keystroke, pages.viewport == .active);
+    }
+}
+
+test "dropped file paths are pasted into a Win32 Input Mode terminal and honor paste protection" {
+    const testing = std.testing;
+    const Native = struct {
+        var decision: Clipboard.Decision = .{};
+        var asked: usize = 0;
+
+        /// Stands in for the modal paste confirmation.
+        fn confirm(_: Allocator, _: ?w32.HWND, _: apprt.ClipboardRequest, _: anytype) Clipboard.Decision {
+            asked += 1;
+            return decision;
+        }
+    };
+    const Drop = struct {
+        /// The payload of WM_DROPFILES: a DROPFILES header followed by a
+        /// double-NUL-terminated list of wide paths. handleDropFiles takes
+        /// ownership and releases it with DragFinish.
+        fn handle(paths: []const []const u8) !usize {
+            const header_len = 20; // pFiles, pt.x, pt.y, fNC, fWide
+            var units: [128]u16 = undefined;
+            var len: usize = 0;
+            for (paths) |path| {
+                len += try std.unicode.utf8ToUtf16Le(units[len..], path);
+                units[len] = 0;
+                len += 1;
+            }
+            units[len] = 0;
+            len += 1;
+            const mem = w32.GlobalAlloc(w32.GMEM_MOVEABLE, header_len + len * 2) orelse return error.OutOfMemory;
+            errdefer _ = w32.GlobalFree(mem);
+            const dest = w32.GlobalLock(mem) orelse return error.Win32Error;
+            defer _ = w32.GlobalUnlock(mem);
+            @memset(dest[0..header_len], 0);
+            std.mem.writeInt(u32, dest[0..4], header_len, .little);
+            std.mem.writeInt(u32, dest[16..20], 1, .little);
+            @memcpy(dest[header_len..][0 .. len * 2], std.mem.sliceAsBytes(units[0..len]));
+            return @intFromPtr(mem);
+        }
+    };
+
+    var core_app: @import("../../App.zig") = undefined;
+    core_app.alloc = testing.allocator;
+    core_app.surfaces = .empty;
+    defer core_app.surfaces.deinit(testing.allocator);
+    var app: App = undefined;
+    app.core_app = &core_app;
+    var window: Window = undefined;
+    window.hwnd = @ptrFromInt(0x1000);
+    const surface = try testing.allocator.create(Surface);
+    defer testing.allocator.destroy(surface);
+    surface.* = .{ .app = &app, .parent_window = &window, .core_surface_ready = true };
+    try core_app.surfaces.append(testing.allocator, surface);
+    const core_surface = &surface.core_surface;
+    core_surface.id = 1;
+    core_surface.alloc = testing.allocator;
+    core_surface.mouse = .{};
+    core_surface.keyboard = .{};
+    core_surface.pressed_key = null;
+    core_surface.inspector = null;
+    core_surface.config = try .init(testing.allocator, &.{});
+    defer core_surface.config.deinit();
+    core_surface.readonly = false;
+    core_surface.io.terminal = try terminal.Terminal.init(global.io(), testing.allocator, .{ .cols = 8, .rows = 2 });
+    defer core_surface.io.terminal.deinit(testing.allocator);
+    const term = &core_surface.io.terminal;
+    // ConPTY requests this mode for its sessions; the core key encoder is
+    // silent while it is set, so a drop must not depend on that encoder.
+    term.modes.set(.win32_input, true);
+    var mutex: std.Io.Mutex = .init;
+    core_surface.renderer_state.mutex = &mutex;
+    core_surface.renderer_thread.wakeup = try global.xev.Async.init();
+    defer core_surface.renderer_thread.wakeup.deinit();
+    core_surface.io.mailbox = try termio.Mailbox.initSPSC(testing.allocator);
+    defer core_surface.io.mailbox.deinit(testing.allocator);
+    defer while (core_surface.io.mailbox.spsc.queue.pop(global.io())) |msg| msg.deinit();
+
+    const plain: []const []const u8 = &.{ "C:\\drop\\a b.txt", "C:\\drop\\\u{4e2d}.png" };
+    const quoted = "\"C:\\drop\\a b.txt\" \"C:\\drop\\\u{4e2d}.png\"";
+    // A volume written by another system can hold a name with a line break.
+    // Unbracketed, the break would submit the text before it as a command
+    // line, so it must wait for the same confirmation as any other paste.
+    const broken: []const []const u8 = &.{"C:\\drop\\a\nb.txt"};
+    const Case = struct {
+        paths: []const []const u8,
+        bracketed: bool = false,
+        decision: Clipboard.Decision = .{},
+        asked: usize = 0,
+        expected: []const u8,
+    };
+    for ([_]Case{
+        .{ .paths = plain, .expected = quoted },
+        .{ .paths = plain, .bracketed = true, .expected = "\x1b[200~" ++ quoted ++ "\x1b[201~" },
+        // The confirmation is dismissed, denied, then allowed.
+        .{ .paths = broken, .asked = 1, .expected = "" },
+        .{ .paths = broken, .decision = .{ .button = .deny }, .asked = 1, .expected = "" },
+        .{ .paths = broken, .decision = .{ .button = .allow }, .asked = 1, .expected = "\"C:\\drop\\a\rb.txt\"" },
+        // A bracketed paste is framed, and trusted by default.
+        .{ .paths = broken, .bracketed = true, .expected = "\x1b[200~\"C:\\drop\\a\nb.txt\"\x1b[201~" },
+    }, 0..) |case, index| {
+        errdefer std.debug.print("failing drop case: {d}\n", .{index});
+        term.modes.set(.bracketed_paste, case.bracketed);
+        Native.decision = case.decision;
+        Native.asked = 0;
+        surface.handleDropFilesWithNative(try Drop.handle(case.paths), Native);
+
+        var written: std.ArrayList(u8) = .empty;
+        defer written.deinit(testing.allocator);
+        while (core_surface.io.mailbox.spsc.queue.pop(global.io())) |msg| {
+            defer msg.deinit();
+            switch (msg) {
+                .write_small => |write| try written.appendSlice(testing.allocator, write.data[0..write.len]),
+                .write_alloc => |write| try written.appendSlice(testing.allocator, write.data),
+                else => return error.UnexpectedInput,
+            }
+        }
+        try testing.expectEqualStrings(case.expected, written.items);
+        try testing.expectEqual(case.asked, Native.asked);
     }
 }
