@@ -2975,9 +2975,13 @@ pub fn handleDropFiles(self: *Surface, wparam: usize) void {
 }
 
 fn handleDropFilesWithNative(self: *Surface, wparam: usize, comptime native: type) void {
-    if (!self.core_surface_ready) return;
+    // The drop handle comes with the message, so release it on every path,
+    // including while the core surface is not ready to take a paste. A zero
+    // wParam has no handle to release.
+    if (wparam == 0) return;
     const hdrop: w32.HDROP = @ptrFromInt(wparam);
     defer w32.DragFinish(hdrop);
+    if (!self.core_surface_ready) return;
 
     const alloc = self.app.core_app.alloc;
     const text = (hdropPathsToUtf8(alloc, hdrop) catch |err| {
@@ -4157,6 +4161,31 @@ test "Win32 Input Mode key-downs and IME commits honor scroll-to-bottom keystrok
     }
 }
 
+/// The payload of WM_DROPFILES: a DROPFILES header followed by a
+/// double-NUL-terminated list of wide paths. handleDropFiles takes
+/// ownership and releases it with DragFinish.
+fn testDropHandle(paths: []const []const u8) !usize {
+    const header_len = 20; // pFiles, pt.x, pt.y, fNC, fWide
+    var units: [128]u16 = undefined;
+    var len: usize = 0;
+    for (paths) |path| {
+        len += try std.unicode.utf8ToUtf16Le(units[len..], path);
+        units[len] = 0;
+        len += 1;
+    }
+    units[len] = 0;
+    len += 1;
+    const mem = w32.GlobalAlloc(w32.GMEM_MOVEABLE, header_len + len * 2) orelse return error.OutOfMemory;
+    errdefer _ = w32.GlobalFree(mem);
+    const dest = w32.GlobalLock(mem) orelse return error.Win32Error;
+    defer _ = w32.GlobalUnlock(mem);
+    @memset(dest[0..header_len], 0);
+    std.mem.writeInt(u32, dest[0..4], header_len, .little);
+    std.mem.writeInt(u32, dest[16..20], 1, .little);
+    @memcpy(dest[header_len..][0 .. len * 2], std.mem.sliceAsBytes(units[0..len]));
+    return @intFromPtr(mem);
+}
+
 test "dropped file paths are pasted into a Win32 Input Mode terminal and honor paste protection" {
     const testing = std.testing;
     const Native = struct {
@@ -4167,32 +4196,6 @@ test "dropped file paths are pasted into a Win32 Input Mode terminal and honor p
         fn confirm(_: Allocator, _: ?w32.HWND, _: apprt.ClipboardRequest, _: anytype) Clipboard.Decision {
             asked += 1;
             return decision;
-        }
-    };
-    const Drop = struct {
-        /// The payload of WM_DROPFILES: a DROPFILES header followed by a
-        /// double-NUL-terminated list of wide paths. handleDropFiles takes
-        /// ownership and releases it with DragFinish.
-        fn handle(paths: []const []const u8) !usize {
-            const header_len = 20; // pFiles, pt.x, pt.y, fNC, fWide
-            var units: [128]u16 = undefined;
-            var len: usize = 0;
-            for (paths) |path| {
-                len += try std.unicode.utf8ToUtf16Le(units[len..], path);
-                units[len] = 0;
-                len += 1;
-            }
-            units[len] = 0;
-            len += 1;
-            const mem = w32.GlobalAlloc(w32.GMEM_MOVEABLE, header_len + len * 2) orelse return error.OutOfMemory;
-            errdefer _ = w32.GlobalFree(mem);
-            const dest = w32.GlobalLock(mem) orelse return error.Win32Error;
-            defer _ = w32.GlobalUnlock(mem);
-            @memset(dest[0..header_len], 0);
-            std.mem.writeInt(u32, dest[0..4], header_len, .little);
-            std.mem.writeInt(u32, dest[16..20], 1, .little);
-            @memcpy(dest[header_len..][0 .. len * 2], std.mem.sliceAsBytes(units[0..len]));
-            return @intFromPtr(mem);
         }
     };
 
@@ -4259,7 +4262,7 @@ test "dropped file paths are pasted into a Win32 Input Mode terminal and honor p
         term.modes.set(.bracketed_paste, case.bracketed);
         Native.decision = case.decision;
         Native.asked = 0;
-        surface.handleDropFilesWithNative(try Drop.handle(case.paths), Native);
+        surface.handleDropFilesWithNative(try testDropHandle(case.paths), Native);
 
         var written: std.ArrayList(u8) = .empty;
         defer written.deinit(testing.allocator);
@@ -4274,4 +4277,39 @@ test "dropped file paths are pasted into a Win32 Input Mode terminal and honor p
         try testing.expectEqualStrings(case.expected, written.items);
         try testing.expectEqual(case.asked, Native.asked);
     }
+}
+
+test "a file drop before the surface is ready still releases the drop handle" {
+    const testing = std.testing;
+    const Native = struct {
+        extern "kernel32" fn GlobalFlags(hMem: *anyopaque) callconv(.winapi) u32;
+        const GMEM_INVALID_HANDLE: u32 = 0x8000;
+
+        fn confirm(_: Allocator, _: ?w32.HWND, _: apprt.ClipboardRequest, _: anytype) Clipboard.Decision {
+            unreachable; // Nothing is pasted before the core surface exists.
+        }
+    };
+    const surface = try testing.allocator.create(Surface);
+    defer testing.allocator.destroy(surface);
+    // Win32 can deliver messages while the core surface is being created or
+    // destroyed. The drop handle comes with the message either way.
+    surface.* = .{ .app = undefined, .core_surface_ready = false };
+    const handle = try testDropHandle(&.{"C:\\drop\\early.txt"});
+    surface.handleDropFilesWithNative(handle, Native);
+    // DragFinish frees the handle's memory, after which Windows rejects it.
+    try testing.expectEqual(Native.GMEM_INVALID_HANDLE, Native.GlobalFlags(@ptrFromInt(handle)));
+}
+
+test "a file drop message without a drop handle is ignored" {
+    const Native = struct {
+        fn confirm(_: Allocator, _: ?w32.HWND, _: apprt.ClipboardRequest, _: anytype) Clipboard.Decision {
+            unreachable;
+        }
+    };
+    const surface = try std.testing.allocator.create(Surface);
+    defer std.testing.allocator.destroy(surface);
+    // Even on a ready surface, a zero wParam carries no handle to convert,
+    // read, or release.
+    surface.* = .{ .app = undefined, .core_surface_ready = true };
+    surface.handleDropFilesWithNative(0, Native);
 }
