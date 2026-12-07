@@ -39,10 +39,10 @@ test "normalize Windows clipboard newlines" {
 }
 
 /// CF_UNICODETEXT is supplied by another process. A malformed producer may
-/// omit the terminator; only inspect complete UTF-16 units within GlobalSize.
+/// omit the terminator or leave a stray byte after it; only inspect complete
+/// UTF-16 units within GlobalSize.
 fn boundedWindowsClipboardText(data: []align(@alignOf(u16)) const u8) ?[]const u16 {
-    if (data.len < @sizeOf(u16) or data.len % @sizeOf(u16) != 0) return null;
-    const text = std.mem.bytesAsSlice(u16, data);
+    const text = std.mem.bytesAsSlice(u16, data[0 .. data.len - data.len % @sizeOf(u16)]);
     const end = std.mem.indexOfScalar(u16, text, 0) orelse return null;
     return text[0..end];
 }
@@ -57,6 +57,15 @@ test "Windows clipboard read bounds malformed and Unicode text" {
     try testing.expect(boundedWindowsClipboardText(bytes[0..0]) == null);
     const empty = [_]u16{0};
     try testing.expectEqual(@as(usize, 0), boundedWindowsClipboardText(std.mem.sliceAsBytes(&empty)).?.len);
+
+    // An allocation sized in bytes can end in one stray byte. The complete
+    // units before it still hold the string, but only a complete unit can
+    // terminate it.
+    const stray = std.mem.sliceAsBytes(&[_]u16{ 'h', 'i', 0, 'x' });
+    const text_before_stray = boundedWindowsClipboardText(stray[0..7]) orelse return error.ExpectedText;
+    try testing.expectEqualSlices(u16, &.{ 'h', 'i' }, text_before_stray);
+    const half_terminator = std.mem.sliceAsBytes(&[_]u16{ 'h', 'i', 0 });
+    try testing.expect(boundedWindowsClipboardText(half_terminator[0..5]) == null);
 
     const unicode = std.unicode.utf8ToUtf16LeStringLiteral("one\r\n\u{4e2d}\u{1f600}");
     const text = boundedWindowsClipboardText(std.mem.sliceAsBytes(unicode[0 .. unicode.len + 1])).?;
@@ -928,6 +937,17 @@ test "Windows clipboard private station ordinary paste yields exactly the copied
         try t.expectEqualStrings("text/plain", got.contents.items[0].mime);
         try t.expectEqualStrings(case.expected, got.contents.items[0].data);
     }
+
+    // A producer that sizes its allocation in bytes can leave one stray byte
+    // after the terminated string. The text before it is still pasted.
+    const before_stray = utf16("odd\r\nsize");
+    var odd: std.ArrayList(u8) = .empty;
+    try odd.appendSlice(a, std.mem.sliceAsBytes(before_stray[0 .. before_stray.len + 1]));
+    try odd.append(a, 0xab);
+    try testPublishNative(w32.CF_UNICODETEXT, odd.items);
+    const odd_paste = try read(a, null, paste, noPaths.read);
+    try t.expectEqual(@as(usize, 1), odd_paste.contents.items.len);
+    try t.expectEqualStrings("odd\nsize", odd_paste.contents.items[0].data);
 
     // A legacy producer offers only CF_TEXT. Windows synthesizes the
     // Unicode form, including its terminator.
