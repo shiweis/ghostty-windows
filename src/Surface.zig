@@ -3180,9 +3180,34 @@ pub fn keyCallback(
             .alloc => |v| .{ .write_alloc = v },
         }, .unlocked);
     } else {
-        // No valid request means that we didn't encode anything. In Win32
-        // Input Mode that is because the apprt encodes the key itself.
-        return if (self.win32InputMode()) .unencoded else .ignored;
+        // No valid request means that we didn't encode anything.
+        if (!self.win32InputMode()) return .ignored;
+
+        // In Win32 Input Mode that is because the apprt encodes the key
+        // itself and writes it, so a keypress other than a modifier is
+        // typing, as an encoded one is. A key-up is not: the apprt writes
+        // key-ups as well, but the legacy encoding sends none, and the
+        // key-up of the key that ended the child must not close a surface
+        // that wait-after-command keeps open.
+        if (event.action == .release or event.key.modifier()) return .unencoded;
+
+        if (self.child_exited) {
+            self.close();
+            return .closed;
+        }
+
+        // The apprt scrolls to the bottom when it writes the key (see
+        // scrollToBottomOnKeystroke).
+        if (self.config.selection_clear_on_typing or
+            event.key == .escape)
+        {
+            self.renderer_state.mutex.lockUncancelable(global.io());
+            defer self.renderer_state.mutex.unlock(global.io());
+            try self.setSelection(null);
+            try self.queueRender();
+        }
+
+        return .unencoded;
     }
 
     // If our event is any keypress that isn't a modifier and we generated
@@ -7385,6 +7410,171 @@ test "Surface double-click selection survives stationary motion and still drags"
             try testing.expectEqualStrings(if (case.kind == .word) "tail" else "//example.test/path", selected);
         }
     }
+}
+
+/// Test fixture: a core surface in Win32 Input Mode (DEC mode 9001), which
+/// ConPTY requests for every session, so keyCallback leaves keys for the
+/// Win32 runtime to encode and write. The runtime surface has no window
+/// unless a test gives it one, and keyCallback reads no real key state.
+const Win32InputModeKeyTest = struct {
+    const alloc = std.testing.allocator;
+
+    core_app: App,
+    app: apprt.runtime.App,
+    mutex: std.Io.Mutex,
+    rt_surface: *apprt.runtime.Surface,
+
+    fn init(self: *Win32InputModeKeyTest) !void {
+        self.core_app = undefined;
+        self.core_app.alloc = alloc;
+        // Closing a surface looks it up here by ID.
+        self.core_app.surfaces = .empty;
+        self.app = undefined;
+        self.app.core_app = &self.core_app;
+        self.mutex = .init;
+
+        const rt_surface = try alloc.create(apprt.runtime.Surface);
+        errdefer alloc.destroy(rt_surface);
+        rt_surface.* = .{ .app = &self.app, .core_surface_ready = true };
+        const surface = &rt_surface.core_surface;
+        surface.id = 1;
+        surface.alloc = alloc;
+        surface.rt_app = &self.app;
+        surface.rt_surface = rt_surface;
+        surface.mouse = .{};
+        surface.keyboard = .{};
+        surface.pressed_key = null;
+        surface.inspector = null;
+        surface.child_exited = false;
+        surface.readonly = false;
+        surface.config = try .init(alloc, &.{});
+        errdefer surface.config.deinit();
+        surface.io.terminal = try terminal.Terminal.init(global.io(), alloc, .{ .cols = 8, .rows = 2 });
+        errdefer surface.io.terminal.deinit(alloc);
+        surface.io.terminal.modes.set(.win32_input, true);
+        surface.renderer_state = .{ .mutex = &self.mutex, .terminal = &surface.io.terminal };
+        surface.renderer_thread.wakeup = try global.xev.Async.init();
+        errdefer surface.renderer_thread.wakeup.deinit();
+        surface.io.mailbox = try termio.Mailbox.initSPSC(alloc);
+        self.rt_surface = rt_surface;
+    }
+
+    fn deinit(self: *Win32InputModeKeyTest) void {
+        const surface = self.core();
+        while (surface.io.mailbox.spsc.queue.pop(global.io())) |msg| msg.deinit();
+        surface.io.mailbox.deinit(alloc);
+        surface.renderer_thread.wakeup.deinit();
+        surface.io.terminal.deinit(alloc);
+        surface.config.deinit();
+        self.core_app.surfaces.deinit(alloc);
+        alloc.destroy(self.rt_surface);
+    }
+
+    fn core(self: *Win32InputModeKeyTest) *Surface {
+        return &self.rt_surface.core_surface;
+    }
+
+    /// Deliver a key as the Win32 runtime does in this mode: no text.
+    fn key(self: *Win32InputModeKeyTest, k: input.Key, action: input.Action) !InputEffect {
+        return self.core().keyCallback(.{
+            .action = action,
+            .key = k,
+            .unshifted_codepoint = k.codepoint() orelse 0,
+        });
+    }
+};
+
+test "Win32 Input Mode key-downs clear the selection like typed keys" {
+    const build_config = @import("build_config.zig");
+    if (comptime build_config.app_runtime != .win32 or build_config.artifact != .exe)
+        return error.SkipZigTest;
+
+    const testing = std.testing;
+    const Case = struct {
+        clear_on_typing: bool = true,
+        key: input.Key = .key_a,
+        action: input.Action = .press,
+        clears: bool,
+    };
+    for ([_]Case{
+        // Typing is a key-down of any key other than a modifier.
+        .{ .clears = true },
+        .{ .action = .repeat, .clears = true },
+        .{ .key = .meta_left, .clears = false },
+        // This mode also writes key-ups, but a key-up is not typing, and
+        // the legacy encoding sends none.
+        .{ .action = .release, .clears = false },
+        // Escape clears the selection even when typing does not.
+        .{ .clear_on_typing = false, .clears = false },
+        .{ .clear_on_typing = false, .key = .escape, .clears = true },
+    }) |case| {
+        errdefer std.debug.print("failing case: {any}\n", .{case});
+        var t: Win32InputModeKeyTest = undefined;
+        try t.init();
+        defer t.deinit();
+        const surface = t.core();
+        surface.config.selection_clear_on_typing = case.clear_on_typing;
+        const screen = surface.io.terminal.screens.active;
+        try screen.select(terminal.Selection.init(
+            screen.pages.pin(.{ .active = .{ .x = 0, .y = 0 } }).?,
+            screen.pages.pin(.{ .active = .{ .x = 3, .y = 0 } }).?,
+            false,
+        ));
+
+        // The key still reaches the program: the Win32 runtime writes it.
+        try testing.expectEqual(InputEffect.unencoded, try t.key(case.key, case.action));
+        try testing.expectEqual(case.clears, screen.selection == null);
+        try testing.expect(surface.io.mailbox.spsc.queue.pop(global.io()) == null);
+    }
+}
+
+test "a Win32 Input Mode key-down closes the surface after the child exits" {
+    const build_config = @import("build_config.zig");
+    if (comptime build_config.app_runtime != .win32 or build_config.artifact != .exe)
+        return error.SkipZigTest;
+
+    const testing = std.testing;
+    const w32 = @import("apprt/win32/win32.zig");
+    // The runtime asks this message-only window to close the surface.
+    const hwnd = w32.CreateWindowExW(
+        0,
+        std.unicode.utf8ToUtf16LeStringLiteral("STATIC"),
+        std.unicode.utf8ToUtf16LeStringLiteral(""),
+        0,
+        0,
+        0,
+        0,
+        0,
+        w32.HWND_MESSAGE,
+        null,
+        null,
+        null,
+    ) orelse return error.Win32Error;
+    defer _ = w32.DestroyWindow(hwnd);
+
+    var t: Win32InputModeKeyTest = undefined;
+    try t.init();
+    defer t.deinit();
+    t.rt_surface.hwnd = hwnd;
+    try t.core_app.surfaces.append(testing.allocator, t.rt_surface);
+    const surface = t.core();
+
+    // wait-after-command keeps the surface open when the child exits, as
+    // the Win32 runtime's dialog for an abnormal exit does.
+    surface.config.wait_after_command = true;
+    surface.childExited(.{ .exit_code = 0, .runtime_ms = std.time.ms_per_min });
+    try testing.expect(surface.child_exited);
+
+    // Neither a key-up, such as that of the key that ended the program,
+    // nor a modifier key closes it.
+    var msg: w32.MSG = undefined;
+    try testing.expectEqual(InputEffect.unencoded, try t.key(.enter, .release));
+    try testing.expectEqual(InputEffect.unencoded, try t.key(.meta_left, .press));
+    try testing.expectEqual(@as(i32, 0), w32.PeekMessageW(&msg, hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_REMOVE));
+
+    // Any other key-down closes it, as an encoded keypress does.
+    try testing.expectEqual(InputEffect.closed, try t.key(.key_a, .press));
+    try testing.expect(w32.PeekMessageW(&msg, hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_REMOVE) != 0);
 }
 
 test "Mouse.click_state holds every button" {

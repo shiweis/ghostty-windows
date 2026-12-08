@@ -2643,9 +2643,11 @@ fn handleKeyEventWithNative(
             };
         }
 
-        // Check keybindings for non-modifier keys (Ctrl+Shift+C, etc.).
-        // Modifier-only keys never have bindings, and sending them
-        // through keyCallback would clear the selection.
+        // Non-modifier keys go through keyCallback first. It performs
+        // their bindings (Ctrl+Shift+C, etc.), and for a key-down it
+        // leaves unencoded it clears the selection, or closes the surface
+        // once the child exited, as for any typed key. Modifier keys skip
+        // it and are written as they are.
         if (!key.modifier()) {
             const actual_action_w32 = if (action == .press and (lparam & (1 << 30)) != 0)
                 input.Action.repeat
