@@ -945,6 +945,14 @@ test "Windows clipboard private station ordinary paste yields exactly the copied
     try odd.appendSlice(a, std.mem.sliceAsBytes(before_stray[0 .. before_stray.len + 1]));
     try odd.append(a, 0xab);
     try testPublishNative(w32.CF_UNICODETEXT, odd.items);
+    {
+        // GlobalSize may report more than was allocated. Only a block that a
+        // reader sees ending in the stray byte exercises it.
+        try t.expect(w32.OpenClipboard(null) != 0);
+        defer _ = w32.CloseClipboard();
+        const raw = w32.GetClipboardData(w32.CF_UNICODETEXT) orelse return error.TestUnexpectedResult;
+        try t.expectEqual(odd.items.len, w32.GlobalSize(raw));
+    }
     const odd_paste = try read(a, null, paste, noPaths.read);
     try t.expectEqual(@as(usize, 1), odd_paste.contents.items.len);
     try t.expectEqualStrings("odd\nsize", odd_paste.contents.items[0].data);

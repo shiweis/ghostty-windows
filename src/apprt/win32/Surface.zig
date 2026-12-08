@@ -4457,9 +4457,9 @@ test "Win32 Input Mode key-downs and IME commits honor scroll-to-bottom keystrok
 }
 
 /// The payload of WM_DROPFILES: a DROPFILES header followed by a
-/// double-NUL-terminated list of wide paths. handleDropFiles takes
-/// ownership and releases it with DragFinish.
-fn testDropHandle(paths: []const []const u8) !usize {
+/// double-NUL-terminated list of wide paths. Whoever receives the message
+/// takes ownership and releases it with DragFinish.
+pub fn testDropHandle(paths: []const []const u8) !usize {
     const header_len = 20; // pFiles, pt.x, pt.y, fNC, fWide
     var units: [128]u16 = undefined;
     var len: usize = 0;
@@ -4586,8 +4586,10 @@ test "a file drop before the surface is ready still releases the drop handle" {
     };
     const surface = try testing.allocator.create(Surface);
     defer testing.allocator.destroy(surface);
-    // Win32 can deliver messages while the core surface is being created or
-    // destroyed. The drop handle comes with the message either way.
+    // Win32 can deliver messages while the core surface is being created,
+    // and the drop handle comes with the message all the same. Teardown
+    // detaches the HWND instead, so its drops never reach this handler; the
+    // window procedure releases them (see the drop tests in App.zig).
     surface.* = .{ .app = undefined, .core_surface_ready = false };
     const handle = try testDropHandle(&.{"C:\\drop\\early.txt"});
     surface.handleDropFilesWithNative(handle, Native);

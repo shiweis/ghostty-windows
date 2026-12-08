@@ -2296,14 +2296,14 @@ fn surfaceWndProc(
     const surface: *Surface = if (userdata != 0)
         @ptrFromInt(@as(usize, @bitCast(userdata)))
     else
-        return w32.DefWindowProcW(hwnd, msg, wparam, lparam);
+        return unownedSurfaceWndProc(hwnd, msg, wparam, lparam);
 
     // Guard: verify this is a surface window or one of its popups.
     const is_surface_window = surface.hwnd != null and surface.hwnd.? == hwnd;
     const is_search_popup = surface.search_hwnd != null and surface.search_hwnd.? == hwnd;
     const is_palette_popup = surface.palette_hwnd != null and surface.palette_hwnd.? == hwnd;
     if (!is_surface_window and !is_search_popup and !is_palette_popup)
-        return w32.DefWindowProcW(hwnd, msg, wparam, lparam);
+        return unownedSurfaceWndProc(hwnd, msg, wparam, lparam);
 
     if (is_surface_window and surface.core_surface_ready) switch (msg) {
         w32.WM_KEYDOWN,
@@ -2370,6 +2370,9 @@ fn surfaceWndProc(
                 surface.cancelOpaquePresentationFallback();
                 surface.hwnd = null;
                 surface.core_surface_ready = false;
+                // The window is detached first, so a message dispatched
+                // while the queue is read takes the unowned path.
+                releaseQueuedDrops(hwnd);
             } else {
                 surface.popupDestroyed(hwnd);
             }
@@ -2656,6 +2659,34 @@ fn surfaceWndProc(
         },
 
         else => return w32.DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// A terminal HWND that no live Surface owns. A released pane keeps its
+/// hidden HWND until its window is destroyed, and a pane whose HWND is
+/// replaced detaches the old one before destroying it. Drops can still be
+/// queued for either.
+fn unownedSurfaceWndProc(hwnd: w32.HWND, msg: u32, wparam: usize, lparam: isize) isize {
+    switch (msg) {
+        // The receiver owns the drop handle, and DefWindowProcW does not
+        // release it.
+        w32.WM_DROPFILES => {
+            if (wparam != 0) w32.DragFinish(@ptrFromInt(wparam));
+            return 0;
+        },
+        w32.WM_DESTROY => releaseQueuedDrops(hwnd),
+        else => {},
+    }
+    return w32.DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+/// Destroying a window discards the messages still queued for it, but not
+/// the drop handle a queued WM_DROPFILES carries. Release those first, as
+/// discardPendingOpenUrls does for posted URL requests.
+fn releaseQueuedDrops(hwnd: w32.HWND) void {
+    var msg: w32.MSG = undefined;
+    while (w32.PeekMessageW(&msg, hwnd, w32.WM_DROPFILES, w32.WM_DROPFILES, w32.PM_REMOVE) != 0) {
+        if (msg.wParam != 0) w32.DragFinish(@ptrFromInt(msg.wParam));
     }
 }
 
@@ -3190,6 +3221,106 @@ test "injected Unicode text reaches the program as UTF-8 outside Win32 Input Mod
     t.surface.core_surface.readonly = true;
     try t.postPacket(0x4E2D);
     try t.expectInput("");
+}
+
+/// Hidden terminal HWNDs whose class routes to the real surfaceWndProc, with
+/// no renderer behind them, for tests that dispatch file drops.
+const TerminalWndProcTest = struct {
+    /// Returns GMEM_INVALID_HANDLE once DragFinish has freed a drop handle.
+    extern "kernel32" fn GlobalFlags(hMem: *anyopaque) callconv(.winapi) u32;
+    const GMEM_INVALID_HANDLE: u32 = 0x8000;
+
+    fn register(class: [*:0]const u16) !w32.HINSTANCE {
+        const instance = w32.GetModuleHandleW(null) orelse return error.Win32Error;
+        if (w32.RegisterClassExW(&.{
+            .cbSize = @sizeOf(w32.WNDCLASSEXW),
+            .style = 0,
+            .lpfnWndProc = &surfaceWndProc,
+            .cbClsExtra = 0,
+            .cbWndExtra = 0,
+            .hInstance = instance,
+            .hIcon = null,
+            .hCursor = null,
+            .hbrBackground = null,
+            .lpszMenuName = null,
+            .lpszClassName = class,
+            .hIconSm = null,
+        }) == 0) return error.Win32Error;
+        return instance;
+    }
+
+    fn create(class: [*:0]const u16, style: u32, parent: ?w32.HWND, instance: w32.HINSTANCE) !w32.HWND {
+        return w32.CreateWindowExW(0, class, std.unicode.utf8ToUtf16LeStringLiteral(""), style, 0, 0, 1, 1, parent, null, instance, null) orelse error.Win32Error;
+    }
+};
+
+test "a file drop on a terminal window that no live surface owns releases its drop handle" {
+    const testing = std.testing;
+    const Proc = TerminalWndProcTest;
+    const class = std.unicode.utf8ToUtf16LeStringLiteral("GhosttyOrphanDropTest");
+    const instance = try Proc.register(class);
+    defer _ = w32.UnregisterClassW(class, instance);
+    const container = try Proc.create(std.unicode.utf8ToUtf16LeStringLiteral("STATIC"), 0, null, instance);
+    defer _ = w32.DestroyWindow(container);
+    const terminal = try Proc.create(class, w32.WS_CHILD, container, instance);
+    defer _ = w32.SetWindowLongPtrW(terminal, w32.GWLP_USERDATA, 0);
+    const other = try testing.allocator.create(Surface);
+    defer testing.allocator.destroy(other);
+    other.* = .{ .app = undefined };
+
+    // Releasing a pane clears GWLP_USERDATA but keeps its hidden HWND until
+    // the window is destroyed, so a drop queued behind the pane's WM_CLOSE is
+    // dispatched after its surface is gone. A surface that does not own the
+    // HWND does not take a drop either. Each drop handle comes with its
+    // message, and DefWindowProcW does not release it.
+    for ([_]isize{ 0, @bitCast(@intFromPtr(other)) }) |userdata| {
+        _ = w32.SetWindowLongPtrW(terminal, w32.GWLP_USERDATA, userdata);
+        const handle = try Surface.testDropHandle(&.{"C:\\drop\\late.txt"});
+        try testing.expect(w32.PostMessageW(terminal, w32.WM_DROPFILES, handle, 0) != 0);
+        var msg: w32.MSG = undefined;
+        try testing.expect(w32.PeekMessageW(&msg, terminal, w32.WM_DROPFILES, w32.WM_DROPFILES, w32.PM_REMOVE) != 0);
+        _ = w32.DispatchMessageW(&msg);
+        try testing.expectEqual(Proc.GMEM_INVALID_HANDLE, Proc.GlobalFlags(@ptrFromInt(handle)));
+    }
+}
+
+test "destroying a terminal window releases file drops still queued for it" {
+    const testing = std.testing;
+    const Proc = TerminalWndProcTest;
+    const class = std.unicode.utf8ToUtf16LeStringLiteral("GhosttyQueuedDropTest");
+    const instance = try Proc.register(class);
+    defer _ = w32.UnregisterClassW(class, instance);
+    var app: App = .{ .core_app = undefined, .config = undefined, .hinstance = instance };
+    const surface = try testing.allocator.create(Surface);
+    defer testing.allocator.destroy(surface);
+    surface.* = .{ .app = &app };
+
+    // Destroying a window discards the messages still queued for it, with
+    // the drop handles they carry. Closing a window destroys the hidden
+    // HWNDs of the panes it has released along with it, replacing a pane's
+    // HWND destroys the old one alone, and a live pane can lose its HWND.
+    const Case = enum { with_window, alone, live };
+    for ([_]Case{ .with_window, .alone, .live }) |case| {
+        errdefer std.debug.print("failing queued drop case: {s}\n", .{@tagName(case)});
+        const container = try Proc.create(std.unicode.utf8ToUtf16LeStringLiteral("STATIC"), 0, null, instance);
+        var container_alive = true;
+        defer if (container_alive) {
+            _ = w32.DestroyWindow(container);
+        };
+        const terminal = try Proc.create(class, w32.WS_CHILD, container, instance);
+        if (case == .live) {
+            surface.hwnd = terminal;
+            _ = w32.SetWindowLongPtrW(terminal, w32.GWLP_USERDATA, @bitCast(@intFromPtr(surface)));
+        }
+        const handle = try Surface.testDropHandle(&.{"C:\\drop\\queued.txt"});
+        try testing.expect(w32.PostMessageW(terminal, w32.WM_DROPFILES, handle, 0) != 0);
+        const destroyed = if (case == .with_window) container else terminal;
+        try testing.expect(w32.DestroyWindow(destroyed) != 0);
+        container_alive = destroyed != container;
+        try testing.expectEqual(Proc.GMEM_INVALID_HANDLE, Proc.GlobalFlags(@ptrFromInt(handle)));
+    }
+    // Releasing the drops leaves the live pane's own teardown in place.
+    try testing.expect(surface.hwnd == null);
 }
 
 test "export terminal IO requires a surface target" {
