@@ -4119,14 +4119,26 @@ test "Win32 modifier releases clear link hover without changing selection or inp
 
 test "read-only blocks native keyboard character and IME input" {
     const testing = std.testing;
+    // The keyboard for this test: no key is held, no lock key is on, and
+    // Enter translates to "\r". SetKeyboardState cannot hold the real one in
+    // that state: GetKeyState first updates every key that had an event
+    // anywhere on the desktop since the thread's last read.
     const Native = struct {
-        extern "user32" fn SetKeyboardState(state: *const [256]u8) callconv(.winapi) i32;
+        fn GetKeyState(_: i32) i16 {
+            return 0;
+        }
+
+        fn GetKeyboardState(keys: *[256]u8) i32 {
+            @memset(keys, 0);
+            return 1;
+        }
+
+        fn ToUnicode(vk: u32, _: u32, _: *const [256]u8, text: [*]u16, _: i32, _: u32) i32 {
+            if (vk != w32.VK_RETURN) return 0;
+            text[0] = '\r';
+            return 1;
+        }
     };
-    var saved_keys: [256]u8 = undefined;
-    if (w32.GetKeyboardState(&saved_keys) == 0) return error.Win32Error;
-    defer _ = Native.SetKeyboardState(&saved_keys);
-    const keys: [256]u8 = @splat(0);
-    if (Native.SetKeyboardState(&keys) == 0) return error.Win32Error;
 
     var core_app: @import("../../App.zig") = undefined;
     core_app.alloc = testing.allocator;
@@ -4146,14 +4158,14 @@ test "read-only blocks native keyboard character and IME input" {
     core_surface.io.mailbox = try termio.Mailbox.initSPSC(testing.allocator);
     defer core_surface.io.mailbox.deinit(testing.allocator);
 
-    // Only this thread's keyboard state changes. The real native emitters
-    // run without an HWND, renderer, child process, or global input.
+    // The real native emitters read the fake keyboard and run without an
+    // HWND, renderer, child process, or global input.
     for ([_]bool{ true, false }) |readonly| {
         core_surface.readonly = readonly;
-        surface.sendWin32InputEvent(w32.VK_RETURN, (28 << 16) | 1, .press);
-        surface.sendWin32InputEvent(w32.VK_RETURN, (28 << 16) | 1, .release);
-        surface.handleKeyEvent(w32.VK_CONTROL, (29 << 16) | 1, .press);
-        surface.handleKeyEvent(w32.VK_CONTROL, (29 << 16) | 1, .release);
+        surface.sendWin32InputEventWithNative(w32.VK_RETURN, (28 << 16) | 1, .press, Native);
+        surface.sendWin32InputEventWithNative(w32.VK_RETURN, (28 << 16) | 1, .release, Native);
+        surface.handleKeyEventWithNative(w32.VK_CONTROL, (29 << 16) | 1, .press, Native);
+        surface.handleKeyEventWithNative(w32.VK_CONTROL, (29 << 16) | 1, .release, Native);
         surface.sendWin32CharEvent('x');
         surface.sendImeText(&.{ 0x4E2D, 0xD83D, 0xDE00 });
 
@@ -4377,14 +4389,25 @@ test "a Unicode packet injected while a typed key is down is new text" {
 
 test "Win32 Input Mode key-downs and IME commits honor scroll-to-bottom keystroke" {
     const testing = std.testing;
+    // The keyboard for this test, independent of the desktop's: no key is
+    // held, no lock key is on, and Enter translates to "\r". See "read-only
+    // blocks native keyboard character and IME input" for why it is a fake.
     const Native = struct {
-        extern "user32" fn SetKeyboardState(state: *const [256]u8) callconv(.winapi) i32;
+        fn GetKeyState(_: i32) i16 {
+            return 0;
+        }
+
+        fn GetKeyboardState(keys: *[256]u8) i32 {
+            @memset(keys, 0);
+            return 1;
+        }
+
+        fn ToUnicode(vk: u32, _: u32, _: *const [256]u8, text: [*]u16, _: i32, _: u32) i32 {
+            if (vk != w32.VK_RETURN) return 0;
+            text[0] = '\r';
+            return 1;
+        }
     };
-    var saved_keys: [256]u8 = undefined;
-    if (w32.GetKeyboardState(&saved_keys) == 0) return error.Win32Error;
-    defer _ = Native.SetKeyboardState(&saved_keys);
-    const keys: [256]u8 = @splat(0);
-    if (Native.SetKeyboardState(&keys) == 0) return error.Win32Error;
 
     var core_app: @import("../../App.zig") = undefined;
     core_app.alloc = testing.allocator;
@@ -4420,11 +4443,11 @@ test "Win32 Input Mode key-downs and IME commits honor scroll-to-bottom keystrok
 
         // Releases and modifier key-downs never move the viewport.
         term.scrollViewport(.top);
-        surface.handleKeyEvent(w32.VK_RETURN, (28 << 16) | 1, .release);
-        surface.handleKeyEvent(w32.VK_SHIFT, (42 << 16) | 1, .press);
+        surface.handleKeyEventWithNative(w32.VK_RETURN, (28 << 16) | 1, .release, Native);
+        surface.handleKeyEventWithNative(w32.VK_SHIFT, (42 << 16) | 1, .press, Native);
         try testing.expect(pages.viewport != .active);
 
-        surface.handleKeyEvent(w32.VK_RETURN, (28 << 16) | 1, .press);
+        surface.handleKeyEventWithNative(w32.VK_RETURN, (28 << 16) | 1, .press, Native);
         try testing.expectEqual(keystroke, pages.viewport == .active);
 
         term.scrollViewport(.top);
