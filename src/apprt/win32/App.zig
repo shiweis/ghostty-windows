@@ -2357,8 +2357,9 @@ pub fn surfaceWndProc(
         w32.WM_CLOSE => {
             // Posted by Surface.requestClose to defer destruction to the
             // message loop. This is the safe place to call closeSplitSurface
-            // (outside of core_surface callbacks), unless a key binding's
-            // modal loop dispatched it (see Surface.deferClose).
+            // (outside of core_surface callbacks), unless a modal loop that a
+            // key binding or a click opened dispatched it (see
+            // Surface.deferClose).
             if (surface.deferClose()) return 0;
             surface.parent_window.closeSplitSurface(surface);
             return 0;

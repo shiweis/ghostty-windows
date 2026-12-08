@@ -241,11 +241,12 @@ ref_count: u32 = 0,
 /// so it must never be freed.
 leaked: bool = false,
 
-/// Key events being delivered to the core surface (see deliverKeyEvent),
-/// including those a modal loop dispatches while a binding runs.
-key_event_depth: u32 = 0,
+/// Input events being delivered to the core surface (see deliverKeyEvent
+/// and deliverMouseButton), including those a modal loop dispatches while
+/// one is handled.
+input_event_depth: u32 = 0,
 
-/// A close was requested while a key event was being delivered. It is
+/// A close was requested while an input event was being delivered. It is
 /// requested again once that event has been handled (see deferClose).
 close_pending: bool = false,
 
@@ -1099,15 +1100,27 @@ fn requestCloseWithNative(self: *Surface, comptime native: type) void {
     if (self.hwnd) |hwnd| _ = native.PostMessageW(hwnd, w32.WM_CLOSE, 0, 0);
 }
 
-/// Defer closing this pane while a key event is being delivered to the core,
-/// and return whether it was deferred. A binding can open a modal loop, like
-/// the unsafe paste confirmation, which dispatches the messages that close
-/// panes. The core and the key handlers still use the pane after the
-/// binding returns, so deliverKeyEvent requests the close again afterwards.
+/// Defer closing this pane while an input event is being delivered to the
+/// core, and return whether it was deferred. A key binding or a click can
+/// open a modal loop, like the unsafe paste confirmation, which dispatches
+/// the messages that close panes. The core and the input handlers still use
+/// the pane after the loop returns, so endInputEvent requests the close
+/// again afterwards.
 pub fn deferClose(self: *Surface) bool {
-    if (self.key_event_depth == 0) return false;
+    if (self.input_event_depth == 0) return false;
     self.close_pending = true;
     return true;
+}
+
+/// Finish delivering an input event to the core. Returns false when a close
+/// was deferred meanwhile: it is requested now, and the caller must stop
+/// handling the event.
+fn endInputEvent(self: *Surface) bool {
+    self.input_event_depth -= 1;
+    if (self.input_event_depth > 0 or !self.close_pending) return true;
+    self.close_pending = false;
+    self.requestClose();
+    return false;
 }
 
 test "Windows close confirmation tolerates child exit during the prompt" {
@@ -2634,7 +2647,7 @@ pub fn handleDpiChange(self: *Surface) void {
 fn deliverKeyEvent(self: *Surface, event: input.KeyEvent) ?CoreSurface.InputEffect {
     const core_app = self.app.core_app;
     const id = self.core_surface.id;
-    self.key_event_depth += 1;
+    self.input_event_depth += 1;
     const effect = self.core_surface.keyCallback(event) catch |err| effect: {
         log.err("key callback error: {}", .{err});
         break :effect null;
@@ -2644,11 +2657,7 @@ fn deliverKeyEvent(self: *Surface, event: input.KeyEvent) ?CoreSurface.InputEffe
     // other close waits for this event.
     const closed = if (effect) |e| e == .closed else true;
     if (closed and core_app.findSurfaceByID(id) == null) return null;
-    self.key_event_depth -= 1;
-    if (self.key_event_depth > 0 or !self.close_pending) return effect;
-    self.close_pending = false;
-    self.requestClose();
-    return null;
+    return if (self.endInputEvent()) effect else null;
 }
 
 /// Handle WM_KEYDOWN / WM_SYSKEYDOWN / WM_KEYUP / WM_SYSKEYUP.
@@ -2889,6 +2898,28 @@ pub fn cancelMouseCapture(self: *Surface) void {
     _ = w32.ReleaseCapture();
 }
 
+/// Pass a mouse button event to the core surface. Returns whether the core
+/// consumed it, or null when this pane is closing and the caller must stop
+/// handling the event.
+///
+/// A click can open a modal loop, like the unsafe paste confirmation of
+/// right-click-action = paste, that dispatches the messages closing this
+/// pane, for instance when its program exits. The core still uses the pane
+/// after the loop returns, so that close waits until now (see deferClose).
+fn deliverMouseButton(
+    self: *Surface,
+    action: input.MouseButtonState,
+    button: input.MouseButton,
+    mods: input.Mods,
+) ?bool {
+    self.input_event_depth += 1;
+    const consumed = self.core_surface.mouseButtonCallback(action, button, mods) catch |err| consumed: {
+        log.err("mouse button callback error: {}", .{err});
+        break :consumed true;
+    };
+    return if (self.endInputEvent()) consumed else null;
+}
+
 /// Handle WM_LBUTTONDOWN / WM_RBUTTONDOWN / WM_MBUTTONDOWN /
 /// WM_LBUTTONUP / WM_RBUTTONUP / WM_MBUTTONUP.
 pub fn handleMouseButton(
@@ -2897,12 +2928,22 @@ pub fn handleMouseButton(
     action: input.MouseButtonState,
     lparam: isize,
 ) void {
+    self.handleMouseButtonWithNative(button, action, lparam, w32);
+}
+
+fn handleMouseButtonWithNative(
+    self: *Surface,
+    button: input.MouseButton,
+    action: input.MouseButtonState,
+    lparam: isize,
+    comptime native: type,
+) void {
     if (!self.core_surface_ready) return;
     if (action == .press) self.clearBell();
     const x: f32 = @floatFromInt(@as(i16, @truncate(@as(isize, lparam & 0xFFFF))));
     const y: f32 = @floatFromInt(@as(i16, @truncate(@as(isize, (lparam >> 16) & 0xFFFF))));
 
-    const mods = getModifiers(w32);
+    const mods = getModifiers(native);
 
     // Capture mouse on the first pressed button; release only when all
     // buttons are up. Otherwise a right-click in the middle of a left-
@@ -2919,12 +2960,12 @@ pub fn handleMouseButton(
         if (action == .press) {
             self.mouse_button_mask |= bit;
             if (prev == 0) {
-                if (self.hwnd) |hwnd| _ = w32.SetCapture(hwnd);
+                if (self.hwnd) |hwnd| _ = native.SetCapture(hwnd);
             }
         } else {
             self.mouse_button_mask &= ~bit;
             if (prev != 0 and self.mouse_button_mask == 0) {
-                _ = w32.ReleaseCapture();
+                _ = native.ReleaseCapture();
             }
         }
     }
@@ -2934,10 +2975,7 @@ pub fn handleMouseButton(
         log.err("cursor pos callback error: {}", .{err});
     };
 
-    const consumed = self.core_surface.mouseButtonCallback(action, button, mods) catch |err| blk: {
-        log.err("mouse button callback error: {}", .{err});
-        break :blk true;
-    };
+    const consumed = self.deliverMouseButton(action, button, mods) orelse return;
 
     // Unconsumed right-press under the default right-click-action =
     // context-menu: the core has already selected the hovered word/link
@@ -5993,5 +6031,195 @@ test "a key is reported once while Win32 Input Mode changes under it" {
             std.debug.print("{s} key: effect={t}\n", .{ if (written) "doubled" else "lost", effect });
             return error.TestUnexpectedResult;
         }
+    }
+}
+
+test "a pane whose program exits during the right-click paste prompt closes after the click" {
+    const testing = std.testing;
+    const wide = std.unicode.utf8ToUtf16LeStringLiteral;
+
+    // A right click reads the pointer position from the desktop, which
+    // fails while the desktop is locked.
+    var pointer: w32.POINT = undefined;
+    if (w32.GetCursorPos_(&pointer) == 0) return error.SkipZigTest;
+
+    // No modifier held, independent of the desktop's keyboard, and a
+    // pointer capture that never leaves the test.
+    const Native = struct {
+        var captured: ?w32.HWND = null;
+
+        fn GetKeyState(_: i32) i16 {
+            return 0;
+        }
+
+        fn SetCapture(hwnd: w32.HWND) ?w32.HWND {
+            captured = hwnd;
+            return null;
+        }
+
+        fn ReleaseCapture() i32 {
+            captured = null;
+            return 1;
+        }
+    };
+
+    // Stands in for the system clipboard, which the desktop shares. A
+    // newline makes the paste unsafe, so the core asks to confirm it.
+    const SystemClipboard = struct {
+        fn read(arena: Allocator, _: apprt.ClipboardRequest) Allocator.Error!Clipboard.Read {
+            var result: Clipboard.Read = .{};
+            try result.available.append(arena, "text/plain");
+            try result.contents.append(arena, .{ .mime = "text/plain", .data = "echo hi\n" });
+            return result;
+        }
+    };
+
+    // Stands in for the unsafe paste confirmation, whose modal loop
+    // dispatches the pane's messages while it is open. The pane's program
+    // exits meanwhile: the loop delivers the exit to the core, as App.tick
+    // does, and then dispatches whatever that queued for the pane.
+    const Dialog = struct {
+        var surface: *Surface = undefined;
+        var asked: usize = 0;
+        var pane_open = false;
+
+        fn answer(_: apprt.ClipboardRequest) Clipboard.Decision {
+            asked += 1;
+            const window = surface.parent_window;
+            const core_app = surface.app.core_app;
+            const hwnd = surface.hwnd.?;
+            surface.core_surface.handleMessage(.{ .child_exited = .{
+                .exit_code = 0,
+                .runtime_ms = 60_000,
+            } }) catch unreachable;
+            var msg: w32.MSG = undefined;
+            while (w32.PeekMessageW(&msg, hwnd, 0, 0, w32.PM_REMOVE) != 0) _ = w32.DispatchMessageW(&msg);
+            pane_open = window.findTabIndex(surface) != null;
+            // A released pane leaves the app, as Surface.deinit does for an
+            // initialized core surface, so the click goes on as in the app.
+            if (!pane_open) if (std.mem.indexOfScalar(*Surface, core_app.surfaces.items, surface)) |i| {
+                _ = core_app.surfaces.swapRemove(i);
+            };
+            return .{};
+        }
+    };
+
+    // Hidden pane HWNDs whose class routes to the real surfaceWndProc.
+    // Closing a pane leaves its HWND to the parent, so the container
+    // destroys them.
+    const instance = w32.GetModuleHandleW(null) orelse return error.Win32Error;
+    const class = wide("GhosttyClickPasteCloseTest");
+    if (w32.RegisterClassExW(&.{
+        .cbSize = @sizeOf(w32.WNDCLASSEXW),
+        .style = 0,
+        .lpfnWndProc = &App.surfaceWndProc,
+        .cbClsExtra = 0,
+        .cbWndExtra = 0,
+        .hInstance = instance,
+        .hIcon = null,
+        .hCursor = null,
+        .hbrBackground = null,
+        .lpszMenuName = null,
+        .lpszClassName = class,
+        .hIconSm = null,
+    }) == 0) return error.Win32Error;
+    defer _ = w32.UnregisterClassW(class, instance);
+    const container = w32.CreateWindowExW(0, wide("STATIC"), wide(""), 0, 0, 0, 1, 1, null, null, instance, null) orelse
+        return error.Win32Error;
+    defer _ = w32.DestroyWindow(container);
+
+    // Each right-click action that pastes: copy-or-paste does when nothing
+    // is selected, as here.
+    for ([_]configpkg.RightClickAction{ .@"copy-or-paste", .paste }) |action| {
+        errdefer std.debug.print("failing right-click action: {t}\n", .{action});
+        Dialog.asked = 0;
+        Dialog.pane_open = false;
+        Native.captured = null;
+        const hwnd = w32.CreateWindowExW(0, class, wide(""), w32.WS_CHILD, 0, 0, 1, 1, container, null, instance, null) orelse
+            return error.Win32Error;
+
+        var core_app: @import("../../App.zig") = undefined;
+        core_app.alloc = testing.allocator;
+        core_app.surfaces = .empty;
+        defer core_app.surfaces.deinit(testing.allocator);
+        var app: App = undefined;
+        app.core_app = &core_app;
+        // Without an HWND, the window draws no pane status.
+        var window: Window = .{ .app = &app };
+        const surface = try testing.allocator.create(Surface);
+        surface.* = .{ .app = &app, .parent_window = &window, .hwnd = hwnd, .core_surface_ready = true };
+        const SplitTree = @import("../../datastruct/split_tree.zig").SplitTree(Surface);
+        window.tab_trees[0] = SplitTree.init(testing.allocator, surface) catch |err| {
+            testing.allocator.destroy(surface);
+            return err;
+        };
+        window.tab_active_surface[0] = surface;
+        window.tab_count = 1;
+        // Closing the tab releases the pane's last reference, which frees it.
+        defer if (window.findTabIndex(surface) != null) window.closeTab(surface);
+        _ = w32.SetWindowLongPtrW(hwnd, w32.GWLP_USERDATA, @bitCast(@intFromPtr(surface)));
+        try core_app.surfaces.append(testing.allocator, surface);
+
+        {
+            var config: configpkg.Config = .{};
+            config.@"right-click-action" = action;
+            const cs = &surface.core_surface;
+            cs.id = 1;
+            cs.alloc = testing.allocator;
+            cs.app = &core_app;
+            cs.rt_app = &app;
+            cs.rt_surface = surface;
+            cs.mouse = .{};
+            cs.inspector = null;
+            cs.child_exited = false;
+            cs.readonly = false;
+            cs.config = try .init(testing.allocator, &config);
+            defer cs.config.deinit();
+            cs.io.terminal = try terminal.Terminal.init(global.io(), testing.allocator, .{ .cols = 8, .rows = 2 });
+            defer cs.io.terminal.deinit(testing.allocator);
+            // A grid the size of the terminal, so any pointer position maps to a cell.
+            cs.size = .{
+                .screen = .{ .width = 80, .height = 40 },
+                .cell = .{ .width = 10, .height = 20 },
+                .padding = .{},
+            };
+            var mutex: std.Io.Mutex = .init;
+            cs.renderer_state = .{ .mutex = &mutex, .terminal = &cs.io.terminal };
+            cs.renderer_thread.wakeup = try global.xev.Async.init();
+            defer cs.renderer_thread.wakeup.deinit();
+            cs.io.mailbox = try termio.Mailbox.initSPSC(testing.allocator);
+            defer cs.io.mailbox.deinit(testing.allocator);
+            defer while (cs.io.mailbox.spsc.queue.pop(global.io())) |msg| msg.deinit();
+
+            Dialog.surface = surface;
+            Clipboard.test_read = &SystemClipboard.read;
+            defer Clipboard.test_read = null;
+            Clipboard.test_answer = &Dialog.answer;
+            defer Clipboard.test_answer = null;
+            surface.handleMouseButtonWithNative(.right, .press, (5 << 16) | 5, Native);
+
+            try testing.expectEqual(@as(usize, 1), Dialog.asked);
+            try testing.expect(cs.child_exited);
+            // The pane outlives the dialog's loop and the rest of the click.
+            try testing.expect(Dialog.pane_open);
+            try testing.expect(window.findTabIndex(surface) != null);
+            try testing.expectEqual(@as(?w32.HWND, hwnd), Native.captured);
+            // The dismissed paste was not sent.
+            const written = cs.io.mailbox.spsc.queue.pop(global.io());
+            defer if (written) |msg| msg.deinit();
+            try testing.expect(written == null);
+        }
+
+        // Afterwards, the close the core requested is queued once, and it
+        // closes the pane.
+        var queued: w32.MSG = undefined;
+        try testing.expect(w32.PeekMessageW(&queued, hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_REMOVE) != 0);
+        // A WM_QUIT left pending would match any filter; leave it queued.
+        var duplicate: w32.MSG = undefined;
+        if (w32.PeekMessageW(&duplicate, hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_NOREMOVE) != 0)
+            try testing.expect(duplicate.message != w32.WM_CLOSE);
+        _ = w32.DispatchMessageW(&queued);
+        try testing.expectEqual(@as(usize, 0), window.tab_count);
+        try testing.expectEqual(@as(isize, 0), w32.GetWindowLongPtrW(hwnd, w32.GWLP_USERDATA));
     }
 }

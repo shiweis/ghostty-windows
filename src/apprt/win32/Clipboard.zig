@@ -357,9 +357,15 @@ test {
     _ = @import("SelectionClipboard_test.zig");
 }
 
+/// Reads a stand-in for the system clipboard in tests, which the whole
+/// desktop shares. The core reads it through Surface.clipboardRequest, so a
+/// test cannot pass in a fake.
+pub var test_read: ?*const fn (Allocator, apprt.ClipboardRequest) Allocator.Error!Read = null;
+
 /// The caller owns the arena. Its contents remain valid after closing the
 /// clipboard, including while a permission prompt pumps messages.
 pub fn read(arena: Allocator, owner: ?w32.HWND, state: apprt.ClipboardRequest, comptime paths: anytype) !Read {
+    if (builtin.is_test) if (test_read) |fake| return fake(arena, state);
     var result: Read = .{};
     var foreign: std.ArrayList(custom.Entry) = .empty;
     var remaining: usize = custom.max_bytes;
