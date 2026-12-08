@@ -1189,7 +1189,7 @@ test_toggle_opacity() {
     script="$(wslpath -w "$SCRIPT_DIR/test_composition.ps1")"
     resources="$(wslpath -w "$REPO_DIR/zig-out/share/ghostty")"
     output="${WIN_TEMP}\\ghostty-composition-proof"
-    if pwsh.exe -NoLogo -NoProfile -File "$script" \
+    if pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "$script" \
         -ExePath "$GHOSTTY_EXE" -ResourcesPath "$resources" \
         -OutputDirectory "$output" -Case opacity; then
         PASS=$((PASS + 1))
