@@ -316,6 +316,11 @@ pub const Keyboard = struct {
     /// length of a sequence.
     sequence_queued: std.ArrayList(termio.Message.WriteReq) = .empty,
 
+    /// How many times queued keys were flushed to the pty (wrapping). An
+    /// apprt that queues its own input (see queueKeySequenceInput) compares
+    /// this across calls to learn whether that input was written or dropped.
+    sequence_flushes: usize = 0,
+
     /// The stack of tables that is currently active. The first value
     /// in this is the first activated table (NOT the default keybinding set).
     ///
@@ -325,8 +330,9 @@ pub const Keyboard = struct {
         once: bool,
     }) = .empty,
 
-    /// The last handled binding. This is used to prevent encoding release
-    /// events for handled bindings. We only need to keep track of one because
+    /// The key of the last handled binding (see lastTriggerHash). This is
+    /// used to prevent encoding release events for handled bindings, until
+    /// the key is pressed again. We only need to keep track of one because
     /// at least at the time of writing this, its impossible for two keys of
     /// a combination to be handled by different bindings before the release
     /// of the prior (namely since you can't bind modifier-only).
@@ -3161,54 +3167,55 @@ pub fn keyCallback(
 
     // Encode and send our key. If we didn't encode anything, then we
     // return the effect as ignored.
-    if (try self.encodeKey(
+    const write_req = switch (try self.encodeKey(
         event,
         if (insp_ev) |*ev| ev else null,
-    )) |write_req| {
-        // If our process is exited and we press a key that results in
-        // an encoded value, we close the surface. We want to eventually
-        // move this behavior to the apprt probably.
-        if (self.child_exited) {
-            write_req.deinit();
-            self.close();
-            return .closed;
-        }
+    )) {
+        .write => |v| v,
+        .none => return .ignored,
+        // The apprt encodes the key itself in Win32 Input Mode and writes
+        // it, so a keypress other than a modifier is typing, as an encoded
+        // one is. A key-up is not: the apprt writes key-ups as well, but the
+        // legacy encoding sends none, and the key-up of the key that ended
+        // the child must not close a surface that wait-after-command keeps
+        // open.
+        .apprt => {
+            if (event.action == .release or event.key.modifier()) return .unencoded;
 
-        self.queueIo(switch (write_req) {
-            .small => |v| .{ .write_small = v },
-            .stable => |v| .{ .write_stable = v },
-            .alloc => |v| .{ .write_alloc = v },
-        }, .unlocked);
-    } else {
-        // No valid request means that we didn't encode anything.
-        if (!self.win32InputMode()) return .ignored;
+            if (self.child_exited) {
+                self.close();
+                return .closed;
+            }
 
-        // In Win32 Input Mode that is because the apprt encodes the key
-        // itself and writes it, so a keypress other than a modifier is
-        // typing, as an encoded one is. A key-up is not: the apprt writes
-        // key-ups as well, but the legacy encoding sends none, and the
-        // key-up of the key that ended the child must not close a surface
-        // that wait-after-command keeps open.
-        if (event.action == .release or event.key.modifier()) return .unencoded;
+            // The apprt scrolls to the bottom when it writes the key (see
+            // scrollToBottomOnKeystroke).
+            if (self.config.selection_clear_on_typing or
+                event.key == .escape)
+            {
+                self.renderer_state.mutex.lockUncancelable(global.io());
+                defer self.renderer_state.mutex.unlock(global.io());
+                try self.setSelection(null);
+                try self.queueRender();
+            }
 
-        if (self.child_exited) {
-            self.close();
-            return .closed;
-        }
+            return .unencoded;
+        },
+    };
 
-        // The apprt scrolls to the bottom when it writes the key (see
-        // scrollToBottomOnKeystroke).
-        if (self.config.selection_clear_on_typing or
-            event.key == .escape)
-        {
-            self.renderer_state.mutex.lockUncancelable(global.io());
-            defer self.renderer_state.mutex.unlock(global.io());
-            try self.setSelection(null);
-            try self.queueRender();
-        }
-
-        return .unencoded;
+    // If our process is exited and we press a key that results in
+    // an encoded value, we close the surface. We want to eventually
+    // move this behavior to the apprt probably.
+    if (self.child_exited) {
+        write_req.deinit();
+        self.close();
+        return .closed;
     }
+
+    self.queueIo(switch (write_req) {
+        .small => |v| .{ .write_small = v },
+        .stable => |v| .{ .write_stable = v },
+        .alloc => |v| .{ .write_alloc = v },
+    }, .unlocked);
 
     // If our event is any keypress that isn't a modifier and we generated
     // some data to send to the pty, then we move the viewport down to the
@@ -3259,7 +3266,7 @@ fn maybeHandleBinding(
         // we consumed the press event so we don't encode the release.
         .release => {
             if (self.keyboard.last_trigger) |last| {
-                if (last == event.bindingHash()) {
+                if (last == lastTriggerHash(event)) {
                     // We don't reset the last trigger on release because
                     // an apprt may send multiple release events for a single
                     // press event.
@@ -3270,8 +3277,12 @@ fn maybeHandleBinding(
             return null;
         },
 
-        // Carry on processing.
-        .press, .repeat => {},
+        // A new key-down of the bound key is reported unless a binding
+        // consumes it too, so its release is reported again. Then carry on
+        // processing.
+        .press, .repeat => if (self.keyboard.last_trigger) |last| {
+            if (last == lastTriggerHash(event)) self.keyboard.last_trigger = null;
+        },
     }
 
     // Find an entry in the keybind set that matches our event.
@@ -3337,11 +3348,12 @@ fn maybeHandleBinding(
             // the config validation. In Win32 Input Mode the core encodes
             // nothing, and the Win32 apprt queues its own encoding of this
             // event with queueKeySequenceInput.
-            if (try self.encodeKey(event, insp_ev)) |req| {
-                self.keyboard.sequence_queued.append(self.alloc, req) catch |err| {
+            switch (try self.encodeKey(event, insp_ev)) {
+                .write => |req| self.keyboard.sequence_queued.append(self.alloc, req) catch |err| {
                     req.deinit();
                     return err;
-                };
+                },
+                .none, .apprt => {},
             }
 
             // Setup the next set we'll look at only after all fallible work.
@@ -3461,7 +3473,7 @@ fn maybeHandleBinding(
         self.endKeySequence(.drop, .retain);
 
         // Store our last trigger so we don't encode the release event
-        self.keyboard.last_trigger = event.bindingHash();
+        self.keyboard.last_trigger = lastTriggerHash(event);
 
         if (insp_ev) |ev| {
             ev.binding = self.alloc.dupe(
@@ -3483,6 +3495,16 @@ fn maybeHandleBinding(
     self.endKeySequence(.flush, .retain);
 
     return null;
+}
+
+/// Identifies the key of an event for `Keyboard.last_trigger`. Unlike
+/// KeyEvent.bindingHash, it omits the modifiers, which can be released
+/// before the key.
+fn lastTriggerHash(event: input.KeyEvent) u64 {
+    var hasher = std.hash.Wyhash.init(0);
+    std.hash.autoHash(&hasher, event.key);
+    std.hash.autoHash(&hasher, event.unshifted_codepoint);
+    return hasher.final();
 }
 
 fn deactivateAllKeyTables(self: *Surface) !bool {
@@ -3557,6 +3579,13 @@ pub fn queueKeySequenceInput(self: *Surface, data: []const u8) Allocator.Error!v
     try self.keyboard.sequence_queued.append(self.alloc, req);
 }
 
+/// A count that changes whenever the input held for a key sequence is
+/// written to the pty. When no key sequence is pending and the count is
+/// unchanged since input was queued, that input was discarded.
+pub fn keySequenceFlushes(self: *const Surface) usize {
+    return self.keyboard.sequence_flushes;
+}
+
 const KeySequenceQueued = enum { flush, drop };
 const KeySequenceMemory = enum { retain, free };
 
@@ -3590,12 +3619,15 @@ fn endKeySequence(
 
     // Run the proper action first
     switch (action) {
-        .flush => for (self.keyboard.sequence_queued.items) |write_req| {
-            self.queueIo(switch (write_req) {
-                .small => |v| .{ .write_small = v },
-                .stable => |v| .{ .write_stable = v },
-                .alloc => |v| .{ .write_alloc = v },
-            }, .unlocked);
+        .flush => {
+            self.keyboard.sequence_flushes +%= 1;
+            for (self.keyboard.sequence_queued.items) |write_req| {
+                self.queueIo(switch (write_req) {
+                    .small => |v| .{ .write_small = v },
+                    .stable => |v| .{ .write_stable = v },
+                    .alloc => |v| .{ .write_alloc = v },
+                }, .unlocked);
+            }
         },
 
         .drop => for (self.keyboard.sequence_queued.items) |req| req.deinit(),
@@ -3608,13 +3640,27 @@ fn endKeySequence(
     }
 }
 
-/// Encodes the key event into a write request. The write request will
-/// always copy or allocate so the caller can safely free the event.
+/// The result of encodeKey.
+const KeyEncoding = union(enum) {
+    /// The encoded key. The write request always copies or allocates, so
+    /// the caller can safely free the event.
+    write: termio.Message.WriteReq,
+
+    /// The key encodes to nothing.
+    none,
+
+    /// Win32 Input Mode is on, so the apprt encodes the key itself (see
+    /// InputEffect.unencoded). This comes from the same read of the mode
+    /// that silenced the core encoder, so every key has exactly one encoder.
+    apprt,
+};
+
+/// Encodes the key event into a write request.
 fn encodeKey(
     self: *Surface,
     event: input.KeyEvent,
     insp_ev: ?*inspectorpkg.KeyEvent,
-) !?termio.Message.WriteReq {
+) !KeyEncoding {
     // On Windows, Win32 Input Mode (DEC mode 9001) is exclusive: the
     // apprt encodes every key event as `\x1b[Vk;Sc;Uc;Kd;Cs;Rc_`, and
     // the core key encoder must stay silent. Otherwise kitty-kbd /
@@ -3629,7 +3675,7 @@ fn encodeKey(
     // The gate is comptime-Windows-only so that an app on Linux/macOS
     // erroneously enabling mode 9001 cannot silently drop keystrokes:
     // those apprts have no Win32 Input Mode emitter to fall back to.
-    if (self.win32InputMode()) return null;
+    if (self.win32InputMode()) return .apprt;
 
     const write_req: termio.Message.WriteReq = req: {
         // Build our encoding options, which requires the lock.
@@ -3648,7 +3694,7 @@ fn encodeKey(
             const written = writer.buffered();
 
             // Special-case: we did nothing.
-            if (written.len == 0) return null;
+            if (written.len == 0) return .none;
 
             break :req .{ .small = .{
                 .data = data,
@@ -3696,7 +3742,7 @@ fn encodeKey(
         ev.pty = copy;
     }
 
-    return write_req;
+    return .{ .write = write_req };
 }
 
 /// Whether Win32 Input Mode makes the apprt the key encoder, which keeps

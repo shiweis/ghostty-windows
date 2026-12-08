@@ -83,9 +83,28 @@ high_surrogate: u16 = 0,
 /// calls. Both keyboard encoders update it; focus loss drains and clears it.
 dead_key_pending: bool = false,
 
+/// Whether the pending dead key was typed by a key held in the core's
+/// pending key sequence. If a binding discards that sequence, the dead key
+/// is drained too, since the program never received it (see
+/// settleKeySequence).
+dead_key_held: bool = false,
+
 /// Win32 Input Mode keys whose latest key-down is held in the core's pending
-/// key sequence. Their key-ups are held there too (see heldInKeySequence).
+/// key sequence, to be written only if no binding consumes the sequence
+/// (see routeWin32InputKey).
 key_sequence_keys: std.bit_set.Static(256) = .empty,
+
+/// The keys of key_sequence_keys whose key-up is held after that key-down.
+key_sequence_released: std.bit_set.Static(256) = .empty,
+
+/// The core's keySequenceFlushes when settleKeySequence last accounted for
+/// the held keys.
+key_sequence_flushes: usize = 0,
+
+/// Win32 Input Mode keys whose key-down reached the program, directly or in
+/// a written key sequence, and whose key-up has not. Only their key-ups are
+/// written (see routeWin32InputKey).
+program_keys: std.bit_set.Static(256) = .empty,
 
 /// While set, writeWin32InputSequence holds records in the core's pending
 /// key sequence instead of writing them to the pty.
@@ -109,10 +128,6 @@ ime_composing: bool = false,
 /// as WM_CHAR. handleCharEvent drops that many WM_CHAR messages. The next
 /// key event clears the count.
 key_text_units: u8 = 0,
-
-/// Win32 Input Mode keys whose key-down an `ignore` binding kept from the
-/// pty. Their key-ups are kept back too (see writesWin32InputKey).
-ignored_keys: std.bit_set.Static(256) = .empty,
 
 /// Whether the user is actively dragging a window border/titlebar.
 /// During live resize, handleResize blocks until the renderer draws
@@ -2707,6 +2722,7 @@ fn handleKeyEventWithNative(
             else
                 action;
             const unshifted_cp: u21 = if (key.codepoint()) |cp| cp else 0;
+            self.settleKeySequence(native);
             const effect = self.deliverKeyEvent(.{
                 .action = actual_action_w32,
                 .key = key,
@@ -2717,16 +2733,24 @@ fn handleKeyEventWithNative(
             }) orelse return;
             // A closing binding ended the key event in the core.
             if (effect == .closed) return;
-            // The core holds the keys of a pending key sequence and writes
-            // them only if no binding consumes the sequence. Its encoder is
-            // silent in this mode, so hold this key's records there too.
-            if (self.heldInKeySequence(vk, actual_action_w32, effect)) {
-                self.holding_key_sequence_input = true;
-                defer self.holding_key_sequence_input = false;
-                self.sendWin32InputEventWithNative(vk, lparam, action, native);
-                return;
+            self.settleKeySequence(native);
+            switch (self.routeWin32InputKey(vk, actual_action_w32, effect)) {
+                .write => {},
+                // The core holds the keys of a pending key sequence and
+                // writes them only if no binding consumes the sequence. Its
+                // encoder is silent in this mode, so hold this key's records
+                // there too.
+                .hold => {
+                    self.holding_key_sequence_input = true;
+                    defer self.holding_key_sequence_input = false;
+                    self.sendWin32InputEventWithNative(vk, lparam, action, native);
+                    return;
+                },
+                .drop => {
+                    if (action != .release) self.countDroppedKeyText(vk, lparam, native);
+                    return;
+                },
             }
-            if (!self.writesWin32InputKey(vk, actual_action_w32, effect)) return;
         }
 
         // Send modifier keys, and keys the core left unencoded, as Win32
@@ -2822,12 +2846,7 @@ fn handleKeyEventWithNative(
 
 /// Handle WM_CHAR — character input after translation.
 /// Win32 delivers codepoints > U+FFFF as two WM_CHAR messages
-/// containing a UTF-16 surrogate pair (high then low).
-///
-/// Outside Win32 Input Mode, text is routed through keyCallback (not
-/// textCallback!) with key=.unidentified, mirroring how GTK handles IME
-/// commits. textCallback is for clipboard paste; keyCallback is for
-/// keyboard/IME text.
+/// containing a UTF-16 surrogate pair (high then low). See sendText.
 pub fn handleCharEvent(self: *Surface, wparam: usize) void {
     if (!self.core_surface_ready) return;
 
@@ -2845,48 +2864,22 @@ pub fn handleCharEvent(self: *Surface, wparam: usize) void {
     // Skip control characters that are handled via WM_KEYDOWN
     if (char_code < 0x20 and char_code != '\t' and char_code != '\r' and char_code != '\n') return;
 
-    // Win32 Input Mode carries text as input records, one per UTF-16 code
-    // unit, like an IME commit. The core key encoder writes nothing in
-    // this mode.
-    if (self.isWin32InputMode()) {
-        self.sendWin32CharEvent(char_code);
-        return;
-    }
-
     // Handle UTF-16 surrogate pairs for codepoints > U+FFFF (e.g. emoji).
-    const codepoint: u21 = if (char_code >= 0xD800 and char_code <= 0xDBFF) {
+    if (std.unicode.utf16IsHighSurrogate(char_code)) {
         // High surrogate — buffer it and wait for the low surrogate.
         self.high_surrogate = char_code;
         return;
-    } else if (char_code >= 0xDC00 and char_code <= 0xDFFF) blk: {
-        // Low surrogate — combine with buffered high surrogate.
-        if (self.high_surrogate != 0) {
-            const hi: u21 = self.high_surrogate;
-            self.high_surrogate = 0;
-            break :blk @intCast((@as(u21, hi - 0xD800) << 10) + (@as(u21, char_code) - 0xDC00) + 0x10000);
-        }
+    }
+    if (std.unicode.utf16IsLowSurrogate(char_code)) {
+        const high = self.high_surrogate;
+        self.high_surrogate = 0;
         // Low surrogate without preceding high — invalid, skip.
+        if (high == 0) return;
+        self.sendText(&.{ high, char_code });
         return;
-    } else blk: {
-        self.high_surrogate = 0; // Reset any stale high surrogate.
-        break :blk @intCast(char_code);
-    };
-
-    // Convert codepoint to UTF-8
-    var utf8_buf: [4]u8 = undefined;
-    const len = std.unicode.utf8Encode(codepoint, &utf8_buf) catch return;
-
-    // Send through keyCallback with .unidentified key — this is the
-    // standard path for IME/text input (same as GTK's imCommit).
-    // keyCallback will encode the utf8 text and write it to the PTY.
-    _ = self.deliverKeyEvent(.{
-        .action = .press,
-        .key = .unidentified,
-        .mods = .{},
-        .consumed_mods = .{},
-        .composing = false,
-        .utf8 = utf8_buf[0..len],
-    });
+    }
+    self.high_surrogate = 0; // Reset any stale high surrogate.
+    self.sendText(&.{char_code});
 }
 
 /// Release pointer capture when recovering from an interrupted mouse session.
@@ -3248,7 +3241,7 @@ pub fn handleImeComposition(self: *Surface, lparam: isize) bool {
         if (got <= 0) return false;
         if (got & 1 != 0) return false;
         const actual_len: usize = @intCast(@divTrunc(got, 2));
-        self.sendImeText(stack_buf[0..actual_len]);
+        self.sendText(stack_buf[0..actual_len]);
     } else {
         // Unusual: very long composition. Allocate on the heap.
         const alloc = self.app.core_app.alloc;
@@ -3258,7 +3251,7 @@ pub fn handleImeComposition(self: *Surface, lparam: isize) bool {
         if (got <= 0) return false;
         if (got & 1 != 0) return false;
         const actual_len: usize = @intCast(@divTrunc(got, 2));
-        self.sendImeText(buf[0..actual_len]);
+        self.sendText(buf[0..actual_len]);
     }
 
     // GCS_RESULTSTR and GCS_COMPSTR can arrive together (e.g. an IME commits
@@ -3272,7 +3265,6 @@ pub fn handleImeComposition(self: *Surface, lparam: isize) bool {
     return true;
 }
 
-/// Convert a UTF-16 IME result to UTF-8 and send it to the terminal.
 /// Read the current GCS_COMPSTR composition string and mirror it into the
 /// core's preedit so it renders inline at the cursor. An empty composition
 /// clears the preedit.
@@ -3305,35 +3297,59 @@ fn updateImePreedit(self: *Surface) void {
     };
 }
 
-fn sendImeText(self: *Surface, utf16: []const u16) void {
-    // In Win32 Input Mode, send each character as a Win32 input event
-    // so ConPTY can reconstruct the full Unicode codepoints.
-    if (self.isWin32InputMode()) {
-        for (utf16) |code_unit| {
-            self.sendWin32CharEvent(code_unit);
+/// Send text from WM_CHAR or an IME commit to the terminal.
+///
+/// The text goes through keyCallback (not textCallback, which is for
+/// clipboard paste) with key=.unidentified, as GTK's imCommit does. Like a
+/// typed key, it ends or continues a pending key sequence and honors an
+/// `ignore` binding. In Win32 Input Mode the core leaves the text unencoded
+/// and the apprt writes it as input records, one per UTF-16 code unit, so
+/// that ConPTY can reconstruct codepoints above U+FFFF.
+fn sendText(self: *Surface, utf16: []const u16) void {
+    // UTF-8 takes at most 3 bytes per UTF-16 code unit. The stack buffer
+    // covers long CJK phrases.
+    var stack_buf: [256]u8 = undefined;
+    const alloc = self.app.core_app.alloc;
+    const heap_buf: ?[]u8 = if (utf16.len * 3 > stack_buf.len)
+        alloc.alloc(u8, utf16.len * 3) catch |err| {
+            log.warn("text buffer allocation error: {}", .{err});
+            return;
         }
-        return;
-    }
-
-    // Convert UTF-16LE to UTF-8 in a stack buffer (256 bytes covers
-    // even long CJK phrases — each CJK char is 3 bytes in UTF-8).
-    var utf8_buf: [256]u8 = undefined;
-    const len = std.unicode.utf16LeToUtf8(&utf8_buf, utf16) catch |err| {
-        log.warn("IME utf16→utf8 error: {}", .{err});
+    else
+        null;
+    defer if (heap_buf) |buf| alloc.free(buf);
+    const utf8_buf = heap_buf orelse &stack_buf;
+    const len = std.unicode.utf16LeToUtf8(utf8_buf, utf16) catch |err| {
+        log.warn("text utf16→utf8 error: {}", .{err});
         return;
     };
     if (len == 0) return;
 
-    // Send through keyCallback with .unidentified key — this is the
-    // standard path for IME/text input (same as GTK's imCommit).
-    _ = self.deliverKeyEvent(.{
+    self.settleKeySequence(w32);
+    const effect = self.deliverKeyEvent(.{
         .action = .press,
         .key = .unidentified,
         .mods = .{},
         .consumed_mods = .{},
         .composing = false,
         .utf8 = utf8_buf[0..len],
-    });
+    }) orelse return;
+    // A closing binding ended the key event in the core.
+    if (effect == .closed) return;
+    self.settleKeySequence(w32);
+    switch (effect) {
+        .unencoded => for (utf16) |unit| self.sendWin32CharEvent(unit),
+        // The core wrote the text, a binding consumed it, or it started or
+        // continued a key sequence. Outside Win32 Input Mode the core holds
+        // its own encoding in the sequence; in it, hold the records there.
+        .consumed => if (self.core_surface.keySequencePending() and self.isWin32InputMode()) {
+            self.holding_key_sequence_input = true;
+            defer self.holding_key_sequence_input = false;
+            for (utf16) |unit| self.sendWin32CharEvent(unit);
+        },
+        // A binding dropped the text, or it encodes to nothing.
+        .ignored, .closed => {},
+    }
 }
 
 /// Position the IME candidate/composition window near the terminal cursor.
@@ -3373,47 +3389,82 @@ pub fn isWin32InputMode(self: *Surface) bool {
     return self.core_surface.io.terminal.modes.get(.win32_input);
 }
 
-/// Whether a Win32 Input Mode key event belongs in the core's pending key
-/// sequence, to be written only if no binding consumes the sequence.
-/// keyCallback consumes a key-down that starts or continues a sequence and
-/// leaves the sequence pending; a completed binding ends it. The key-up of
-/// a held key-down is held as well, so a replayed key is still pressed
-/// before it is released, and a consumed one sends neither. A key-up that
-/// arrives after its sequence ended is written as usual.
-fn heldInKeySequence(self: *Surface, vk: u16, action: input.Action, effect: CoreSurface.InputEffect) bool {
-    if (vk >= @TypeOf(self.key_sequence_keys).bit_length) return false;
+/// Account for the Win32 Input Mode records held in the core's key sequence
+/// once the core has written or discarded them. A sequence can end in any
+/// keyCallback, for a key or for text, and outside one (a config reload
+/// drops it), so this runs before and after each keyCallback.
+fn settleKeySequence(self: *Surface, comptime native: type) void {
+    const flushes = self.core_surface.keySequenceFlushes();
+    if (flushes != self.key_sequence_flushes) {
+        // The program received every held record. A dead key among them
+        // still applies to the next key.
+        self.key_sequence_flushes = flushes;
+        self.program_keys.setUnion(self.key_sequence_keys);
+        self.program_keys.setIntersection(self.key_sequence_released.complement());
+    } else if (self.core_surface.keySequencePending()) {
+        return;
+    } else if (self.dead_key_held and self.dead_key_pending) {
+        // The program never received the dead key that a held key typed.
+        // Drain it with a plain space, whatever modifiers are down.
+        self.dead_key_pending = false;
+        const no_keys: [256]u8 = @splat(0);
+        drainDeadKey(native, &no_keys);
+    }
+    self.key_sequence_keys = .empty;
+    self.key_sequence_released = .empty;
+    self.dead_key_held = false;
+}
+
+const Win32KeyRoute = enum { write, hold, drop };
+
+/// Where a non-modifier Win32 Input Mode key event goes, given the effect
+/// keyCallback returned for it (never `.closed`), after settleKeySequence.
+///
+/// A key-down the core left unencoded is written. One that started or
+/// continued a key sequence is held in the core's pending sequence, which
+/// writes it only if no binding consumes the sequence. A binding consumed
+/// or dropped any other key-down.
+///
+/// A key-up goes where its key-down went: it is held after a held key-down,
+/// written once the program has the key-down, and dropped otherwise, so the
+/// program never sees a key released that it never saw pressed. The core's
+/// effect for a key-up does not matter.
+fn routeWin32InputKey(
+    self: *Surface,
+    vk: u16,
+    action: input.Action,
+    effect: CoreSurface.InputEffect,
+) Win32KeyRoute {
+    if (vk >= @TypeOf(self.program_keys).bit_length) {
+        return if (effect == .unencoded) .write else .drop;
+    }
     const pending = self.core_surface.keySequencePending();
     switch (action) {
         .press, .repeat => {
-            const held = pending and effect == .consumed;
-            self.key_sequence_keys.setValue(vk, held);
-            return held;
+            // A repeat continues a press the program may have seen.
+            if (action == .press) self.program_keys.unset(vk);
+            if (effect == .unencoded) {
+                self.program_keys.set(vk);
+                return .write;
+            }
+            // Holding a key the program has seen pressed would leave its
+            // key-up to the fate of the sequence.
+            if (effect != .consumed or !pending or self.program_keys.isSet(vk)) return .drop;
+            self.key_sequence_keys.set(vk);
+            self.key_sequence_released.unset(vk);
+            return .hold;
         },
         .release => {
-            const held = self.key_sequence_keys.isSet(vk);
-            self.key_sequence_keys.unset(vk);
-            return held and pending and effect != .consumed;
+            if (pending and self.key_sequence_keys.isSet(vk)) {
+                if (self.key_sequence_released.isSet(vk)) return .drop;
+                self.key_sequence_released.set(vk);
+                return .hold;
+            }
+            if (!self.program_keys.isSet(vk)) return .drop;
+            self.program_keys.unset(vk);
+            return .write;
         },
     }
-}
-
-/// Whether a non-modifier Win32 Input Mode key event is written to the pty,
-/// given the effect keyCallback returned for it (never `.closed`). Only keys
-/// the core left unencoded are written; a binding consumed the others, or an
-/// `ignore` binding dropped them. When an ignore binding dropped a key-down,
-/// its key-up is dropped too unless a later repeat of the key was written, so
-/// the program never sees a key released that it never saw pressed.
-fn writesWin32InputKey(self: *Surface, vk: u16, action: input.Action, effect: CoreSurface.InputEffect) bool {
-    const tracked = vk < @TypeOf(self.ignored_keys).bit_length;
-    switch (action) {
-        .press => if (tracked) self.ignored_keys.setValue(vk, effect == .ignored),
-        .repeat => if (tracked and effect == .unencoded) self.ignored_keys.unset(vk),
-        .release => if (tracked and self.ignored_keys.isSet(vk)) {
-            self.ignored_keys.unset(vk);
-            return false;
-        },
-    }
-    return effect == .unencoded;
 }
 
 /// Encode and send a key event in Win32 Input Mode format.
@@ -3502,10 +3553,37 @@ fn sendWin32InputEventWithNative(
 /// call this.
 fn recordKeyTranslation(self: *Surface, result: i32) void {
     // A key with no translation (for example F1) leaves a dead key pending.
-    if (result != 0) self.dead_key_pending = result < 0;
+    if (result != 0) {
+        self.dead_key_pending = result < 0;
+        self.dead_key_held = result < 0 and self.holding_key_sequence_input;
+    }
     // TranslateMessage posts one WM_CHAR per UTF-16 unit for exactly the
     // keys that translate to text, control characters such as Enter and
     // Tab included.
+    if (result > 0) self.key_text_units = std.math.cast(u8, result) orelse std.math.maxInt(u8);
+}
+
+/// ToUnicode flag (Windows 10 1607 and later): translate without changing
+/// the keyboard state, such as a pending dead key.
+const to_unicode_keep_state: u32 = 1 << 2;
+
+/// Count the WM_CHAR copies of a Win32 Input Mode key-down that a binding
+/// consumed or dropped, so handleCharEvent drops them (see key_text_units).
+/// The key sends no text, and the keyboard state is left alone, so a dead
+/// key still applies to the next key.
+fn countDroppedKeyText(self: *Surface, vk: u16, lparam: isize, comptime native: type) void {
+    var keyboard_state: [256]u8 = undefined;
+    if (native.GetKeyboardState(&keyboard_state) == 0) return;
+    const scancode: u32 = @intCast((lparam >> 16) & 0xFF);
+    var utf16_buf: [4]u16 = undefined;
+    const result = native.ToUnicode(
+        @intCast(vk),
+        scancode,
+        &keyboard_state,
+        &utf16_buf,
+        utf16_buf.len,
+        to_unicode_keep_state,
+    );
     if (result > 0) self.key_text_units = std.math.cast(u8, result) orelse std.math.maxInt(u8);
 }
 
@@ -3566,7 +3644,7 @@ fn writeWin32InputSequence(
     }) catch return;
 
     // A key of a pending key sequence reaches the PTY only if the core
-    // writes the sequence (see heldInKeySequence).
+    // writes the sequence (see routeWin32InputKey).
     if (self.holding_key_sequence_input) {
         self.core_surface.queueKeySequenceInput(seq) catch |err| {
             log.err("failed to hold key sequence input err={}", .{err});
@@ -3834,12 +3912,16 @@ fn clearPendingKeyboardText(self: *Surface, comptime native: type) void {
     self.high_surrogate = 0;
     self.dead_key_pending = false;
     var keys: [256]u8 = undefined;
-    if (native.GetKeyboardState(&keys) != 0) {
-        var buf: [4]u16 = undefined;
-        // 0x39 is the standard scancode for VK_SPACE on all layouts.
-        _ = native.ToUnicode(@intCast(w32.VK_SPACE), 0x39, &keys, &buf, buf.len, 0);
-        _ = native.ToUnicode(@intCast(w32.VK_SPACE), 0x39, &keys, &buf, buf.len, 0);
-    }
+    if (native.GetKeyboardState(&keys) != 0) drainDeadKey(native, &keys);
+}
+
+/// Complete any dead key pending in this thread's keyboard state with a
+/// space press and discard the result.
+fn drainDeadKey(comptime native: type, keys: *const [256]u8) void {
+    var buf: [4]u16 = undefined;
+    // 0x39 is the standard scancode for VK_SPACE on all layouts.
+    _ = native.ToUnicode(@intCast(w32.VK_SPACE), 0x39, keys, &buf, buf.len, 0);
+    _ = native.ToUnicode(@intCast(w32.VK_SPACE), 0x39, keys, &buf, buf.len, 0);
 }
 
 /// Get the current keyboard modifier state from Win32.
@@ -4396,19 +4478,33 @@ test "read-only blocks native keyboard character and IME input" {
 
     var core_app: @import("../../App.zig") = undefined;
     core_app.alloc = testing.allocator;
+    // A key event that closes or fails looks the pane up here by ID.
+    core_app.surfaces = .empty;
     var app: App = undefined;
     app.core_app = &core_app;
     const surface = try testing.allocator.create(Surface);
     defer testing.allocator.destroy(surface);
     surface.* = .{ .app = &app, .core_surface_ready = true };
     const core_surface = &surface.core_surface;
+    core_surface.id = 1;
     core_surface.mouse = .{};
+    // Text goes through keyCallback.
+    core_surface.keyboard = .{};
+    core_surface.pressed_key = null;
+    core_surface.inspector = null;
+    core_surface.config = try .init(testing.allocator, &.{});
+    defer core_surface.config.deinit();
     core_surface.config.scroll_to_bottom = .{ .keystroke = false };
     core_surface.io.terminal = try terminal.Terminal.init(global.io(), testing.allocator, .{ .cols = 8, .rows = 2 });
     defer core_surface.io.terminal.deinit(testing.allocator);
     core_surface.io.terminal.modes.set(.win32_input, true);
     var mutex: std.Io.Mutex = .init;
     core_surface.renderer_state.mutex = &mutex;
+    // Typed text clears the selection and queues a render, or closes the
+    // surface once its child exited.
+    core_surface.child_exited = false;
+    core_surface.renderer_thread.wakeup = try global.xev.Async.init();
+    defer core_surface.renderer_thread.wakeup.deinit();
     core_surface.io.mailbox = try termio.Mailbox.initSPSC(testing.allocator);
     defer core_surface.io.mailbox.deinit(testing.allocator);
 
@@ -4421,7 +4517,7 @@ test "read-only blocks native keyboard character and IME input" {
         surface.handleKeyEventWithNative(w32.VK_CONTROL, (29 << 16) | 1, .press, Native);
         surface.handleKeyEventWithNative(w32.VK_CONTROL, (29 << 16) | 1, .release, Native);
         surface.sendWin32CharEvent('x');
-        surface.sendImeText(&.{ 0x4E2D, 0xD83D, 0xDE00 });
+        surface.sendText(&.{ 0x4E2D, 0xD83D, 0xDE00 });
 
         const expected = [_][]const u8{
             "\x1b[13;28;13;1;0;1_",  "\x1b[13;28;0;0;0;1_",
@@ -4467,19 +4563,34 @@ test "WM_CHAR copies of a key translated to several UTF-16 units are all dropped
 
     var core_app: @import("../../App.zig") = undefined;
     core_app.alloc = testing.allocator;
+    // A key event that closes or fails looks the pane up here by ID.
+    core_app.surfaces = .empty;
     var app: App = undefined;
     app.core_app = &core_app;
     const surface = try testing.allocator.create(Surface);
     defer testing.allocator.destroy(surface);
     surface.* = .{ .app = &app, .core_surface_ready = true };
     const core_surface = &surface.core_surface;
+    core_surface.id = 1;
     core_surface.readonly = false;
+    // Text goes through keyCallback.
+    core_surface.mouse = .{};
+    core_surface.keyboard = .{};
+    core_surface.pressed_key = null;
+    core_surface.inspector = null;
+    core_surface.config = try .init(testing.allocator, &.{});
+    defer core_surface.config.deinit();
     core_surface.config.scroll_to_bottom = .{ .keystroke = false };
     core_surface.io.terminal = try terminal.Terminal.init(global.io(), testing.allocator, .{ .cols = 8, .rows = 2 });
     defer core_surface.io.terminal.deinit(testing.allocator);
     core_surface.io.terminal.modes.set(.win32_input, true);
     var mutex: std.Io.Mutex = .init;
     core_surface.renderer_state.mutex = &mutex;
+    // Typed text clears the selection and queues a render, or closes the
+    // surface once its child exited.
+    core_surface.child_exited = false;
+    core_surface.renderer_thread.wakeup = try global.xev.Async.init();
+    defer core_surface.renderer_thread.wakeup.deinit();
     core_surface.io.mailbox = try termio.Mailbox.initSPSC(testing.allocator);
     defer core_surface.io.mailbox.deinit(testing.allocator);
 
@@ -4678,6 +4789,8 @@ test "Win32 Input Mode key-downs and IME commits honor scroll-to-bottom keystrok
     core_surface.config = try .init(testing.allocator, &.{});
     defer core_surface.config.deinit();
     core_surface.readonly = false;
+    // A typed key closes the surface once its child exited.
+    core_surface.child_exited = false;
     core_surface.io.terminal = try terminal.Terminal.init(global.io(), testing.allocator, .{ .cols = 8, .rows = 2 });
     defer core_surface.io.terminal.deinit(testing.allocator);
     const term = &core_surface.io.terminal;
@@ -4705,7 +4818,7 @@ test "Win32 Input Mode key-downs and IME commits honor scroll-to-bottom keystrok
         try testing.expectEqual(keystroke, pages.viewport == .active);
 
         term.scrollViewport(.top);
-        surface.sendImeText(&.{0x4E2D});
+        surface.sendText(&.{0x4E2D});
         try testing.expectEqual(keystroke, pages.viewport == .active);
     }
 }
@@ -5216,4 +5329,530 @@ test "a pane whose program exits during the unsafe paste prompt closes after the
     _ = w32.DispatchMessageW(&queued);
     try testing.expectEqual(@as(usize, 0), window.tab_count);
     try testing.expectEqual(@as(isize, 0), w32.GetWindowLongPtrW(hwnd, w32.GWLP_USERDATA));
+}
+
+/// Test fixture: a Surface in Win32 Input Mode with no window, the given
+/// keybinds, and a stand-in keyboard, so that key, character and IME events
+/// become terminal input without reading the desktop's keyboard.
+const KeyBindingTest = struct {
+    const alloc = std.testing.allocator;
+    extern "user32" fn GetCursor() callconv(.winapi) ?w32.HCURSOR;
+
+    /// The stand-in keyboard. Letters type themselves, or a control character
+    /// with Ctrl. With `dead_grave` set, ` is a dead grave accent, as on the
+    /// US-International layout: like Windows, ToUnicode keeps it pending,
+    /// composes it with e, and types it before any other character. Flag 4
+    /// (Windows 10 1607 and later) leaves that state alone.
+    const Keyboard = struct {
+        /// The keys held down. Ctrl and Shift are the left-hand keys.
+        var down: std.bit_set.Static(256) = .empty;
+        var dead_grave = false;
+        /// The dead key that ToUnicode keeps pending for the thread.
+        var dead_key = false;
+
+        fn GetKeyState(vk: i32) i16 {
+            const index: usize = switch (vk) {
+                w32.VK_CONTROL => w32.VK_LCONTROL,
+                w32.VK_SHIFT => w32.VK_LSHIFT,
+                else => @intCast(vk),
+            };
+            return if (down.isSet(index)) std.math.minInt(i16) else 0;
+        }
+
+        fn GetKeyboardState(keys: *[256]u8) i32 {
+            for (keys, 0..) |*state, vk| state.* = if (down.isSet(vk)) 0x80 else 0;
+            keys[w32.VK_CONTROL] = keys[w32.VK_LCONTROL];
+            keys[w32.VK_SHIFT] = keys[w32.VK_LSHIFT];
+            return 1;
+        }
+
+        fn ToUnicode(vk: u32, _: u32, keys: *const [256]u8, buf: [*]u16, _: i32, flags: u32) i32 {
+            const keep = flags & 4 != 0;
+            const ctrl_down = keys[w32.VK_CONTROL] & 0x80 != 0;
+            if (dead_grave and vk == w32.VK_OEM_3 and !ctrl_down) {
+                buf[0] = '`';
+                if (!dead_key) {
+                    if (!keep) dead_key = true;
+                    return -1;
+                }
+                buf[1] = '`';
+                if (!keep) dead_key = false;
+                return 2;
+            }
+            const char: u16 = switch (vk) {
+                'A'...'Z' => @intCast(if (ctrl_down) vk - 'A' + 1 else vk - 'A' + 'a'),
+                w32.VK_RETURN => if (ctrl_down) '\n' else '\r',
+                w32.VK_ESCAPE => 0x1B,
+                w32.VK_SPACE => ' ',
+                w32.VK_OEM_3 => '`',
+                else => return 0,
+            };
+            if (!dead_key) {
+                buf[0] = char;
+                return 1;
+            }
+            if (!keep) dead_key = false;
+            switch (char) {
+                'e' => {
+                    buf[0] = 0xE8;
+                    return 1;
+                },
+                ' ' => {
+                    buf[0] = '`';
+                    return 1;
+                },
+                else => {
+                    buf[0] = '`';
+                    buf[1] = char;
+                    return 2;
+                },
+            }
+        }
+    };
+
+    const Key = struct { vk: u16, scancode: u8 };
+    const ctrl: Key = .{ .vk = w32.VK_CONTROL, .scancode = 0x1D };
+    const shift: Key = .{ .vk = w32.VK_SHIFT, .scancode = 0x2A };
+    const a: Key = .{ .vk = 'A', .scancode = 0x1E };
+    const b: Key = .{ .vk = 'B', .scancode = 0x30 };
+    const e: Key = .{ .vk = 'E', .scancode = 0x12 };
+    const k: Key = .{ .vk = 'K', .scancode = 0x25 };
+    const l: Key = .{ .vk = 'L', .scancode = 0x26 };
+    const m: Key = .{ .vk = 'M', .scancode = 0x32 };
+    const n: Key = .{ .vk = 'N', .scancode = 0x31 };
+    const v: Key = .{ .vk = 'V', .scancode = 0x2F };
+    const x: Key = .{ .vk = 'X', .scancode = 0x2D };
+    const enter: Key = .{ .vk = w32.VK_RETURN, .scancode = 0x1C };
+    const escape: Key = .{ .vk = w32.VK_ESCAPE, .scancode = 0x01 };
+    const backquote: Key = .{ .vk = w32.VK_OEM_3, .scancode = 0x29 };
+    const Event = struct { Key, input.Action };
+
+    /// Control key states in input records.
+    const left_ctrl: u32 = 0x0008;
+    const shift_pressed: u32 = 0x0010;
+
+    /// The input record \x1b[Vk;Sc;Uc;Kd;Cs;Rc_ for a key event.
+    inline fn record(comptime key: Key, comptime char: u16, comptime action: input.Action, comptime cs: u32) []const u8 {
+        return std.fmt.comptimePrint("\x1b[{d};{d};{d};{d};{d};1_", .{
+            key.vk, key.scancode, char, @intFromBool(action != .release), cs,
+        });
+    }
+
+    /// The records for a UTF-16 unit that no key typed: a key-down and a key-up.
+    inline fn unit(comptime char: u16) []const u8 {
+        return std.fmt.comptimePrint("\x1b[0;0;{0d};1;0;1_\x1b[0;0;{0d};0;0;1_", .{char});
+    }
+
+    arena: std.heap.ArenaAllocator,
+    core_app: @import("../../App.zig"),
+    app: App,
+    window: Window,
+    mutex: std.Io.Mutex,
+    cursor: ?w32.HCURSOR,
+    surface: *Surface,
+
+    fn init(self: *KeyBindingTest, keybinds: []const []const u8) !void {
+        Keyboard.down = .empty;
+        Keyboard.dead_grave = false;
+        Keyboard.dead_key = false;
+        self.arena = .init(alloc);
+        errdefer self.arena.deinit();
+        var config: configpkg.Config = .{};
+        for (keybinds) |keybind| try config.keybind.parseCLI(self.arena.allocator(), keybind);
+
+        self.core_app = undefined;
+        self.core_app.alloc = alloc;
+        self.app = undefined;
+        self.app.core_app = &self.core_app;
+        // Without an HWND, the pane status that shows a sequence or a key
+        // table is not drawn.
+        self.window = undefined;
+        self.window.hwnd = null;
+        self.mutex = .init;
+        // Modifier changes set the native cursor shape.
+        self.cursor = GetCursor();
+
+        const surface = try alloc.create(Surface);
+        errdefer alloc.destroy(surface);
+        surface.* = .{ .app = &self.app, .parent_window = &self.window, .core_surface_ready = true };
+        const core_surface = &surface.core_surface;
+        core_surface.alloc = alloc;
+        // App-scoped binding actions such as ignore are performed by the app.
+        core_surface.app = &self.core_app;
+        core_surface.rt_app = &self.app;
+        core_surface.rt_surface = surface;
+        core_surface.mouse = .{};
+        core_surface.keyboard = .{};
+        core_surface.pressed_key = null;
+        core_surface.inspector = null;
+        core_surface.child_exited = false;
+        core_surface.readonly = false;
+        core_surface.config = try .init(alloc, &config);
+        errdefer core_surface.config.deinit();
+        core_surface.io.terminal = try terminal.Terminal.init(global.io(), alloc, .{ .cols = 8, .rows = 2 });
+        errdefer core_surface.io.terminal.deinit(alloc);
+        // ConPTY requests this mode for its sessions; the core key encoder is
+        // silent while it is set.
+        core_surface.io.terminal.modes.set(.win32_input, true);
+        core_surface.renderer_state = .{ .mutex = &self.mutex, .terminal = &core_surface.io.terminal };
+        core_surface.renderer_thread.wakeup = try global.xev.Async.init();
+        errdefer core_surface.renderer_thread.wakeup.deinit();
+        core_surface.io.mailbox = try termio.Mailbox.initSPSC(alloc);
+        self.surface = surface;
+    }
+
+    fn deinit(self: *KeyBindingTest) void {
+        const core_surface = &self.surface.core_surface;
+        while (core_surface.io.mailbox.spsc.queue.pop(global.io())) |msg| msg.deinit();
+        core_surface.io.mailbox.deinit(alloc);
+        core_surface.renderer_thread.wakeup.deinit();
+        core_surface.io.terminal.deinit(alloc);
+        for (core_surface.keyboard.sequence_queued.items) |req| req.deinit();
+        core_surface.keyboard.sequence_queued.deinit(alloc);
+        core_surface.keyboard.table_stack.deinit(alloc);
+        core_surface.config.deinit();
+        self.surface.pane_status.deinit(alloc);
+        alloc.destroy(self.surface);
+        self.arena.deinit();
+        _ = w32.SetCursor(self.cursor);
+    }
+
+    /// Deliver key events as the window procedure does. Windows reports a
+    /// repeat as a key-down with the previous key state bit set.
+    fn send(self: *const KeyBindingTest, events: []const Event) void {
+        for (events) |event| {
+            const key, const action = event;
+            Keyboard.down.setValue(switch (key.vk) {
+                w32.VK_CONTROL => w32.VK_LCONTROL,
+                w32.VK_SHIFT => w32.VK_LSHIFT,
+                else => key.vk,
+            }, action != .release);
+            const previous: isize = if (action == .repeat) 1 << 30 else 0;
+            const lparam = previous | (@as(isize, key.scancode) << 16) | 1;
+            self.surface.handleKeyEventWithNative(key.vk, lparam, if (action == .repeat) .press else action, Keyboard);
+        }
+    }
+
+    /// Compare the bytes queued for the terminal program since the last call.
+    fn expectInput(self: *const KeyBindingTest, expected: []const u8) !void {
+        var actual: std.ArrayList(u8) = .empty;
+        defer actual.deinit(alloc);
+        while (self.surface.core_surface.io.mailbox.spsc.queue.pop(global.io())) |msg| {
+            defer msg.deinit();
+            switch (msg) {
+                .write_small => |write| try actual.appendSlice(alloc, write.data[0..write.len]),
+                .write_alloc => |write| try actual.appendSlice(alloc, write.data),
+                else => return error.UnexpectedTerminalMessage,
+            }
+        }
+        try std.testing.expectEqualStrings(expected, actual.items);
+    }
+};
+
+test "Win32 Input Mode holds a leader's key-up after the same key completed a binding" {
+    const K = KeyBindingTest;
+    var t: K = undefined;
+    try t.init(&.{"ctrl+a>ctrl+a=text:\\x01"});
+    defer t.deinit();
+
+    // Pressing the prefix twice performs the binding, which consumes both.
+    t.send(&.{ .{ K.ctrl, .press }, .{ K.a, .press }, .{ K.a, .release }, .{ K.a, .press }, .{ K.a, .release } });
+    try t.expectInput(K.record(K.ctrl, 0, .press, K.left_ctrl) ++ "\x01");
+
+    // The next prefix starts the sequence again. Its key-up is held with its
+    // key-down, so a key outside the sequence replays both.
+    t.send(&.{ .{ K.a, .press }, .{ K.a, .release }, .{ K.ctrl, .release }, .{ K.x, .press }, .{ K.x, .release } });
+    try t.expectInput(K.record(K.ctrl, 0, .release, 0) ++
+        K.record(K.a, 1, .press, K.left_ctrl) ++ K.record(K.a, 0, .release, K.left_ctrl) ++
+        K.record(K.x, 'x', .press, 0) ++ K.record(K.x, 0, .release, 0));
+}
+
+test "Win32 Input Mode writes the key-up of a key that an ended sequence sent, outside the next sequence" {
+    const K = KeyBindingTest;
+    var t: K = undefined;
+    try t.init(&.{ "ctrl+a>n=text:N", "ctrl+b>m=text:M" });
+    defer t.deinit();
+
+    // X abandons the first sequence while A is still down, so A's key-down
+    // reaches the program. B starts a second sequence before A is released,
+    // and M completes it. A's key-up is not part of that sequence.
+    t.send(&.{
+        .{ K.ctrl, .press }, .{ K.a, .press },   .{ K.x, .press },   .{ K.x, .release },
+        .{ K.b, .press },    .{ K.a, .release }, .{ K.b, .release }, .{ K.ctrl, .release },
+        .{ K.m, .press },    .{ K.m, .release },
+    });
+    try t.expectInput(K.record(K.ctrl, 0, .press, K.left_ctrl) ++
+        K.record(K.a, 1, .press, K.left_ctrl) ++
+        K.record(K.x, 24, .press, K.left_ctrl) ++ K.record(K.x, 0, .release, K.left_ctrl) ++
+        K.record(K.a, 0, .release, K.left_ctrl) ++
+        K.record(K.ctrl, 0, .release, 0) ++ "M");
+}
+
+test "Win32 Input Mode releases an ignored key once its repeat reached the program through a sequence" {
+    const K = KeyBindingTest;
+    var t: K = undefined;
+    try t.init(&.{ "ctrl+a>n=text:N", "ctrl+shift+a=ignore" });
+    defer t.deinit();
+    const ctrl_shift = K.left_ctrl | K.shift_pressed;
+    const modifiers = K.record(K.ctrl, 0, .press, K.left_ctrl) ++
+        K.record(K.shift, 0, .press, ctrl_shift) ++ K.record(K.shift, 0, .release, K.left_ctrl);
+
+    // Ctrl+Shift+A is ignored. With Shift released, A repeats as Ctrl+A, the
+    // sequence leader. X abandons the sequence, which sends the repeat, so
+    // A's key-up follows it.
+    t.send(&.{
+        .{ K.ctrl, .press },   .{ K.shift, .press }, .{ K.a, .press },   .{ K.shift, .release },
+        .{ K.a, .repeat },     .{ K.x, .press },     .{ K.x, .release }, .{ K.a, .release },
+        .{ K.ctrl, .release },
+    });
+    try t.expectInput(modifiers ++ K.record(K.a, 1, .press, K.left_ctrl) ++
+        K.record(K.x, 24, .press, K.left_ctrl) ++ K.record(K.x, 0, .release, K.left_ctrl) ++
+        K.record(K.a, 0, .release, K.left_ctrl) ++ K.record(K.ctrl, 0, .release, 0));
+
+    // When N completes the sequence instead, the program never sees A
+    // pressed, so it does not see A released either.
+    t.send(&.{
+        .{ K.ctrl, .press }, .{ K.shift, .press },  .{ K.a, .press }, .{ K.shift, .release },
+        .{ K.a, .repeat },   .{ K.ctrl, .release }, .{ K.n, .press }, .{ K.n, .release },
+        .{ K.a, .release },
+    });
+    try t.expectInput(modifiers ++ K.record(K.ctrl, 0, .release, 0) ++ "N");
+}
+
+test "Win32 Input Mode text ends a pending key sequence before it is sent" {
+    const K = KeyBindingTest;
+    const leader = [_]K.Event{ .{ K.ctrl, .press }, .{ K.a, .press }, .{ K.a, .release }, .{ K.ctrl, .release } };
+    const replayed = K.record(K.ctrl, 0, .press, K.left_ctrl) ++ K.record(K.ctrl, 0, .release, 0) ++
+        K.record(K.a, 1, .press, K.left_ctrl) ++ K.record(K.a, 0, .release, K.left_ctrl);
+    const typed_n = K.record(K.n, 'n', .press, 0) ++ K.record(K.n, 0, .release, 0);
+    inline for ([_]enum { packet, surrogates, ime }{ .packet, .surrogates, .ime }) |source| {
+        errdefer std.debug.print("failing text source: {t}\n", .{source});
+        var t: K = undefined;
+        try t.init(&.{"ctrl+a>n=text:N"});
+        defer t.deinit();
+
+        // Text from a Unicode packet (the emoji panel, voice typing,
+        // SendInput) or an IME commit abandons the sequence like a typed key
+        // outside it: the leader is sent first, and N is typed as usual.
+        t.send(&leader);
+        switch (source) {
+            .packet => t.surface.handleCharEvent(0x4E2D),
+            .surrogates => {
+                t.surface.handleCharEvent(0xD83D);
+                t.surface.handleCharEvent(0xDE00);
+            },
+            .ime => t.surface.sendText(&.{0x4E2D}),
+        }
+        t.send(&.{ .{ K.n, .press }, .{ K.n, .release } });
+        try t.expectInput(replayed ++ switch (source) {
+            .packet, .ime => K.unit(0x4E2D),
+            .surrogates => K.unit(0xD83D) ++ K.unit(0xDE00),
+        } ++ typed_n);
+    }
+}
+
+test "Win32 Input Mode holds text that starts a key sequence in the sequence" {
+    const K = KeyBindingTest;
+    var t: K = undefined;
+    try t.init(&.{"z>n=text:N"});
+    defer t.deinit();
+
+    // Text that types a leader, such as a WM_CHAR from automation, starts
+    // the sequence. The binding that completes the sequence consumes it.
+    t.surface.handleCharEvent('z');
+    t.send(&.{ .{ K.n, .press }, .{ K.n, .release } });
+    try t.expectInput("N");
+
+    // A key outside the sequence sends the text first.
+    t.surface.handleCharEvent('z');
+    t.send(&.{ .{ K.x, .press }, .{ K.x, .release } });
+    try t.expectInput(K.unit('z') ++ K.record(K.x, 'x', .press, 0) ++ K.record(K.x, 0, .release, 0));
+}
+
+test "Win32 Input Mode text honors a key table's catch_all ignore" {
+    const K = KeyBindingTest;
+    var t: K = undefined;
+    try t.init(&.{ "ctrl+shift+l=activate_key_table:locked", "locked/catch_all=ignore" });
+    defer t.deinit();
+    t.send(&.{
+        .{ K.ctrl, .press },    .{ K.shift, .press },  .{ K.l, .press }, .{ K.l, .release },
+        .{ K.shift, .release }, .{ K.ctrl, .release },
+    });
+    try t.expectInput(K.record(K.ctrl, 0, .press, K.left_ctrl) ++
+        K.record(K.shift, 0, .press, K.left_ctrl | K.shift_pressed) ++
+        K.record(K.shift, 0, .release, K.left_ctrl) ++ K.record(K.ctrl, 0, .release, 0));
+
+    // The table drops typed keys, and text from a Unicode packet or an IME
+    // commit too, as it does outside Win32 Input Mode.
+    t.send(&.{ .{ K.x, .press }, .{ K.x, .release } });
+    t.surface.handleCharEvent('z');
+    t.surface.sendText(&.{0x4E2D});
+    try t.expectInput("");
+}
+
+test "Win32 Input Mode clears a dead key typed as a leader when a binding discards its sequence" {
+    const K = KeyBindingTest;
+    const dead_down = K.record(K.backquote, 0, .press, 0);
+    const dead_up = K.record(K.backquote, 0, .release, 0);
+    const typed_e = K.record(K.e, 'e', .press, 0) ++ K.record(K.e, 0, .release, 0);
+    const typed_e_grave = K.record(K.e, 0xE8, .press, 0) ++ K.record(K.e, 0, .release, 0);
+    const k_typed = [_]K.Event{ .{ K.k, .press }, .{ K.k, .release } };
+    const Case = struct {
+        keybinds: []const []const u8,
+        /// The keys after the leader `, and the input they send.
+        keys: []const K.Event,
+        expected: []const u8,
+        /// Whether the dead key is still pending after those keys.
+        dead_key: bool,
+        /// The input for typing e next.
+        typed: []const u8,
+    };
+    for ([_]Case{
+        // The binding that completes the sequence consumes the dead key too,
+        // whether it is performed or ignored.
+        .{ .keybinds = &.{"backquote>k=text:K"}, .keys = &k_typed, .expected = "K", .dead_key = false, .typed = typed_e },
+        .{ .keybinds = &.{"backquote>k=ignore"}, .keys = &k_typed, .expected = "", .dead_key = false, .typed = typed_e },
+        // catch_all=ignore drops the sequence, and e as well.
+        .{ .keybinds = &.{ "backquote>n=text:N", "catch_all=ignore" }, .keys = &k_typed, .expected = "", .dead_key = false, .typed = "" },
+        // A sequence abandoned by e, or ended with end_key_sequence, sends the
+        // dead key, which composes with e as usual.
+        .{ .keybinds = &.{"backquote>k=text:K"}, .keys = &.{}, .expected = "", .dead_key = true, .typed = dead_down ++ dead_up ++ typed_e_grave },
+        .{
+            .keybinds = &.{"backquote>escape=end_key_sequence"},
+            .keys = &.{ .{ K.escape, .press }, .{ K.escape, .release } },
+            .expected = dead_down ++ dead_up,
+            .dead_key = true,
+            .typed = typed_e_grave,
+        },
+    }, 0..) |case, index| {
+        errdefer std.debug.print("failing dead key case: {d}\n", .{index});
+        var t: K = undefined;
+        try t.init(case.keybinds);
+        defer t.deinit();
+        K.Keyboard.dead_grave = true;
+
+        t.send(&.{ .{ K.backquote, .press }, .{ K.backquote, .release } });
+        try t.expectInput("");
+        t.send(case.keys);
+        try t.expectInput(case.expected);
+        try std.testing.expectEqual(case.dead_key, K.Keyboard.dead_key);
+        t.send(&.{ .{ K.e, .press }, .{ K.e, .release } });
+        try t.expectInput(case.typed);
+    }
+}
+
+test "Win32 Input Mode drops the WM_CHAR copies of keys that a binding consumed or ignored" {
+    const K = KeyBindingTest;
+    var t: K = undefined;
+    try t.init(&.{ "ctrl+enter=text:F", "key_x=ignore" });
+    defer t.deinit();
+
+    // A message loop that is not App.run, such as a message box's, passes
+    // every key to TranslateMessage, which posts a WM_CHAR copy of the key's
+    // text after the key-down.
+    t.send(&.{ .{ K.ctrl, .press }, .{ K.enter, .press } });
+    t.surface.handleCharEvent('\n');
+    t.send(&.{ .{ K.enter, .release }, .{ K.ctrl, .release }, .{ K.x, .press } });
+    t.surface.handleCharEvent('x');
+    t.send(&.{.{ K.x, .release }});
+    try t.expectInput(K.record(K.ctrl, 0, .press, K.left_ctrl) ++ "F" ++ K.record(K.ctrl, 0, .release, 0));
+}
+
+test "Win32 Input Mode writes a key-up exactly when the program saw the key pressed" {
+    const K = KeyBindingTest;
+    {
+        var t: K = undefined;
+        try t.init(&.{"ctrl+a>k=text:K"});
+        defer t.deinit();
+        // The binding consumes K. Typed again, K reaches the program, and so
+        // does its key-up.
+        t.send(&.{
+            .{ K.ctrl, .press }, .{ K.a, .press },   .{ K.a, .release }, .{ K.ctrl, .release },
+            .{ K.k, .press },    .{ K.k, .release }, .{ K.k, .press },   .{ K.k, .release },
+        });
+        try t.expectInput(K.record(K.ctrl, 0, .press, K.left_ctrl) ++ K.record(K.ctrl, 0, .release, 0) ++
+            "K" ++ K.record(K.k, 'k', .press, 0) ++ K.record(K.k, 0, .release, 0));
+    }
+    {
+        var t: K = undefined;
+        try t.init(&.{"ctrl+shift+v=text:V"});
+        defer t.deinit();
+        // The binding consumes V. Its key-up stays back even when the
+        // modifiers are released first.
+        t.send(&.{
+            .{ K.ctrl, .press },   .{ K.shift, .press },   .{ K.v, .press },
+            .{ K.ctrl, .release }, .{ K.shift, .release }, .{ K.v, .release },
+        });
+        try t.expectInput(K.record(K.ctrl, 0, .press, K.left_ctrl) ++
+            K.record(K.shift, 0, .press, K.left_ctrl | K.shift_pressed) ++ "V" ++
+            K.record(K.ctrl, 0, .release, K.shift_pressed) ++ K.record(K.shift, 0, .release, 0));
+    }
+}
+
+test "the core reports a key's release as it reported the key's press after a binding" {
+    const K = KeyBindingTest;
+    var t: K = undefined;
+    try t.init(&.{ "ctrl+a>k=text:K", "ctrl+shift+v=text:V" });
+    defer t.deinit();
+    // Outside Win32 Input Mode the core encodes keys, and with the kitty
+    // keyboard protocol it reports releases.
+    const term = &t.surface.core_surface.io.terminal;
+    term.modes.set(.win32_input, false);
+    term.screens.active.kitty_keyboard.push(.{ .disambiguate = true, .report_events = true });
+
+    // The binding consumes K. Typed again, K reaches the program, and so
+    // does its release.
+    t.send(&.{ .{ K.ctrl, .press }, .{ K.a, .press }, .{ K.a, .release }, .{ K.ctrl, .release }, .{ K.k, .press }, .{ K.k, .release } });
+    while (t.surface.core_surface.io.mailbox.spsc.queue.pop(global.io())) |msg| msg.deinit();
+    t.send(&.{ .{ K.k, .press }, .{ K.k, .release } });
+    try t.expectInput("k\x1b[107;1:3u");
+
+    // The binding consumes V. Its release stays back even when the modifiers
+    // are released first.
+    t.send(&.{
+        .{ K.ctrl, .press },   .{ K.shift, .press },   .{ K.v, .press },
+        .{ K.ctrl, .release }, .{ K.shift, .release }, .{ K.v, .release },
+    });
+    try t.expectInput("V");
+}
+
+test "a key is reported once while Win32 Input Mode changes under it" {
+    const K = KeyBindingTest;
+    var t: K = undefined;
+    try t.init(&.{});
+    defer t.deinit();
+    const core_surface = &t.surface.core_surface;
+
+    // The IO thread applies mode changes, such as ConPTY's CSI ? 9001 l,
+    // under the renderer mutex while the UI thread handles keys.
+    const Switcher = struct {
+        fn run(mutex: *std.Io.Mutex, term: *terminal.Terminal, stop: *std.atomic.Value(bool)) void {
+            while (!stop.load(.acquire)) {
+                if (!mutex.tryLock()) continue;
+                defer mutex.unlock(global.io());
+                term.modes.set(.win32_input, !term.modes.get(.win32_input));
+            }
+        }
+    };
+    var stop: std.atomic.Value(bool) = .init(false);
+    const thread = try std.Thread.spawn(.{}, Switcher.run, .{ &t.mutex, &core_surface.io.terminal, &stop });
+    defer {
+        stop.store(true, .release);
+        thread.join();
+    }
+
+    // Each Enter is either written by the core or left for the apprt to
+    // encode, never lost between the two.
+    for (0..100_000) |_| {
+        const effect = try core_surface.keyCallback(.{ .action = .press, .key = .enter, .mods = .{}, .utf8 = "" });
+        var written = false;
+        while (core_surface.io.mailbox.spsc.queue.pop(global.io())) |msg| {
+            msg.deinit();
+            written = true;
+        }
+        if (written == (effect == .unencoded)) {
+            std.debug.print("{s} key: effect={t}\n", .{ if (written) "doubled" else "lost", effect });
+            return error.TestUnexpectedResult;
+        }
+    }
 }
