@@ -2875,11 +2875,11 @@ pub fn handleCharEvent(self: *Surface, wparam: usize) void {
         self.high_surrogate = 0;
         // Low surrogate without preceding high — invalid, skip.
         if (high == 0) return;
-        self.sendText(&.{ high, char_code });
+        _ = self.sendText(&.{ high, char_code });
         return;
     }
     self.high_surrogate = 0; // Reset any stale high surrogate.
-    self.sendText(&.{char_code});
+    _ = self.sendText(&.{char_code});
 }
 
 /// Release pointer capture when recovering from an interrupted mouse session.
@@ -3186,7 +3186,7 @@ pub fn handleImeStartComposition(self: *Surface) void {
     self.ime_composing = true;
     // Drop any buffered high surrogate so it can't pair with IME output.
     self.high_surrogate = 0;
-    self.positionImeWindow();
+    self.positionImeWindow(w32);
 }
 
 /// Handle WM_IME_ENDCOMPOSITION — the IME composition session has ended.
@@ -3202,6 +3202,10 @@ pub fn handleImeEndComposition(self: *Surface) void {
 /// When the result string is available (GCS_RESULTSTR), extract it and
 /// send it to the terminal. Returns true if we handled the result string.
 pub fn handleImeComposition(self: *Surface, lparam: isize) bool {
+    return self.handleImeCompositionWithNative(lparam, w32);
+}
+
+fn handleImeCompositionWithNative(self: *Surface, lparam: isize, comptime native: type) bool {
     if (!self.core_surface_ready) return false;
 
     const flags: u32 = @intCast(lparam & 0xFFFFFFFF);
@@ -3211,7 +3215,7 @@ pub fn handleImeComposition(self: *Surface, lparam: isize) bool {
     // floating composition window (suppressed via WM_IME_SETCONTEXT).
     if (flags & w32.GCS_RESULTSTR == 0) {
         if (flags & w32.GCS_COMPSTR != 0) {
-            self.updateImePreedit();
+            self.updateImePreedit(native);
             return true;
         }
         return false;
@@ -3221,11 +3225,11 @@ pub fn handleImeComposition(self: *Surface, lparam: isize) bool {
     self.core_surface.preeditCallback(null) catch {};
 
     const hwnd = self.hwnd orelse return false;
-    const himc = w32.ImmGetContext(hwnd) orelse return false;
-    defer _ = w32.ImmReleaseContext(hwnd, himc);
+    const himc = native.ImmGetContext(hwnd) orelse return false;
+    defer _ = native.ImmReleaseContext(hwnd, himc);
 
     // Query the length of the result string (in bytes).
-    const byte_len = w32.ImmGetCompositionStringW(himc, w32.GCS_RESULTSTR, null, 0);
+    const byte_len = native.ImmGetCompositionStringW(himc, w32.GCS_RESULTSTR, null, 0);
     if (byte_len <= 0) return false;
     // The W variant always returns an even byte count, but reject odd
     // values defensively rather than panicking via @divExact.
@@ -3237,44 +3241,45 @@ pub fn handleImeComposition(self: *Surface, lparam: isize) bool {
     var stack_buf: [64]u16 = undefined;
 
     if (u16_len <= stack_buf.len) {
-        const got = w32.ImmGetCompositionStringW(himc, w32.GCS_RESULTSTR, &stack_buf, @intCast(byte_len));
+        const got = native.ImmGetCompositionStringW(himc, w32.GCS_RESULTSTR, &stack_buf, @intCast(byte_len));
         if (got <= 0) return false;
         if (got & 1 != 0) return false;
         const actual_len: usize = @intCast(@divTrunc(got, 2));
-        self.sendText(stack_buf[0..actual_len]);
+        // A closing binding can free this pane during the commit.
+        if (!self.sendText(stack_buf[0..actual_len])) return true;
     } else {
         // Unusual: very long composition. Allocate on the heap.
         const alloc = self.app.core_app.alloc;
         const buf = alloc.alloc(u16, u16_len) catch return false;
         defer alloc.free(buf);
-        const got = w32.ImmGetCompositionStringW(himc, w32.GCS_RESULTSTR, buf.ptr, @intCast(byte_len));
+        const got = native.ImmGetCompositionStringW(himc, w32.GCS_RESULTSTR, buf.ptr, @intCast(byte_len));
         if (got <= 0) return false;
         if (got & 1 != 0) return false;
         const actual_len: usize = @intCast(@divTrunc(got, 2));
-        self.sendText(buf[0..actual_len]);
+        if (!self.sendText(buf[0..actual_len])) return true;
     }
 
     // GCS_RESULTSTR and GCS_COMPSTR can arrive together (e.g. an IME commits
     // a syllable while starting the next). We cleared the preedit above for
     // the result; re-mirror the new composition so it isn't invisible until
     // the next keystroke.
-    if (flags & w32.GCS_COMPSTR != 0) self.updateImePreedit();
+    if (flags & w32.GCS_COMPSTR != 0) self.updateImePreedit(native);
 
     // Reposition the IME window for the next composition
-    self.positionImeWindow();
+    self.positionImeWindow(native);
     return true;
 }
 
 /// Read the current GCS_COMPSTR composition string and mirror it into the
 /// core's preedit so it renders inline at the cursor. An empty composition
 /// clears the preedit.
-fn updateImePreedit(self: *Surface) void {
+fn updateImePreedit(self: *Surface, comptime native: type) void {
     const hwnd = self.hwnd orelse return;
-    const himc = w32.ImmGetContext(hwnd) orelse return;
-    defer _ = w32.ImmReleaseContext(hwnd, himc);
+    const himc = native.ImmGetContext(hwnd) orelse return;
+    defer _ = native.ImmReleaseContext(hwnd, himc);
 
     var buf16: [128]u16 = undefined;
-    const byte_len = w32.ImmGetCompositionStringW(himc, w32.GCS_COMPSTR, null, 0);
+    const byte_len = native.ImmGetCompositionStringW(himc, w32.GCS_COMPSTR, null, 0);
     if (byte_len <= 0 or byte_len & 1 != 0) {
         self.core_surface.preeditCallback(null) catch {};
         return;
@@ -3285,7 +3290,7 @@ fn updateImePreedit(self: *Surface) void {
         self.core_surface.preeditCallback(null) catch {};
         return;
     }
-    const got = w32.ImmGetCompositionStringW(himc, w32.GCS_COMPSTR, &buf16, @intCast(byte_len));
+    const got = native.ImmGetCompositionStringW(himc, w32.GCS_COMPSTR, &buf16, @intCast(byte_len));
     if (got <= 0 or got & 1 != 0) return;
     const n: usize = @intCast(@divTrunc(got, 2));
 
@@ -3305,7 +3310,10 @@ fn updateImePreedit(self: *Surface) void {
 /// `ignore` binding. In Win32 Input Mode the core leaves the text unencoded
 /// and the apprt writes it as input records, one per UTF-16 code unit, so
 /// that ConPTY can reconstruct codepoints above U+FFFF.
-fn sendText(self: *Surface, utf16: []const u16) void {
+///
+/// Returns false when the caller must not use the pane any more, as for a
+/// null from deliverKeyEvent: the text closed or freed it, or it failed.
+fn sendText(self: *Surface, utf16: []const u16) bool {
     // UTF-8 takes at most 3 bytes per UTF-16 code unit. The stack buffer
     // covers long CJK phrases.
     var stack_buf: [256]u8 = undefined;
@@ -3313,7 +3321,7 @@ fn sendText(self: *Surface, utf16: []const u16) void {
     const heap_buf: ?[]u8 = if (utf16.len * 3 > stack_buf.len)
         alloc.alloc(u8, utf16.len * 3) catch |err| {
             log.warn("text buffer allocation error: {}", .{err});
-            return;
+            return true;
         }
     else
         null;
@@ -3321,9 +3329,9 @@ fn sendText(self: *Surface, utf16: []const u16) void {
     const utf8_buf = heap_buf orelse &stack_buf;
     const len = std.unicode.utf16LeToUtf8(utf8_buf, utf16) catch |err| {
         log.warn("text utf16→utf8 error: {}", .{err});
-        return;
+        return true;
     };
-    if (len == 0) return;
+    if (len == 0) return true;
 
     self.settleKeySequence(w32);
     const effect = self.deliverKeyEvent(.{
@@ -3333,9 +3341,10 @@ fn sendText(self: *Surface, utf16: []const u16) void {
         .consumed_mods = .{},
         .composing = false,
         .utf8 = utf8_buf[0..len],
-    }) orelse return;
-    // A closing binding ended the key event in the core.
-    if (effect == .closed) return;
+    }) orelse return false;
+    // A closing binding ended the key event in the core. deliverKeyEvent
+    // found the pane, so it is still there.
+    if (effect == .closed) return true;
     self.settleKeySequence(w32);
     switch (effect) {
         .unencoded => for (utf16) |unit| self.sendWin32CharEvent(unit),
@@ -3350,13 +3359,14 @@ fn sendText(self: *Surface, utf16: []const u16) void {
         // A binding dropped the text, or it encodes to nothing.
         .ignored, .closed => {},
     }
+    return true;
 }
 
 /// Position the IME candidate/composition window near the terminal cursor.
-fn positionImeWindow(self: *Surface) void {
+fn positionImeWindow(self: *Surface, comptime native: type) void {
     const hwnd = self.hwnd orelse return;
-    const himc = w32.ImmGetContext(hwnd) orelse return;
-    defer _ = w32.ImmReleaseContext(hwnd, himc);
+    const himc = native.ImmGetContext(hwnd) orelse return;
+    defer _ = native.ImmReleaseContext(hwnd, himc);
 
     // Use the core surface's imePoint() which calculates the cursor
     // position in pixels from the terminal grid, accounting for padding
@@ -3373,7 +3383,7 @@ fn positionImeWindow(self: *Surface) void {
         .ptCurrentPos = pos,
         .rcArea = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 },
     };
-    _ = w32.ImmSetCompositionWindow(himc, &cf);
+    _ = native.ImmSetCompositionWindow(himc, &cf);
 }
 
 // -----------------------------------------------------------------------
@@ -4517,7 +4527,7 @@ test "read-only blocks native keyboard character and IME input" {
         surface.handleKeyEventWithNative(w32.VK_CONTROL, (29 << 16) | 1, .press, Native);
         surface.handleKeyEventWithNative(w32.VK_CONTROL, (29 << 16) | 1, .release, Native);
         surface.sendWin32CharEvent('x');
-        surface.sendText(&.{ 0x4E2D, 0xD83D, 0xDE00 });
+        try testing.expect(surface.sendText(&.{ 0x4E2D, 0xD83D, 0xDE00 }));
 
         const expected = [_][]const u8{
             "\x1b[13;28;13;1;0;1_",  "\x1b[13;28;0;0;0;1_",
@@ -4818,9 +4828,138 @@ test "Win32 Input Mode key-downs and IME commits honor scroll-to-bottom keystrok
         try testing.expectEqual(keystroke, pages.viewport == .active);
 
         term.scrollViewport(.top);
-        surface.sendText(&.{0x4E2D});
+        try testing.expect(surface.sendText(&.{0x4E2D}));
         try testing.expectEqual(keystroke, pages.viewport == .active);
     }
+}
+
+test "an IME commit that closes its pane ends the composition handling" {
+    const testing = std.testing;
+    const wide = std.unicode.utf8ToUtf16LeStringLiteral;
+
+    // The IME for this test commits "x" while it starts composing "y", and
+    // counts what the handler asks of it afterwards.
+    const Ime = struct {
+        extern "user32" fn GetCursor() callconv(.winapi) ?w32.HCURSOR;
+
+        var composition_reads: usize = 0;
+        var placements: usize = 0;
+
+        fn ImmGetContext(_: w32.HWND) ?w32.HIMC {
+            return @ptrFromInt(0x1000);
+        }
+
+        fn ImmReleaseContext(_: w32.HWND, _: w32.HIMC) i32 {
+            return 1;
+        }
+
+        fn ImmGetCompositionStringW(_: w32.HIMC, index: u32, buf: ?[*]u16, len: u32) i32 {
+            const text: []const u16 = switch (index) {
+                w32.GCS_RESULTSTR => wide("x"),
+                w32.GCS_COMPSTR => blk: {
+                    composition_reads += 1;
+                    break :blk wide("y");
+                },
+                else => return 0,
+            };
+            const bytes: u32 = @intCast(text.len * 2);
+            if (buf) |units| {
+                if (len < bytes) return 0;
+                @memcpy(units[0..text.len], text);
+            }
+            return @intCast(bytes);
+        }
+
+        fn ImmSetCompositionWindow(_: w32.HIMC, _: *const w32.COMPOSITIONFORM) i32 {
+            placements += 1;
+            return 1;
+        }
+    };
+    // Typed text can set the native cursor.
+    const saved_cursor = Ime.GetCursor();
+    defer _ = w32.SetCursor(saved_cursor);
+
+    // The pane's window: a message-only window that receives its close.
+    const hwnd = w32.CreateWindowExW(0, wide("STATIC"), wide(""), 0, 0, 0, 0, 0, w32.HWND_MESSAGE, null, null, null) orelse
+        return error.Win32Error;
+    defer _ = w32.DestroyWindow(hwnd);
+
+    var core_app: @import("../../App.zig") = undefined;
+    core_app.alloc = testing.allocator;
+    // Closing a pane looks it up here by ID.
+    core_app.surfaces = .empty;
+    defer core_app.surfaces.deinit(testing.allocator);
+    var app: App = undefined;
+    app.core_app = &core_app;
+    const surface = try testing.allocator.create(Surface);
+    defer testing.allocator.destroy(surface);
+    surface.* = .{ .app = &app, .hwnd = hwnd, .core_surface_ready = true };
+    defer surface.pane_status.deinit(testing.allocator);
+    try core_app.surfaces.append(testing.allocator, surface);
+    const core_surface = &surface.core_surface;
+    core_surface.id = 1;
+    core_surface.alloc = testing.allocator;
+    core_surface.app = &core_app;
+    core_surface.rt_app = &app;
+    core_surface.rt_surface = surface;
+    core_surface.mouse = .{};
+    core_surface.keyboard = .{};
+    defer core_surface.keyboard.sequence_queued.deinit(testing.allocator);
+    core_surface.pressed_key = null;
+    core_surface.inspector = null;
+    core_surface.readonly = false;
+    core_surface.config = try .init(testing.allocator, &.{});
+    defer core_surface.config.deinit();
+    core_surface.io.terminal = try terminal.Terminal.init(global.io(), testing.allocator, .{ .cols = 8, .rows = 2 });
+    defer core_surface.io.terminal.deinit(testing.allocator);
+    // ConPTY requests Win32 Input Mode for its sessions.
+    core_surface.io.terminal.modes.set(.win32_input, true);
+    var mutex: std.Io.Mutex = .init;
+    core_surface.renderer_state = .{ .mutex = &mutex, .terminal = &core_surface.io.terminal };
+    core_surface.renderer_thread.wakeup = try global.xev.Async.init();
+    defer core_surface.renderer_thread.wakeup.deinit();
+    // The IME window goes to the cursor.
+    core_surface.size = .{ .screen = .{ .width = 64, .height = 32 }, .cell = .{ .width = 8, .height = 16 }, .padding = .{} };
+    core_surface.io.mailbox = try termio.Mailbox.initSPSC(testing.allocator);
+    defer core_surface.io.mailbox.deinit(testing.allocator);
+    defer while (core_surface.io.mailbox.spsc.queue.pop(global.io())) |msg| msg.deinit();
+    defer core_surface.preeditCallback(null) catch {};
+    var queued: w32.MSG = undefined;
+
+    // While the program runs, the commit is typed. The handler then shows
+    // the composition that follows it and moves the IME window to the cursor.
+    core_surface.child_exited = false;
+    try testing.expect(surface.handleImeCompositionWithNative(w32.GCS_RESULTSTR | w32.GCS_COMPSTR, Ime));
+    for ([_][]const u8{ "\x1b[0;0;120;1;0;1_", "\x1b[0;0;120;0;0;1_" }) |sequence| {
+        const msg = core_surface.io.mailbox.spsc.queue.pop(global.io()) orelse return error.ExpectedInput;
+        defer msg.deinit();
+        switch (msg) {
+            .write_small => |write| try testing.expectEqualStrings(sequence, write.data[0..write.len]),
+            else => return error.UnexpectedInput,
+        }
+    }
+    try testing.expect(Ime.composition_reads > 0);
+    try testing.expect(core_surface.renderer_state.preedit != null);
+    try testing.expectEqual(@as(usize, 1), Ime.placements);
+    // A WM_QUIT left pending would match any filter; leave it queued.
+    if (w32.PeekMessageW(&queued, hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_NOREMOVE) != 0)
+        try testing.expect(queued.message != w32.WM_CLOSE);
+
+    // Once the program exited, the commit closes the pane instead, as a typed
+    // key does. That close waits for the message loop, but a closing binding
+    // frees the pane during the commit, so the handler leaves the pane alone.
+    Ime.composition_reads = 0;
+    Ime.placements = 0;
+    core_surface.child_exited = true;
+    try testing.expect(surface.handleImeCompositionWithNative(w32.GCS_RESULTSTR | w32.GCS_COMPSTR, Ime));
+    try testing.expectEqual(@as(usize, 0), Ime.composition_reads);
+    try testing.expectEqual(@as(usize, 0), Ime.placements);
+    const written = core_surface.io.mailbox.spsc.queue.pop(global.io());
+    defer if (written) |msg| msg.deinit();
+    try testing.expect(written == null);
+    try testing.expect(w32.PeekMessageW(&queued, hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_REMOVE) != 0);
+    if (w32.PeekMessageW(&queued, hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_NOREMOVE) != 0)
+        try testing.expect(queued.message != w32.WM_CLOSE);
 }
 
 /// The payload of WM_DROPFILES: a DROPFILES header followed by a
@@ -5641,7 +5780,7 @@ test "Win32 Input Mode text ends a pending key sequence before it is sent" {
                 t.surface.handleCharEvent(0xD83D);
                 t.surface.handleCharEvent(0xDE00);
             },
-            .ime => t.surface.sendText(&.{0x4E2D}),
+            .ime => try std.testing.expect(t.surface.sendText(&.{0x4E2D})),
         }
         t.send(&.{ .{ K.n, .press }, .{ K.n, .release } });
         try t.expectInput(replayed ++ switch (source) {
@@ -5686,7 +5825,7 @@ test "Win32 Input Mode text honors a key table's catch_all ignore" {
     // commit too, as it does outside Win32 Input Mode.
     t.send(&.{ .{ K.x, .press }, .{ K.x, .release } });
     t.surface.handleCharEvent('z');
-    t.surface.sendText(&.{0x4E2D});
+    try std.testing.expect(t.surface.sendText(&.{0x4E2D}));
     try t.expectInput("");
 }
 
