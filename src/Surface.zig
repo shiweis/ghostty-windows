@@ -3301,7 +3301,9 @@ fn maybeHandleBinding(
         .leader => |set| {
             // Store this event so that we can drain and encode on invalid.
             // We don't need to cap this because it is naturally capped by
-            // the config validation.
+            // the config validation. In Win32 Input Mode the core encodes
+            // nothing, and the Win32 apprt queues its own encoding of this
+            // event with queueKeySequenceInput.
             if (try self.encodeKey(event, insp_ev)) |req| {
                 self.keyboard.sequence_queued.append(self.alloc, req) catch |err| {
                     req.deinit();
@@ -3500,6 +3502,26 @@ fn catchAllIsIgnore(self: *Surface) bool {
             if (action == .ignore) break :chained true;
         } else false,
     };
+}
+
+/// Whether a key sequence is in progress. Its keys are held until a binding
+/// completes the sequence or another key abandons it.
+pub fn keySequencePending(self: *const Surface) bool {
+    return self.keyboard.sequence_set != null;
+}
+
+/// Hold input that the apprt encoded itself for a key of the pending key
+/// sequence, after the input already held for earlier keys. It is written
+/// to the pty or discarded with the rest of the sequence, exactly like the
+/// core's own encodings.
+///
+/// This is for keys the core does not encode: the Win32 apprt writes Win32
+/// Input Mode records itself (see encodeKey).
+pub fn queueKeySequenceInput(self: *Surface, data: []const u8) Allocator.Error!void {
+    assert(self.keySequencePending());
+    const req: termio.Message.WriteReq = try .init(self.alloc, data);
+    errdefer req.deinit();
+    try self.keyboard.sequence_queued.append(self.alloc, req);
 }
 
 const KeySequenceQueued = enum { flush, drop };
