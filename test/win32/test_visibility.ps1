@@ -23,6 +23,18 @@ public class VisibilityTest {
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int left, top, right, bottom; }
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT rect);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int width, int height, uint flags);
+    [DllImport("kernel32.dll", EntryPoint="MoveFileExW", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern bool MoveFileEx(string source, string destination, uint flags);
+    // Publish a complete file under its final name with one rename. The rename
+    // is denied while the WSL child has the previous file open, so retry.
+    public static void Replace(string source, string destination) {
+        for (int attempt = 1; !MoveFileEx(source, destination, 1); attempt++) { // MOVEFILE_REPLACE_EXISTING
+            int error = Marshal.GetLastWin32Error();
+            if ((error != 5 && error != 32) || attempt == 200) // access denied, sharing violation
+                throw new Exception("Could not replace " + destination + ": Win32 error " + error);
+            System.Threading.Thread.Sleep(10);
+        }
+    }
     static string Class(IntPtr h) {
         var name = new StringBuilder(128); GetClassName(h, name, name.Capacity); return name.ToString();
     }
@@ -105,6 +117,7 @@ path = os.path.join(root, f'child-{os.getpid()}.json')
 report = {'state': None, 'history': [], 'ack': ''}
 pending = ''
 buffer = b''
+request_failed = None
 
 def publish():
     with open(path + '.tmp', 'w', encoding='utf-8') as output:
@@ -124,14 +137,24 @@ try:
     os.write(1, b'\x1b[?2033h')
     deadline = time.monotonic() + 180
     while time.monotonic() < deadline and not os.path.exists(os.path.join(root, 'exit')):
+        token = ''
         try:
             with open(os.path.join(root, 'request'), encoding='utf-8') as request:
                 token = request.read()
-            if token and token != pending:
-                pending = token
-                os.write(1, b'\x1b[?998n')
+            request_failed = None
         except FileNotFoundError:
             pass
+        except OSError:
+            # DrvFs can fail a read transiently (for example with ENODATA)
+            # while Windows updates the request. Retry on the next poll and
+            # report the error only if it persists.
+            if request_failed is None:
+                request_failed = time.monotonic()
+            elif time.monotonic() - request_failed > 5:
+                raise
+        if token and token != pending:
+            pending = token
+            os.write(1, b'\x1b[?998n')
         if not select.select([fd], [], [], 0.05)[0]:
             continue
         data = os.read(fd, 4096)
@@ -178,7 +201,11 @@ try {
     }
     function Query-States($expected, $description) {
         $token = [guid]::NewGuid().ToString('N')
-        [IO.File]::WriteAllText((Join-Path $taskDir 'request'), $token)
+        # Publish the request with one rename. Rewriting it in place lets the
+        # WSL child read it mid-update over DrvFs, which fails with ENODATA.
+        $request = Join-Path $taskDir 'request'
+        [IO.File]::WriteAllText($request + '.tmp', $token)
+        [VisibilityTest]::Replace($request + '.tmp', $request)
         Wait-For {
             foreach ($id in $expected.Keys) {
                 $report = Read-Report $id
