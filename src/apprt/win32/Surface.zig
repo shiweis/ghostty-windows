@@ -103,11 +103,12 @@ mouse_button_mask: u3 = 0,
 /// text is extracted from WM_IME_COMPOSITION instead.
 ime_composing: bool = false,
 
-/// Set to true when handleKeyEvent produced text via ToUnicode. Any
-/// subsequent WM_CHAR (from IME, SendInput Unicode/VK_PACKET, or
-/// PostMessage) is then suppressed to avoid double input. Reset to false
-/// when WM_CHAR arrives (whether suppressed or processed).
-key_event_produced_text: bool = false,
+/// UTF-16 units that ToUnicode produced for the last key-down, in either
+/// keyboard encoder. App.run does not pass such keys to TranslateMessage,
+/// but other message loops (window move/size) do, and post each unit again
+/// as WM_CHAR. handleCharEvent drops that many WM_CHAR messages. The next
+/// key event clears the count.
+key_text_units: u8 = 0,
 
 /// Whether the user is actively dragging a window border/titlebar.
 /// During live resize, handleResize blocks until the renderer draws
@@ -2594,15 +2595,20 @@ fn handleKeyEventWithNative(
     if (action != .release) self.clearBell();
     const vk: u16 = @intCast(wparam & 0xFFFF);
 
+    // WM_CHAR copies directly follow the key-down they repeat (see
+    // handleCharEvent). After any other key event, including an IME key or
+    // a Unicode packet, WM_CHAR is new text.
+    self.key_text_units = 0;
+
     // When the IME is active, physical key presses arrive as VK_PROCESSKEY.
     // The IME will produce the composed text via WM_IME_COMPOSITION — skip
     // the key event so we don't feed garbage to the terminal.
     if (vk == w32.VK_PROCESSKEY) return;
 
-    // VK_PACKET is sent by SendInput with KEYEVENTF_UNICODE (used by
-    // accessibility tools, on-screen keyboards, and Unicode injection).
-    // The actual character follows as WM_CHAR — don't set the
-    // key_event_produced_text flag so WM_CHAR is allowed through.
+    // VK_PACKET is sent by SendInput with KEYEVENTF_UNICODE (used by the
+    // emoji panel, voice typing, on-screen keyboards, and Unicode
+    // injection). The message loop translates it (see
+    // App.translatesMessage) and the character follows as WM_CHAR.
     if (vk == w32.VK_PACKET) return;
 
     // Determine left/right for modifier keys using the extended key flag
@@ -2691,10 +2697,6 @@ fn handleKeyEventWithNative(
     // below may clear ctrl+alt on this copy without disturbing `mods`.
     var event_mods = mods;
 
-    // Reset the flag — WM_CHAR should be allowed through unless
-    // ToUnicode produces text below.
-    self.key_event_produced_text = false;
-
     if ((actual_action == .press or actual_action == .repeat) and !isModifierVk(vk)) {
         // App.run skips TranslateMessage for surface keyboard messages, so
         // this ToUnicode call owns the per-queue dead-key state. result>0
@@ -2716,7 +2718,7 @@ fn handleKeyEventWithNative(
                 utf16_buf.len,
                 0,
             );
-            self.recordDeadKeyTranslation(result);
+            self.recordKeyTranslation(result);
             if (result > 0) {
                 const utf16_slice = utf16_buf[0..@min(@as(usize, @intCast(result)), utf16_buf.len)];
                 // Skip Ctrl-induced control chars (0x01-0x1A): the core
@@ -2727,7 +2729,6 @@ fn handleKeyEventWithNative(
                     if (len > 0) {
                         utf8_text = utf8_buf[0..len];
                         if (mods.shift) consumed_mods.shift = true;
-                        self.key_event_produced_text = true;
                         // AltGr layouts: Windows reports AltGr as
                         // Left-Ctrl+Right-Alt. When that combination itself
                         // produced printable text (e.g. German AltGr+Q '@',
@@ -2768,16 +2769,34 @@ fn handleKeyEventWithNative(
 /// Win32 delivers codepoints > U+FFFF as two WM_CHAR messages
 /// containing a UTF-16 surrogate pair (high then low).
 ///
-/// Text is routed through keyCallback (not textCallback!) with
-/// key=.unidentified, mirroring how GTK handles IME commits.
-/// textCallback is for clipboard paste; keyCallback is for keyboard/IME text.
+/// Outside Win32 Input Mode, text is routed through keyCallback (not
+/// textCallback!) with key=.unidentified, mirroring how GTK handles IME
+/// commits. textCallback is for clipboard paste; keyCallback is for
+/// keyboard/IME text.
 pub fn handleCharEvent(self: *Surface, wparam: usize) void {
     if (!self.core_surface_ready) return;
+
+    // A message loop that is not App.run (window move/size) passes every
+    // key to TranslateMessage. Its WM_CHAR messages repeat text the key
+    // event already sent.
+    if (self.key_text_units > 0) {
+        self.key_text_units -= 1;
+        return;
+    }
+
     self.clearBell();
     const char_code: u16 = @intCast(wparam & 0xFFFF);
 
     // Skip control characters that are handled via WM_KEYDOWN
     if (char_code < 0x20 and char_code != '\t' and char_code != '\r' and char_code != '\n') return;
+
+    // Win32 Input Mode carries text as input records, one per UTF-16 code
+    // unit, like an IME commit. The core key encoder writes nothing in
+    // this mode.
+    if (self.isWin32InputMode()) {
+        self.sendWin32CharEvent(char_code);
+        return;
+    }
 
     // Handle UTF-16 surrogate pairs for codepoints > U+FFFF (e.g. emoji).
     const codepoint: u21 = if (char_code >= 0xD800 and char_code <= 0xDBFF) {
@@ -3390,7 +3409,7 @@ fn sendWin32InputEventWithNative(
             utf16_buf.len,
             0,
         );
-        self.recordDeadKeyTranslation(result);
+        self.recordKeyTranslation(result);
         const text = utf16_buf[0..if (result > 0)
             @min(@as(usize, @intCast(result)), utf16_buf.len)
         else
@@ -3409,9 +3428,15 @@ fn sendWin32InputEventWithNative(
     }
 }
 
-fn recordDeadKeyTranslation(self: *Surface, result: i32) void {
+/// Record what ToUnicode returned for a key-down. Both keyboard encoders
+/// call this.
+fn recordKeyTranslation(self: *Surface, result: i32) void {
     // A key with no translation (for example F1) leaves a dead key pending.
     if (result != 0) self.dead_key_pending = result < 0;
+    // TranslateMessage posts one WM_CHAR per UTF-16 unit for exactly the
+    // keys that translate to text, control characters such as Enter and
+    // Tab included.
+    if (result > 0) self.key_text_units = std.math.cast(u8, result) orelse std.math.maxInt(u8);
 }
 
 /// A physical key can produce a spacing dead character plus text, a ligature,
@@ -3559,7 +3584,7 @@ test "Win32 Input Mode preserves translated text without replaying physical keys
 
     // The first translation contains the spacing dead key. Only '/' carries
     // the real VK and modifiers, and only that character repeats thereafter.
-    surface.recordDeadKeyTranslation(-1);
+    surface.recordKeyTranslation(-1);
     Native.controls = 0xFF;
     Native.translations = &.{ .{ .result = 2, .text = &.{ '~', '/' } }, .{ .result = 1, .text = &.{'/'} } };
     Native.index = 0;
@@ -3575,7 +3600,7 @@ test "Win32 Input Mode preserves translated text without replaying physical keys
     Native.controls = 0;
     Native.translations = &.{ .{ .result = 1, .text = &.{0xE3} }, .{ .result = 1, .text = &.{'a'} } };
     Native.index = 0;
-    surface.recordDeadKeyTranslation(-1);
+    surface.recordKeyTranslation(-1);
     surface.sendWin32InputEventWithNative('A', (53 << 16) | 3, .repeat, Native);
     try Native.expect(surface, &.{ "\x1b[65;53;227;1;0;1_", "\x1b[65;53;97;1;0;2_" });
 
@@ -3648,10 +3673,10 @@ test "Win32 Input Mode preserves translated text without replaying physical keys
 
     // Both ordinary VT and Win32-input paths report their ToUnicode results
     // through the same state latch, so a protocol switch cannot stale it.
-    surface.recordDeadKeyTranslation(1);
+    surface.recordKeyTranslation(1);
     try testing.expect(!surface.dead_key_pending);
-    surface.recordDeadKeyTranslation(-1);
-    surface.recordDeadKeyTranslation(0);
+    surface.recordKeyTranslation(-1);
+    surface.recordKeyTranslation(0);
     try testing.expect(surface.dead_key_pending);
 
     // Focus loss clears both our latch and the thread's native buffer. The
@@ -4151,6 +4176,202 @@ test "read-only blocks native keyboard character and IME input" {
         const extra = core_surface.io.mailbox.spsc.queue.pop(global.io());
         defer if (extra) |msg| msg.deinit();
         try testing.expect(extra == null);
+    }
+}
+
+test "WM_CHAR copies of a key translated to several UTF-16 units are all dropped" {
+    const testing = std.testing;
+    // A ligature key, such as LAM+ALEF on Arabic layouts.
+    const Native = struct {
+        fn GetKeyboardState(keys: *[256]u8) i32 {
+            @memset(keys, 0);
+            return 1;
+        }
+
+        fn GetKeyState(_: i32) i16 {
+            return 0;
+        }
+
+        fn ToUnicode(_: u32, _: u32, _: *const [256]u8, text: [*]u16, _: i32, _: u32) i32 {
+            text[0] = 0x0644;
+            text[1] = 0x0627;
+            return 2;
+        }
+    };
+
+    var core_app: @import("../../App.zig") = undefined;
+    core_app.alloc = testing.allocator;
+    var app: App = undefined;
+    app.core_app = &core_app;
+    const surface = try testing.allocator.create(Surface);
+    defer testing.allocator.destroy(surface);
+    surface.* = .{ .app = &app, .core_surface_ready = true };
+    const core_surface = &surface.core_surface;
+    core_surface.readonly = false;
+    core_surface.config.scroll_to_bottom = .{ .keystroke = false };
+    core_surface.io.terminal = try terminal.Terminal.init(global.io(), testing.allocator, .{ .cols = 8, .rows = 2 });
+    defer core_surface.io.terminal.deinit(testing.allocator);
+    core_surface.io.terminal.modes.set(.win32_input, true);
+    var mutex: std.Io.Mutex = .init;
+    core_surface.renderer_state.mutex = &mutex;
+    core_surface.io.mailbox = try termio.Mailbox.initSPSC(testing.allocator);
+    defer core_surface.io.mailbox.deinit(testing.allocator);
+
+    surface.sendWin32InputEventWithNative('B', (48 << 16) | 1, .press, Native);
+    // TranslateMessage in another message loop posts one WM_CHAR per unit.
+    surface.handleCharEvent(0x0644);
+    surface.handleCharEvent(0x0627);
+    // A character after the copies is new text.
+    surface.handleCharEvent('z');
+
+    for ([_][]const u8{
+        "\x1b[0;0;1604;1;0;1_", "\x1b[0;0;1604;0;0;1_", "\x1b[66;48;1575;1;0;1_",
+        "\x1b[0;0;122;1;0;1_",  "\x1b[0;0;122;0;0;1_",
+    }) |sequence| {
+        const msg = core_surface.io.mailbox.spsc.queue.pop(global.io()) orelse return error.ExpectedInput;
+        defer msg.deinit();
+        switch (msg) {
+            .write_small => |write| try testing.expectEqualStrings(sequence, write.data[0..write.len]),
+            else => return error.UnexpectedInput,
+        }
+    }
+    const extra = core_surface.io.mailbox.spsc.queue.pop(global.io());
+    defer if (extra) |msg| msg.deinit();
+    try testing.expect(extra == null);
+}
+
+/// Test fixture: a Surface with no window and just enough core state to turn
+/// key and character events into terminal input. `Native` is the keyboard,
+/// so the tests do not depend on the desktop's real one.
+const TypedKeyTest = struct {
+    const alloc = std.testing.allocator;
+
+    /// No modifier is down, no lock key is on, and Space and Enter translate
+    /// to their characters.
+    const Native = struct {
+        fn GetKeyboardState(keys: *[256]u8) i32 {
+            @memset(keys, 0);
+            return 1;
+        }
+
+        fn GetKeyState(_: i32) i16 {
+            return 0;
+        }
+
+        fn ToUnicode(vk: u32, _: u32, _: *const [256]u8, text: [*]u16, _: i32, _: u32) i32 {
+            text[0] = switch (vk) {
+                w32.VK_SPACE => ' ',
+                w32.VK_RETURN => '\r',
+                else => return 0,
+            };
+            return 1;
+        }
+    };
+
+    core_app: @import("../../App.zig"),
+    app: App,
+    mutex: std.Io.Mutex,
+    surface: *Surface,
+
+    fn init(self: *TypedKeyTest, win32_input: bool) !void {
+        self.core_app = undefined;
+        self.core_app.alloc = alloc;
+        self.app = undefined;
+        self.app.core_app = &self.core_app;
+        self.mutex = .init;
+
+        const surface = try alloc.create(Surface);
+        errdefer alloc.destroy(surface);
+        surface.* = .{ .app = &self.app, .core_surface_ready = true };
+        const core_surface = &surface.core_surface;
+        core_surface.mouse = .{};
+        core_surface.keyboard = .{};
+        core_surface.pressed_key = null;
+        core_surface.inspector = null;
+        core_surface.child_exited = false;
+        core_surface.readonly = false;
+        core_surface.config = try .init(alloc, &.{});
+        errdefer core_surface.config.deinit();
+        core_surface.io.terminal = try terminal.Terminal.init(global.io(), alloc, .{ .cols = 8, .rows = 2 });
+        errdefer core_surface.io.terminal.deinit(alloc);
+        core_surface.io.terminal.modes.set(.win32_input, win32_input);
+        core_surface.renderer_state.mutex = &self.mutex;
+        core_surface.renderer_thread.wakeup = try global.xev.Async.init();
+        errdefer core_surface.renderer_thread.wakeup.deinit();
+        core_surface.io.mailbox = try termio.Mailbox.initSPSC(alloc);
+        self.surface = surface;
+    }
+
+    fn deinit(self: *TypedKeyTest) void {
+        const core_surface = &self.surface.core_surface;
+        core_surface.io.mailbox.deinit(alloc);
+        core_surface.renderer_thread.wakeup.deinit();
+        core_surface.io.terminal.deinit(alloc);
+        core_surface.config.deinit();
+        alloc.destroy(self.surface);
+    }
+
+    /// Deliver a first key-down or its key-up, as the window procedure does.
+    fn key(self: *const TypedKeyTest, vk: u16, scancode: u8, action: input.Action) void {
+        const down: isize = (@as(isize, scancode) << 16) | 1;
+        const lparam = if (action == .release) 0xC0000000 | down else down;
+        self.surface.handleKeyEventWithNative(vk, lparam, action, Native);
+    }
+
+    /// Compare the bytes queued for the terminal program.
+    fn expectInput(self: *const TypedKeyTest, expected: []const u8) !void {
+        var actual: std.ArrayList(u8) = .empty;
+        defer actual.deinit(alloc);
+        while (self.surface.core_surface.io.mailbox.spsc.queue.pop(global.io())) |msg| {
+            defer msg.deinit();
+            switch (msg) {
+                .write_small => |write| try actual.appendSlice(alloc, write.data[0..write.len]),
+                else => return error.UnexpectedTerminalMessage,
+            }
+        }
+        try std.testing.expectEqualStrings(expected, actual.items);
+    }
+};
+
+test "a typed key's WM_CHAR copy from another message loop is not repeated" {
+    // A modal loop such as window move/size passes every key to
+    // TranslateMessage, which posts a WM_CHAR copy of text the surface
+    // already produced from the key-down.
+    for ([_]bool{ true, false }) |win32_input| {
+        var t: TypedKeyTest = undefined;
+        try t.init(win32_input);
+        defer t.deinit();
+
+        t.key(w32.VK_SPACE, 57, .press);
+        t.surface.handleCharEvent(' ');
+        t.key(w32.VK_SPACE, 57, .release);
+        try t.expectInput(if (win32_input) "\x1b[32;57;32;1;0;1_\x1b[32;57;0;0;0;1_" else " ");
+
+        t.key(w32.VK_RETURN, 28, .press);
+        t.surface.handleCharEvent('\r');
+        t.key(w32.VK_RETURN, 28, .release);
+        try t.expectInput(if (win32_input) "\x1b[13;28;13;1;0;1_\x1b[13;28;0;0;0;1_" else "\r");
+    }
+}
+
+test "a Unicode packet injected while a typed key is down is new text" {
+    for ([_]bool{ true, false }) |win32_input| {
+        var t: TypedKeyTest = undefined;
+        try t.init(win32_input);
+        defer t.deinit();
+
+        t.key(w32.VK_SPACE, 57, .press);
+        // SendInput delivers the packet as a VK_PACKET key, then WM_CHAR.
+        t.key(w32.VK_PACKET, 0, .press);
+        t.surface.handleCharEvent(0x4E2D);
+        t.key(w32.VK_PACKET, 0, .release);
+        t.key(w32.VK_SPACE, 57, .release);
+        try t.expectInput(if (win32_input)
+            "\x1b[32;57;32;1;0;1_" ++
+                "\x1b[0;0;20013;1;0;1_\x1b[0;0;20013;0;0;1_" ++
+                "\x1b[32;57;0;0;0;1_"
+        else
+            " \xe4\xb8\xad");
     }
 }
 

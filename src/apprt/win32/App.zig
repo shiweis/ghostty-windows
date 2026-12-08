@@ -604,31 +604,53 @@ pub fn run(self: *App) !void {
             }
         }
 
-        // Skip TranslateMessage for keyboard events on terminal surface
-        // windows: handleKeyEvent (and sendWin32InputEvent in Win32 input
-        // mode) calls ToUnicode directly, and TranslateMessage's internal
-        // ToUnicodeEx mutates the same per-queue dead-key state — racing
-        // it broke dead-key composition on ABNT2 (`~`+`a` → `~a`). Edit
-        // controls (search, palette, tab rename) still need it.
-        const skip_translate = switch (msg.message) {
-            w32.WM_KEYDOWN, w32.WM_KEYUP, w32.WM_SYSKEYDOWN, w32.WM_SYSKEYUP => blk: {
-                // Keys claimed by the IME arrive as VK_PROCESSKEY and MUST
-                // go through TranslateMessage: that is what forwards them to
-                // the IME (ImmTranslateMessage) to generate the
-                // WM_IME_STARTCOMPOSITION/WM_IME_COMPOSITION messages and
-                // drive the candidate window. Skipping it made CJK input
-                // dead. This does not disturb the ToUnicode dead-key state:
-                // handleKeyEvent never calls ToUnicode for VK_PROCESSKEY.
-                if (msg.wParam == w32.VK_PROCESSKEY) break :blk false;
-                const h = msg.hwnd orelse break :blk false;
-                const atom: u16 = @truncate(w32.GetClassLongW(h, w32.GCW_ATOM));
-                break :blk atom != 0 and atom == self.terminal_class_atom;
-            },
-            else => false,
-        };
-        if (!skip_translate) _ = w32.TranslateMessage(&msg);
-        _ = w32.DispatchMessageW(&msg);
+        self.dispatchMessage(&msg);
     }
+}
+
+/// Translate (unless the surface does it) and dispatch one message.
+fn dispatchMessage(self: *const App, msg: *const w32.MSG) void {
+    if (self.translatesMessage(msg)) _ = w32.TranslateMessage(msg);
+    _ = w32.DispatchMessageW(msg);
+}
+
+/// Whether the message loop passes `msg` to TranslateMessage.
+///
+/// Skip TranslateMessage for keyboard events on terminal surface
+/// windows: handleKeyEvent (and sendWin32InputEvent in Win32 input
+/// mode) calls ToUnicode directly, and TranslateMessage's internal
+/// ToUnicodeEx mutates the same per-queue dead-key state — racing
+/// it broke dead-key composition on ABNT2 (`~`+`a` → `~a`). Edit
+/// controls (search, palette, tab rename) still need it.
+fn translatesMessage(self: *const App, msg: *const w32.MSG) bool {
+    switch (msg.message) {
+        w32.WM_KEYDOWN, w32.WM_KEYUP, w32.WM_SYSKEYDOWN, w32.WM_SYSKEYUP => {},
+        else => return true,
+    }
+
+    // The virtual key is the low word, as in handleKeyEvent.
+    const vk = msg.wParam & 0xFFFF;
+
+    // Keys claimed by the IME arrive as VK_PROCESSKEY and MUST
+    // go through TranslateMessage: that is what forwards them to
+    // the IME (ImmTranslateMessage) to generate the
+    // WM_IME_STARTCOMPOSITION/WM_IME_COMPOSITION messages and
+    // drive the candidate window. Skipping it made CJK input
+    // dead. This does not disturb the ToUnicode dead-key state:
+    // handleKeyEvent never calls ToUnicode for VK_PROCESSKEY.
+    if (vk == w32.VK_PROCESSKEY) return true;
+
+    // Text injected with SendInput(KEYEVENTF_UNICODE) arrives as
+    // VK_PACKET: the emoji panel, voice typing, touch and on-screen
+    // keyboards, AutoHotkey. The key message does not hold the
+    // character; only TranslateMessage turns it into WM_CHAR, which
+    // handleCharEvent sends on. handleKeyEvent never calls ToUnicode
+    // for VK_PACKET, so the dead-key state still has one owner.
+    if (vk == w32.VK_PACKET) return true;
+
+    const h = msg.hwnd orelse return true;
+    const atom: u16 = @truncate(w32.GetClassLongW(h, w32.GCW_ATOM));
+    return atom == 0 or atom != self.terminal_class_atom;
 }
 
 pub fn terminate(self: *App) void {
@@ -2407,10 +2429,10 @@ fn surfaceWndProc(
         },
 
         w32.WM_SYSCHAR => {
-            // TranslateMessage is skipped for terminal surface windows
-            // (see App.run), so WM_SYSCHAR is never posted by it for our
-            // windows. This handler guards against WM_SYSCHAR arriving via
-            // SendInput, PostMessage, or other injection paths: forwarding
+            // TranslateMessage is skipped for ordinary keys on terminal
+            // surface windows (see App.translatesMessage), so WM_SYSCHAR
+            // only arrives for a Unicode packet injected while Alt is
+            // held, or via PostMessage or another message loop. Forwarding
             // it to DefWindowProc would treat it as an unmatched menu
             // accelerator and ring MessageBeep. Consume it unconditionally.
             return 0;
@@ -2425,22 +2447,10 @@ fn surfaceWndProc(
         },
 
         w32.WM_CHAR => {
-            // In Win32 Input Mode, the Unicode character is already
-            // included in the WM_KEYDOWN event (Uc parameter). WM_CHAR
-            // from TranslateMessage would duplicate it. IME text arrives
-            // via WM_IME_COMPOSITION (handled separately), so suppress
-            // all WM_CHAR in this mode.
-            if (surface.isWin32InputMode()) return 0;
-
-            // If handleKeyEvent already produced text via ToUnicode for
-            // the preceding WM_KEYDOWN, suppress this WM_CHAR to avoid
-            // double input. Otherwise, process it — the character came
-            // from IME, SendInput Unicode (VK_PACKET), PostMessage, or
-            // another source that didn't go through handleKeyEvent.
-            if (surface.key_event_produced_text) {
-                surface.key_event_produced_text = false;
-                return 0;
-            }
+            // Text that did not come from a key the surface translates
+            // itself: a Unicode packet from SendInput (VK_PACKET, see
+            // App.translatesMessage) or a character posted to the window.
+            // IME commits arrive as WM_IME_COMPOSITION instead.
             surface.handleCharEvent(wparam);
             return 0;
         },
@@ -2949,6 +2959,237 @@ test "detached tab keeps hidden popups and popup destruction preserves terminal"
     try testing.expect(w32.DestroyWindow(child) != 0);
     try testing.expect(surface.hwnd == null);
     try testing.expect(!surface.core_surface_ready);
+}
+
+/// Test fixture: a hidden terminal-class window bound to a Surface with just
+/// enough core state to turn keyboard messages into terminal input. Messages
+/// are posted to this window and pumped through `dispatchMessage`, so the
+/// tests need no focus, renderer, child process, or global input.
+///
+/// Windows keeps this thread's key state in line with the real keyboard,
+/// which someone may be typing on. Post only messages that the surface
+/// handles without reading it: Unicode packets and WM_CHAR. Typed keys are
+/// tested in Surface.zig, with a stand-in for the keyboard.
+const KeyboardMessageTest = struct {
+    const terminal = @import("../../terminal/main.zig");
+    const termio = @import("../../termio.zig");
+    const alloc = std.testing.allocator;
+    const class_name = std.unicode.utf8ToUtf16LeStringLiteral("GhosttyKeyboardMessageTest");
+
+    core_app: CoreApp,
+    app: App,
+    window: Window,
+    mutex: std.Io.Mutex,
+    surface: *Surface,
+    container: w32.HWND,
+    hwnd: w32.HWND,
+
+    fn init(self: *KeyboardMessageTest, win32_input: bool) !void {
+        const instance = w32.GetModuleHandleW(null) orelse return error.Win32Error;
+
+        const atom = w32.RegisterClassExW(&.{
+            .cbSize = @sizeOf(w32.WNDCLASSEXW),
+            .style = 0,
+            .lpfnWndProc = &surfaceWndProc,
+            .cbClsExtra = 0,
+            .cbWndExtra = 0,
+            .hInstance = instance,
+            .hIcon = null,
+            .hCursor = null,
+            .hbrBackground = null,
+            .lpszMenuName = null,
+            .lpszClassName = class_name,
+            .hIconSm = null,
+        });
+        if (atom == 0) return error.Win32Error;
+        errdefer _ = w32.UnregisterClassW(class_name, instance);
+
+        const empty = std.unicode.utf8ToUtf16LeStringLiteral("");
+        self.container = w32.CreateWindowExW(0, std.unicode.utf8ToUtf16LeStringLiteral("STATIC"), empty, 0, 0, 0, 1, 1, null, null, instance, null) orelse return error.Win32Error;
+        errdefer _ = w32.DestroyWindow(self.container);
+        self.hwnd = w32.CreateWindowExW(0, class_name, empty, w32.WS_CHILD, 0, 0, 1, 1, self.container, null, instance, null) orelse return error.Win32Error;
+
+        self.core_app = undefined;
+        self.core_app.alloc = alloc;
+        self.app = .{ .core_app = &self.core_app, .config = undefined, .hinstance = instance, .terminal_class_atom = atom };
+        self.window = .{ .app = &self.app };
+        self.mutex = .init;
+
+        const surface = try alloc.create(Surface);
+        errdefer alloc.destroy(surface);
+        surface.* = .{ .app = &self.app, .hwnd = self.hwnd, .parent_window = &self.window, .core_surface_ready = true };
+        const core = &surface.core_surface;
+        core.mouse = .{};
+        core.keyboard = .{};
+        core.pressed_key = null;
+        core.inspector = null;
+        core.child_exited = false;
+        core.readonly = false;
+        core.config = try .init(alloc, &.{});
+        errdefer core.config.deinit();
+        core.io.terminal = try terminal.Terminal.init(global.io(), alloc, .{ .cols = 8, .rows = 2 });
+        errdefer core.io.terminal.deinit(alloc);
+        core.io.terminal.modes.set(.win32_input, win32_input);
+        core.renderer_state.mutex = &self.mutex;
+        core.renderer_thread.wakeup = try global.xev.Async.init();
+        errdefer core.renderer_thread.wakeup.deinit();
+        core.io.mailbox = try termio.Mailbox.initSPSC(alloc);
+        self.surface = surface;
+        _ = w32.SetWindowLongPtrW(self.hwnd, w32.GWLP_USERDATA, @bitCast(@intFromPtr(surface)));
+    }
+
+    fn deinit(self: *KeyboardMessageTest) void {
+        // Detach first so destruction does not reach the surface.
+        _ = w32.SetWindowLongPtrW(self.hwnd, w32.GWLP_USERDATA, 0);
+        _ = w32.DestroyWindow(self.container);
+        _ = w32.UnregisterClassW(class_name, self.app.hinstance);
+        const core = &self.surface.core_surface;
+        core.io.mailbox.deinit(alloc);
+        core.renderer_thread.wakeup.deinit();
+        core.io.terminal.deinit(alloc);
+        core.config.deinit();
+        alloc.destroy(self.surface);
+    }
+
+    fn post(self: *const KeyboardMessageTest, message: u32, wparam: usize, lparam: isize) !void {
+        if (w32.PostMessageW(self.hwnd, message, wparam, lparam) == 0) return error.Win32Error;
+    }
+
+    /// Post what SendInput with KEYEVENTF_UNICODE delivers for one UTF-16
+    /// code unit: a VK_PACKET key-down, the WM_CHAR that TranslateMessage
+    /// posts for it, and the key-up. Only real injected input makes
+    /// TranslateMessage supply the character, so it is posted here.
+    fn postPacket(self: *const KeyboardMessageTest, char: u16) !void {
+        try self.post(w32.WM_KEYDOWN, w32.VK_PACKET, 1);
+        try self.post(w32.WM_CHAR, char, 1);
+        try self.post(w32.WM_KEYUP, w32.VK_PACKET, 0xC0000001);
+    }
+
+    /// Run every queued message for the terminal window through the main
+    /// loop's translate-and-dispatch step. Returns how many were WM_CHAR.
+    fn pump(self: *const KeyboardMessageTest) usize {
+        var chars: usize = 0;
+        var msg: w32.MSG = undefined;
+        while (w32.PeekMessageW(&msg, self.hwnd, 0, 0, w32.PM_REMOVE) != 0) {
+            if (msg.message == w32.WM_CHAR) chars += 1;
+            self.app.dispatchMessage(&msg);
+        }
+        return chars;
+    }
+
+    /// Pump, then compare the bytes queued for the terminal program.
+    fn expectInput(self: *const KeyboardMessageTest, expected: []const u8) !void {
+        _ = self.pump();
+        var actual: std.ArrayList(u8) = .empty;
+        defer actual.deinit(alloc);
+        while (self.surface.core_surface.io.mailbox.spsc.queue.pop(global.io())) |msg| {
+            defer msg.deinit();
+            switch (msg) {
+                .write_small => |write| try actual.appendSlice(alloc, write.data[0..write.len]),
+                else => return error.UnexpectedTerminalMessage,
+            }
+        }
+        try std.testing.expectEqualStrings(expected, actual.items);
+    }
+};
+
+test "message loop translates IME and injected Unicode keys for terminal windows" {
+    var t: KeyboardMessageTest = undefined;
+    try t.init(true);
+    defer t.deinit();
+
+    const Case = struct { hwnd: w32.HWND, message: u32, key: usize, translate: bool };
+    for ([_]Case{
+        // The surface translates ordinary keys itself (see App.run).
+        .{ .hwnd = t.hwnd, .message = w32.WM_KEYDOWN, .key = 'A', .translate = false },
+        .{ .hwnd = t.hwnd, .message = w32.WM_KEYUP, .key = 'A', .translate = false },
+        .{ .hwnd = t.hwnd, .message = w32.WM_SYSKEYDOWN, .key = 'A', .translate = false },
+        .{ .hwnd = t.hwnd, .message = w32.WM_SYSKEYUP, .key = 'A', .translate = false },
+        // Keys owned by the IME and Unicode packets from SendInput carry no
+        // key to translate. Only TranslateMessage turns them into
+        // composition messages or WM_CHAR.
+        .{ .hwnd = t.hwnd, .message = w32.WM_KEYDOWN, .key = w32.VK_PROCESSKEY, .translate = true },
+        .{ .hwnd = t.hwnd, .message = w32.WM_KEYDOWN, .key = w32.VK_PACKET, .translate = true },
+        .{ .hwnd = t.hwnd, .message = w32.WM_KEYUP, .key = w32.VK_PACKET, .translate = true },
+        .{ .hwnd = t.hwnd, .message = w32.WM_SYSKEYDOWN, .key = w32.VK_PACKET, .translate = true },
+        // Only the low word names the virtual key, as in handleKeyEvent.
+        .{ .hwnd = t.hwnd, .message = w32.WM_KEYDOWN, .key = (0x4E2D << 16) | @as(usize, w32.VK_PACKET), .translate = true },
+        // Windows other than terminals, such as popup edit controls.
+        .{ .hwnd = t.container, .message = w32.WM_KEYDOWN, .key = 'A', .translate = true },
+        .{ .hwnd = t.container, .message = w32.WM_KEYDOWN, .key = w32.VK_PACKET, .translate = true },
+    }) |case| {
+        const msg: w32.MSG = .{ .hwnd = case.hwnd, .message = case.message, .wParam = case.key, .lParam = 1, .time = 0, .pt = .{ .x = 0, .y = 0 } };
+        std.testing.expectEqual(case.translate, t.app.translatesMessage(&msg)) catch |err| {
+            std.debug.print("message=0x{x} key=0x{x} terminal={}\n", .{ case.message, case.key, case.hwnd == t.hwnd });
+            return err;
+        };
+    }
+}
+
+test "ordinary terminal typing is not translated into WM_CHAR" {
+    var t: KeyboardMessageTest = undefined;
+    try t.init(true);
+    defer t.deinit();
+
+    // Only the message loop is under test. A surface that is not ready
+    // ignores the key without reading the keyboard state.
+    t.surface.core_surface_ready = false;
+
+    // lParam of a first key-down and of its key-up, as Windows sends them.
+    const down: isize = (0x39 << 16) | 1;
+    try t.post(w32.WM_KEYDOWN, w32.VK_SPACE, down);
+    try t.post(w32.WM_KEYUP, w32.VK_SPACE, 0xC0000000 | down);
+    try std.testing.expectEqual(@as(usize, 0), t.pump());
+}
+
+test "injected Unicode text reaches the program as Win32 input records" {
+    var t: KeyboardMessageTest = undefined;
+    try t.init(true);
+    defer t.deinit();
+
+    try t.postPacket(0x4E2D);
+    try t.expectInput("\x1b[0;0;20013;1;0;1_\x1b[0;0;20013;0;0;1_");
+
+    // Above U+FFFF, SendInput delivers one packet per surrogate.
+    try t.postPacket(0xD83D);
+    try t.postPacket(0xDE00);
+    try t.expectInput("\x1b[0;0;55357;1;0;1_\x1b[0;0;55357;0;0;1_" ++
+        "\x1b[0;0;56832;1;0;1_\x1b[0;0;56832;0;0;1_");
+
+    // A character posted on its own, as window-targeted automation does.
+    try t.post(w32.WM_CHAR, 'z', 1);
+    try t.expectInput("\x1b[0;0;122;1;0;1_\x1b[0;0;122;0;0;1_");
+
+    // NUL and other C0 controls are not text. A posted packet translates
+    // to NUL because only real injected input carries a character.
+    try t.post(w32.WM_CHAR, 0, 1);
+    try t.post(w32.WM_CHAR, 0x1B, 1);
+    try t.expectInput("");
+
+    t.surface.core_surface.readonly = true;
+    try t.postPacket(0x4E2D);
+    try t.post(w32.WM_CHAR, 'z', 1);
+    try t.expectInput("");
+}
+
+test "injected Unicode text reaches the program as UTF-8 outside Win32 Input Mode" {
+    var t: KeyboardMessageTest = undefined;
+    try t.init(false);
+    defer t.deinit();
+
+    try t.postPacket(0x4E2D);
+    try t.expectInput("\xe4\xb8\xad");
+
+    try t.postPacket(0xD83D);
+    try t.postPacket(0xDE00);
+    try t.expectInput("\xf0\x9f\x98\x80");
+
+    try t.post(w32.WM_CHAR, 0, 1);
+    try t.expectInput("");
+
+    t.surface.core_surface.readonly = true;
+    try t.postPacket(0x4E2D);
+    try t.expectInput("");
 }
 
 test "export terminal IO requires a surface target" {
