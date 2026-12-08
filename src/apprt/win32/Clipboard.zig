@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const apprt = @import("../../apprt.zig");
 const terminal = @import("../../terminal/main.zig");
@@ -603,7 +604,12 @@ const Thumbnail = struct {
     }
 };
 
+/// Answers the dialog in tests instead of showing it. The core opens it
+/// through Surface.clipboardRequest, so a test cannot pass in a fake.
+pub var test_answer: ?*const fn (apprt.ClipboardRequest) Decision = null;
+
 pub fn confirm(alloc: Allocator, owner: ?w32.HWND, state: apprt.ClipboardRequest, contents: anytype) Decision {
+    if (builtin.is_test) if (test_answer) |answer| return answer(state);
     const text = details(alloc, state, contents) catch return .{};
     defer alloc.free(text);
     const more = extraFormats(alloc, contents) catch return .{};

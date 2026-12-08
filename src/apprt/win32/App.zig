@@ -2286,7 +2286,7 @@ fn tick(self: *App) void {
 
 /// Window procedure for terminal surface child HWNDs (GhosttyTerminal class).
 /// GWLP_USERDATA stores a *Surface pointer.
-fn surfaceWndProc(
+pub fn surfaceWndProc(
     hwnd: w32.HWND,
     msg: u32,
     wparam: usize,
@@ -2355,9 +2355,11 @@ fn surfaceWndProc(
         },
 
         w32.WM_CLOSE => {
-            // Posted by Surface.close() to defer destruction to the
+            // Posted by Surface.requestClose to defer destruction to the
             // message loop. This is the safe place to call closeSplitSurface
-            // (outside of core_surface callbacks).
+            // (outside of core_surface callbacks), unless a key binding's
+            // modal loop dispatched it (see Surface.deferClose).
+            if (surface.deferClose()) return 0;
             surface.parent_window.closeSplitSurface(surface);
             return 0;
         },

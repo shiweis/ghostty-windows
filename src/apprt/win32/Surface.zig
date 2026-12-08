@@ -226,6 +226,14 @@ ref_count: u32 = 0,
 /// so it must never be freed.
 leaked: bool = false,
 
+/// Key events being delivered to the core surface (see deliverKeyEvent),
+/// including those a modal loop dispatches while a binding runs.
+key_event_depth: u32 = 0,
+
+/// A close was requested while a key event was being delivered. It is
+/// requested again once that event has been handled (see deferClose).
+close_pending: bool = false,
+
 /// SplitTree view protocol: increment reference count.
 pub fn ref(self: *Surface, alloc: Allocator) Allocator.Error!*Surface {
     _ = alloc;
@@ -1058,16 +1066,33 @@ fn closeWithNative(self: *Surface, process_active: bool, comptime native: type) 
         );
         if (result != w32.IDOK) return;
     }
-    // Defer destruction to the message loop via PostMessage.
-    // This avoids calling surface.deinit() from inside core_surface
-    // callbacks (during tick), which causes reentrancy and crashes.
-    // The WM_CLOSE handler in surfaceWndProc will call closeTab.
     // A child can exit while the modal prompt pumps messages and free self.
     // Resolve its identity again before touching any surface-owned state.
     const core_surface = core_app.findSurfaceByID(surface_id) orelse return;
-    if (core_surface.rt_surface.hwnd) |hwnd| {
-        _ = native.PostMessageW(hwnd, w32.WM_CLOSE, 0, 0);
-    }
+    core_surface.rt_surface.requestCloseWithNative(native);
+}
+
+/// Close this pane from the message loop: the WM_CLOSE handler in
+/// surfaceWndProc closes it. Calling surface.deinit() from inside
+/// core_surface callbacks (during tick) causes reentrancy and crashes.
+fn requestClose(self: *Surface) void {
+    self.requestCloseWithNative(w32);
+}
+
+fn requestCloseWithNative(self: *Surface, comptime native: type) void {
+    if (self.deferClose()) return;
+    if (self.hwnd) |hwnd| _ = native.PostMessageW(hwnd, w32.WM_CLOSE, 0, 0);
+}
+
+/// Defer closing this pane while a key event is being delivered to the core,
+/// and return whether it was deferred. A binding can open a modal loop, like
+/// the unsafe paste confirmation, which dispatches the messages that close
+/// panes. The core and the key handlers still use the pane after the
+/// binding returns, so deliverKeyEvent requests the close again afterwards.
+pub fn deferClose(self: *Surface) bool {
+    if (self.key_event_depth == 0) return false;
+    self.close_pending = true;
+    return true;
 }
 
 test "Windows close confirmation tolerates child exit during the prompt" {
@@ -2583,6 +2608,34 @@ pub fn handleDpiChange(self: *Surface) void {
     if (self.scrollbar) |sb| sb.onDpiChanged(@intFromFloat(self.scale * 96.0));
 }
 
+/// Pass a key event to the core surface. Returns its effect, or null when
+/// the caller must stop handling the event: keyCallback failed, or this
+/// pane is gone or closing, so `self` may be invalid.
+///
+/// A binding can open a modal loop, like the unsafe paste confirmation,
+/// that dispatches the messages closing this pane, for instance when its
+/// program exits. The core and the caller still use the pane after the
+/// binding returns, so that close waits until now (see deferClose).
+fn deliverKeyEvent(self: *Surface, event: input.KeyEvent) ?CoreSurface.InputEffect {
+    const core_app = self.app.core_app;
+    const id = self.core_surface.id;
+    self.key_event_depth += 1;
+    const effect = self.core_surface.keyCallback(event) catch |err| effect: {
+        log.err("key callback error: {}", .{err});
+        break :effect null;
+    };
+    // A closing binding (close_tab, close_window) can free the pane before
+    // keyCallback returns `.closed`. No surface has its ID then. Every
+    // other close waits for this event.
+    const closed = if (effect) |e| e == .closed else true;
+    if (closed and core_app.findSurfaceByID(id) == null) return null;
+    self.key_event_depth -= 1;
+    if (self.key_event_depth > 0 or !self.close_pending) return effect;
+    self.close_pending = false;
+    self.requestClose();
+    return null;
+}
+
 /// Handle WM_KEYDOWN / WM_SYSKEYDOWN / WM_KEYUP / WM_SYSKEYUP.
 pub fn handleKeyEvent(self: *Surface, wparam: usize, lparam: isize, action: input.Action) void {
     self.handleKeyEventWithNative(wparam, lparam, action, w32);
@@ -2654,18 +2707,15 @@ fn handleKeyEventWithNative(
             else
                 action;
             const unshifted_cp: u21 = if (key.codepoint()) |cp| cp else 0;
-            const effect = self.core_surface.keyCallback(.{
+            const effect = self.deliverKeyEvent(.{
                 .action = actual_action_w32,
                 .key = key,
                 .mods = mods,
                 .consumed_mods = .{},
                 .utf8 = "", // no text — let Win32 input handle it
                 .unshifted_codepoint = unshifted_cp,
-            }) catch |err| {
-                log.err("key callback error: {}", .{err});
-                return;
-            };
-            // The surface may be gone.
+            }) orelse return;
+            // A closing binding ended the key event in the core.
             if (effect == .closed) return;
             // The core holds the keys of a pending key sequence and writes
             // them only if no binding consumes the sequence. Its encoder is
@@ -2767,9 +2817,7 @@ fn handleKeyEventWithNative(
         .unshifted_codepoint = unshifted_codepoint,
     };
 
-    _ = self.core_surface.keyCallback(event) catch |err| {
-        log.err("key callback error: {}", .{err});
-    };
+    _ = self.deliverKeyEvent(event);
 }
 
 /// Handle WM_CHAR — character input after translation.
@@ -2831,16 +2879,14 @@ pub fn handleCharEvent(self: *Surface, wparam: usize) void {
     // Send through keyCallback with .unidentified key — this is the
     // standard path for IME/text input (same as GTK's imCommit).
     // keyCallback will encode the utf8 text and write it to the PTY.
-    _ = self.core_surface.keyCallback(.{
+    _ = self.deliverKeyEvent(.{
         .action = .press,
         .key = .unidentified,
         .mods = .{},
         .consumed_mods = .{},
         .composing = false,
         .utf8 = utf8_buf[0..len],
-    }) catch |err| {
-        log.err("text input callback error: {}", .{err});
-    };
+    });
 }
 
 /// Release pointer capture when recovering from an interrupted mouse session.
@@ -3280,16 +3326,14 @@ fn sendImeText(self: *Surface, utf16: []const u16) void {
 
     // Send through keyCallback with .unidentified key — this is the
     // standard path for IME/text input (same as GTK's imCommit).
-    _ = self.core_surface.keyCallback(.{
+    _ = self.deliverKeyEvent(.{
         .action = .press,
         .key = .unidentified,
         .mods = .{},
         .consumed_mods = .{},
         .composing = false,
         .utf8 = utf8_buf[0..len],
-    }) catch |err| {
-        log.err("IME text callback error: {}", .{err});
-    };
+    });
 }
 
 /// Position the IME candidate/composition window near the terminal cursor.
@@ -5007,4 +5051,169 @@ test "Win32 Input Mode replays key sequence leaders unless a binding consumes th
         }
         try testing.expectEqualStrings(case.expected, written.items);
     }
+}
+
+test "a pane whose program exits during the unsafe paste prompt closes after the key event" {
+    const testing = std.testing;
+    const wide = std.unicode.utf8ToUtf16LeStringLiteral;
+
+    // Ctrl+Shift+V held down, independent of the desktop's keyboard.
+    const Native = struct {
+        const down = [_]u16{ w32.VK_SHIFT, w32.VK_LSHIFT, w32.VK_CONTROL, w32.VK_LCONTROL, 'V' };
+
+        fn GetKeyState(vk: i32) i16 {
+            for (down) |key| if (vk == key) return std.math.minInt(i16);
+            return 0;
+        }
+
+        fn GetKeyboardState(keys: *[256]u8) i32 {
+            @memset(keys, 0);
+            for (down) |key| keys[key] = 0x80;
+            return 1;
+        }
+
+        fn ToUnicode(_: u32, _: u32, _: *const [256]u8, _: [*]u16, _: i32, _: u32) i32 {
+            return 0;
+        }
+    };
+
+    // Stands in for the unsafe paste confirmation, whose modal loop
+    // dispatches the pane's messages while it is open. The pane's program
+    // exits meanwhile: the loop delivers the exit to the core, as App.tick
+    // does, and then dispatches whatever that queued for the pane.
+    const Dialog = struct {
+        var surface: *Surface = undefined;
+        var asked: usize = 0;
+        var pane_open = false;
+
+        fn answer(_: apprt.ClipboardRequest) Clipboard.Decision {
+            asked += 1;
+            const window = surface.parent_window;
+            const core_app = surface.app.core_app;
+            const hwnd = surface.hwnd.?;
+            surface.core_surface.handleMessage(.{ .child_exited = .{
+                .exit_code = 0,
+                .runtime_ms = 60_000,
+            } }) catch unreachable;
+            var msg: w32.MSG = undefined;
+            while (w32.PeekMessageW(&msg, hwnd, 0, 0, w32.PM_REMOVE) != 0) _ = w32.DispatchMessageW(&msg);
+            pane_open = window.findTabIndex(surface) != null;
+            // A released pane leaves the app, as Surface.deinit does for an
+            // initialized core surface, so the key event goes on as in the app.
+            if (!pane_open) if (std.mem.indexOfScalar(*Surface, core_app.surfaces.items, surface)) |i| {
+                _ = core_app.surfaces.swapRemove(i);
+            };
+            return .{};
+        }
+    };
+
+    // A hidden pane HWND whose class routes to the real surfaceWndProc.
+    const instance = w32.GetModuleHandleW(null) orelse return error.Win32Error;
+    const class = wide("GhosttyPasteCloseTest");
+    if (w32.RegisterClassExW(&.{
+        .cbSize = @sizeOf(w32.WNDCLASSEXW),
+        .style = 0,
+        .lpfnWndProc = &App.surfaceWndProc,
+        .cbClsExtra = 0,
+        .cbWndExtra = 0,
+        .hInstance = instance,
+        .hIcon = null,
+        .hCursor = null,
+        .hbrBackground = null,
+        .lpszMenuName = null,
+        .lpszClassName = class,
+        .hIconSm = null,
+    }) == 0) return error.Win32Error;
+    defer _ = w32.UnregisterClassW(class, instance);
+    const container = w32.CreateWindowExW(0, wide("STATIC"), wide(""), 0, 0, 0, 1, 1, null, null, instance, null) orelse
+        return error.Win32Error;
+    defer _ = w32.DestroyWindow(container);
+    const hwnd = w32.CreateWindowExW(0, class, wide(""), w32.WS_CHILD, 0, 0, 1, 1, container, null, instance, null) orelse
+        return error.Win32Error;
+
+    var core_app: @import("../../App.zig") = undefined;
+    core_app.alloc = testing.allocator;
+    core_app.surfaces = .empty;
+    defer core_app.surfaces.deinit(testing.allocator);
+    var app: App = undefined;
+    app.core_app = &core_app;
+    app.selection_clipboard = .{};
+    defer app.selection_clipboard.deinit();
+    // A newline makes the paste unsafe, so the core asks to confirm it.
+    try app.selection_clipboard.write(testing.allocator, &.{.{ .mime = "text/plain", .data = "echo hi\n" }});
+    // Without an HWND, the window draws no pane status.
+    var window: Window = .{ .app = &app };
+    const surface = try testing.allocator.create(Surface);
+    surface.* = .{ .app = &app, .parent_window = &window, .hwnd = hwnd, .core_surface_ready = true };
+    const SplitTree = @import("../../datastruct/split_tree.zig").SplitTree(Surface);
+    window.tab_trees[0] = SplitTree.init(testing.allocator, surface) catch |err| {
+        testing.allocator.destroy(surface);
+        return err;
+    };
+    window.tab_active_surface[0] = surface;
+    window.tab_count = 1;
+    // Closing the tab releases the pane's last reference, which frees it.
+    defer if (window.findTabIndex(surface) != null) window.closeTab(surface);
+    _ = w32.SetWindowLongPtrW(hwnd, w32.GWLP_USERDATA, @bitCast(@intFromPtr(surface)));
+    try core_app.surfaces.append(testing.allocator, surface);
+
+    {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        var config: configpkg.Config = .{};
+        try config.keybind.parseCLI(arena.allocator(), "ctrl+shift+v=paste_from_selection");
+        const cs = &surface.core_surface;
+        cs.id = 1;
+        cs.alloc = testing.allocator;
+        cs.app = &core_app;
+        cs.rt_app = &app;
+        cs.rt_surface = surface;
+        cs.mouse = .{};
+        cs.keyboard = .{};
+        defer cs.keyboard.sequence_queued.deinit(testing.allocator);
+        cs.pressed_key = null;
+        cs.inspector = null;
+        cs.child_exited = false;
+        cs.readonly = false;
+        cs.config = try .init(testing.allocator, &config);
+        defer cs.config.deinit();
+        cs.io.terminal = try terminal.Terminal.init(global.io(), testing.allocator, .{ .cols = 8, .rows = 2 });
+        defer cs.io.terminal.deinit(testing.allocator);
+        // ConPTY requests Win32 Input Mode for its sessions.
+        cs.io.terminal.modes.set(.win32_input, true);
+        var mutex: std.Io.Mutex = .init;
+        cs.renderer_state = .{ .mutex = &mutex, .terminal = &cs.io.terminal };
+        cs.renderer_thread.wakeup = try global.xev.Async.init();
+        defer cs.renderer_thread.wakeup.deinit();
+        cs.io.mailbox = try termio.Mailbox.initSPSC(testing.allocator);
+        defer cs.io.mailbox.deinit(testing.allocator);
+        defer while (cs.io.mailbox.spsc.queue.pop(global.io())) |msg| msg.deinit();
+
+        Dialog.surface = surface;
+        Clipboard.test_answer = &Dialog.answer;
+        defer Clipboard.test_answer = null;
+        surface.handleKeyEventWithNative('V', (0x2F << 16) | 1, .press, Native);
+
+        try testing.expectEqual(@as(usize, 1), Dialog.asked);
+        try testing.expect(cs.child_exited);
+        // The pane outlives the dialog's loop and the rest of the key event.
+        try testing.expect(Dialog.pane_open);
+        try testing.expect(window.findTabIndex(surface) != null);
+        // The paste binding consumed the key, and the dismissed paste was not sent.
+        const written = cs.io.mailbox.spsc.queue.pop(global.io());
+        defer if (written) |msg| msg.deinit();
+        try testing.expect(written == null);
+    }
+
+    // Afterwards, the close the core requested is queued once, and it
+    // closes the pane.
+    var queued: w32.MSG = undefined;
+    try testing.expect(w32.PeekMessageW(&queued, hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_REMOVE) != 0);
+    // A WM_QUIT left pending would match any filter; leave it queued.
+    var duplicate: w32.MSG = undefined;
+    if (w32.PeekMessageW(&duplicate, hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_NOREMOVE) != 0)
+        try testing.expect(duplicate.message != w32.WM_CLOSE);
+    _ = w32.DispatchMessageW(&queued);
+    try testing.expectEqual(@as(usize, 0), window.tab_count);
+    try testing.expectEqual(@as(isize, 0), w32.GetWindowLongPtrW(hwnd, w32.GWLP_USERDATA));
 }
