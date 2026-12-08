@@ -2682,12 +2682,19 @@ fn unownedSurfaceWndProc(hwnd: w32.HWND, msg: u32, wparam: usize, lparam: isize)
 
 /// Destroying a window discards the messages still queued for it, but not
 /// the drop handle a queued WM_DROPFILES carries. Release those first, as
-/// discardPendingOpenUrls does for posted URL requests.
+/// discardPendingOpenUrls does for posted URL requests. With nothing else
+/// posted, PeekMessageW returns a pending WM_QUIT whatever its filter, and
+/// closing the last window posts one before Win32 destroys the HWNDs of the
+/// panes it released, so post the quit again for the message loop.
 fn releaseQueuedDrops(hwnd: w32.HWND) void {
+    var quit_code: ?usize = null;
     var msg: w32.MSG = undefined;
     while (w32.PeekMessageW(&msg, hwnd, w32.WM_DROPFILES, w32.WM_DROPFILES, w32.PM_REMOVE) != 0) {
-        if (msg.wParam != 0) w32.DragFinish(@ptrFromInt(msg.wParam));
+        if (msg.message == w32.WM_QUIT) {
+            quit_code = msg.wParam;
+        } else if (msg.wParam != 0) w32.DragFinish(@ptrFromInt(msg.wParam));
     }
+    if (quit_code) |code| w32.PostQuitMessage(@bitCast(@as(u32, @truncate(code))));
 }
 
 /// Open a URL in the default handler. internal_os.open() uses
@@ -3321,6 +3328,65 @@ test "destroying a terminal window releases file drops still queued for it" {
     }
     // Releasing the drops leaves the live pane's own teardown in place.
     try testing.expect(surface.hwnd == null);
+}
+
+test "releasing file drops queued for a terminal window keeps a pending quit" {
+    const testing = std.testing;
+    const Proc = TerminalWndProcTest;
+    const class: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("GhosttyQuitDropTest");
+    const instance = try Proc.register(class);
+    defer _ = w32.UnregisterClassW(class, instance);
+
+    // Closing the last window posts the quit from the window's WM_DESTROY,
+    // before Win32 destroys the hidden HWNDs of the panes it has released.
+    // Once no other message is posted to the thread, PeekMessageW returns a
+    // pending WM_QUIT whatever its filter, and the quit's wParam is its exit
+    // code, not a drop handle. Each case runs on a new thread, which starts
+    // with an empty queue and keeps the quit out of the test runner's.
+    const Outcome = struct {
+        drop_flags: u32 = 0,
+        quit_code: ?usize = null,
+        err: ?anyerror = null,
+    };
+    const Case = struct {
+        fn run(class_name: [*:0]const u16, inst: w32.HINSTANCE, exit_code: i32, outcome: *Outcome) void {
+            closeWindow(class_name, inst, exit_code, outcome) catch |err| {
+                outcome.err = err;
+            };
+        }
+
+        fn closeWindow(class_name: [*:0]const u16, inst: w32.HINSTANCE, exit_code: i32, outcome: *Outcome) !void {
+            const container = try Proc.create(std.unicode.utf8ToUtf16LeStringLiteral("STATIC"), 0, null, inst);
+            var container_alive = true;
+            defer if (container_alive) {
+                _ = w32.DestroyWindow(container);
+            };
+            const terminal = try Proc.create(class_name, w32.WS_CHILD, container, inst);
+            // The app's loop handles what creating a window posts, such as
+            // WM_DWMNCRENDERINGCHANGED, long before the window closes.
+            var queued: w32.MSG = undefined;
+            while (w32.PeekMessageW(&queued, null, 0, 0, w32.PM_REMOVE) != 0) _ = w32.DispatchMessageW(&queued);
+            const handle = try Surface.testDropHandle(&.{"C:\\drop\\quit.txt"});
+            if (w32.PostMessageW(terminal, w32.WM_DROPFILES, handle, 0) == 0) return error.Win32Error;
+            w32.PostQuitMessage(exit_code);
+            if (w32.DestroyWindow(container) == 0) return error.Win32Error;
+            container_alive = false;
+            outcome.drop_flags = Proc.GlobalFlags(@ptrFromInt(handle));
+            var msg: w32.MSG = undefined;
+            if (w32.PeekMessageW(&msg, null, w32.WM_QUIT, w32.WM_QUIT, w32.PM_REMOVE) != 0)
+                outcome.quit_code = msg.wParam;
+        }
+    };
+    for ([_]i32{ 0, 7 }) |exit_code| {
+        errdefer std.debug.print("failing quit exit code: {d}\n", .{exit_code});
+        var outcome: Outcome = .{};
+        const thread = try std.Thread.spawn(.{}, Case.run, .{ class, instance, exit_code, &outcome });
+        thread.join();
+        if (outcome.err) |err| return err;
+        try testing.expectEqual(Proc.GMEM_INVALID_HANDLE, outcome.drop_flags);
+        const expected: usize = @intCast(exit_code);
+        try testing.expectEqual(@as(?usize, expected), outcome.quit_code);
+    }
 }
 
 test "export terminal IO requires a surface target" {
