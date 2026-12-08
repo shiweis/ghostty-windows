@@ -395,8 +395,20 @@ function Check-BackdropStrip($Strip) {
         return $error
     } finally {$sample.Dispose()}
 }
+$script:foregroundChanged='Invalid capture: foreground changed during capture'
 function Capture-Proof($Run,[string]$Name,[IntPtr]$Top=$Run.Top,[IntPtr]$Child=$Run.Child) {
     $script:counter++
+    # Switching apps on a shared desktop changes the foreground window during a
+    # capture. Take such a capture again; any other invalid capture still fails.
+    for($attempt=1;;$attempt++){
+        try {return Capture-Attempt $Run $Name $Top $Child $attempt}
+        catch {
+            if($_.Exception.Message -ne $script:foregroundChanged){throw}
+            if($attempt -eq 3){throw "$script:foregroundChanged in all $attempt attempts"}
+        }
+    }
+}
+function Capture-Attempt($Run,[string]$Name,[IntPtr]$Top,[IntPtr]$Child,[int]$Attempt) {
     [CompositionNative]::PlaceBackdrop($Top,$script:patternMode)
     Start-Sleep -Milliseconds 500
     $client=[CompositionNative]::ClientRect($Child);$capture=[CompositionNative]::ClientRect([CompositionNative]::Backdrop)
@@ -405,8 +417,9 @@ function Capture-Proof($Run,[string]$Name,[IntPtr]$Top=$Run.Top,[IntPtr]$Child=$
         gray=[CompositionNative]::Roi($client.X+[int]($client.Width*.38),$client.Y+[int]($client.Height*.65),12,12)
         white=[CompositionNative]::Roi($client.X+[int]($client.Width*.78),$client.Y+[int]($client.Height*.65),12,12)
     }
-    $meta=@{Name=$Name;Pid=$Run.Process.Id;Hwnd=$Top.ToInt64();TerminalHwnd=$Child.ToInt64();BackdropHwnd=[CompositionNative]::Backdrop.ToInt64();Client=$client;Capture=$capture;Rois=$rois;Strip=$strip;Config=(Get-Content -Raw $Run.Config);Valid=$false;Error=$null}
+    $meta=@{Name=$Name;Attempt=$Attempt;Pid=$Run.Process.Id;Hwnd=$Top.ToInt64();TerminalHwnd=$Child.ToInt64();BackdropHwnd=[CompositionNative]::Backdrop.ToInt64();Client=$client;Capture=$capture;Rois=$rois;Strip=$strip;Config=(Get-Content -Raw $Run.Config);Valid=$false;Error=$null}
     $path=Join-Path $OutputDirectory ('{0:D3}-{1}' -f $script:counter,$Name)
+    if($Attempt -gt 1){$path+="-attempt$Attempt"}
     $bitmap=$null
     try {
         $meta.ForegroundBefore=[CompositionNative]::GetForegroundWindow().ToInt64()
@@ -418,7 +431,7 @@ function Capture-Proof($Run,[string]$Name,[IntPtr]$Top=$Run.Top,[IntPtr]$Child=$
         [CompositionNative]::Owns($client,$Top);[CompositionNative]::Owns($strip,[CompositionNative]::Backdrop)
         $meta.StripErrorAfter=Check-BackdropStrip $strip
         $meta.ForegroundAfter=[CompositionNative]::GetForegroundWindow().ToInt64()
-        if($meta.ForegroundBefore -ne $meta.ForegroundAfter){throw 'Invalid capture: foreground changed during capture'}
+        if($meta.ForegroundBefore -ne $meta.ForegroundAfter){throw $script:foregroundChanged}
         $stripError=[CompositionNative]::BackgroundError($bitmap,$capture,$strip,0)
         if($stripError -gt 3){throw "Invalid capture: exposed backdrop mismatch $stripError"}
         $meta.Valid=$true;$meta.StripError=$stripError

@@ -669,7 +669,8 @@ pwsh.exe -NoProfile -File test/win32/test_composition.ps1 `
 Use `-Case opacity`, `blur`, `chrome`, `creation`, or `lifecycle` for focused checks.
 The harness `toggle_opacity` case invokes the same native opacity regression.
 The fixtures disable resize overlays and update notifications, preserve the
-personal configuration, and reject obscured or focus-changing captures.
+personal configuration, and reject obscured captures. A capture during which
+the foreground window changes is taken again, up to three attempts in all.
 The `chrome` case checks translucent tab backgrounds, opaque labels and title
 editing, dark/light reloads, and live tab-strip blur. Creation traces cover the
 incoming frame's actual reveal, with terminal-edge, interior, stable tab-chrome,
