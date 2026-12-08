@@ -110,6 +110,10 @@ ime_composing: bool = false,
 /// key event clears the count.
 key_text_units: u8 = 0,
 
+/// Win32 Input Mode keys whose key-down an `ignore` binding kept from the
+/// pty. Their key-ups are kept back too (see writesWin32InputKey).
+ignored_keys: std.bit_set.Static(256) = .empty,
+
 /// Whether the user is actively dragging a window border/titlebar.
 /// During live resize, handleResize blocks until the renderer draws
 /// one frame at the new size (or a timeout expires), eliminating the
@@ -2659,6 +2663,7 @@ fn handleKeyEventWithNative(
                 log.err("key callback error: {}", .{err});
                 return;
             };
+            // The surface may be gone.
             if (effect == .closed) return;
             // The core holds the keys of a pending key sequence and writes
             // them only if no binding consumes the sequence. Its encoder is
@@ -2669,11 +2674,11 @@ fn handleKeyEventWithNative(
                 self.sendWin32InputEventWithNative(vk, lparam, action, native);
                 return;
             }
-            // If a keybinding consumed the event, don't send Win32 input.
-            if (effect == .consumed) return;
+            if (!self.writesWin32InputKey(vk, actual_action_w32, effect)) return;
         }
 
-        // No binding matched — send as Win32 input sequence.
+        // Send modifier keys, and keys the core left unencoded, as Win32
+        // input sequences.
         self.sendWin32InputEventWithNative(vk, lparam, action, native);
         return;
     }
@@ -3344,6 +3349,25 @@ fn heldInKeySequence(self: *Surface, vk: u16, action: input.Action, effect: Core
             return held and pending and effect != .consumed;
         },
     }
+}
+
+/// Whether a non-modifier Win32 Input Mode key event is written to the pty,
+/// given the effect keyCallback returned for it (never `.closed`). Only keys
+/// the core left unencoded are written; a binding consumed the others, or an
+/// `ignore` binding dropped them. When an ignore binding dropped a key-down,
+/// its key-up is dropped too unless a later repeat of the key was written, so
+/// the program never sees a key released that it never saw pressed.
+fn writesWin32InputKey(self: *Surface, vk: u16, action: input.Action, effect: CoreSurface.InputEffect) bool {
+    const tracked = vk < @TypeOf(self.ignored_keys).bit_length;
+    switch (action) {
+        .press => if (tracked) self.ignored_keys.setValue(vk, effect == .ignored),
+        .repeat => if (tracked and effect == .unencoded) self.ignored_keys.unset(vk),
+        .release => if (tracked and self.ignored_keys.isSet(vk)) {
+            self.ignored_keys.unset(vk);
+            return false;
+        },
+    }
+    return effect == .unencoded;
 }
 
 /// Encode and send a key event in Win32 Input Mode format.
@@ -4113,6 +4137,190 @@ test "Win32 modifier releases clear link hover without changing selection or inp
                 else => return error.UnexpectedInputMessage,
             }
             try testing.expect(core_surface.io.mailbox.spsc.queue.pop(global.io()) == null);
+        }
+    }
+}
+
+test "Win32 Input Mode drops keys bound to ignore and their releases" {
+    const testing = std.testing;
+    const Native = struct {
+        extern "user32" fn GetCursor() callconv(.winapi) ?w32.HCURSOR;
+
+        /// The keys held down for each event, independent of the desktop.
+        var down: std.bit_set.Static(256) = .empty;
+
+        fn GetKeyState(vk: i32) i16 {
+            const key: usize = @intCast(if (vk == w32.VK_CONTROL) w32.VK_LCONTROL else vk);
+            return if (down.isSet(key)) std.math.minInt(i16) else 0;
+        }
+
+        fn GetKeyboardState(keys: *[256]u8) i32 {
+            for (keys, 0..) |*key, vk| key.* = if (down.isSet(vk)) 0x80 else 0;
+            keys[w32.VK_CONTROL] = keys[w32.VK_LCONTROL];
+            return 1;
+        }
+
+        /// Letters, which Ctrl turns into control characters.
+        fn ToUnicode(vk: u32, _: u32, keys: *const [256]u8, text: [*]u16, _: i32, _: u32) i32 {
+            if (vk < 'A' or vk > 'Z') return 0;
+            text[0] = @intCast(if (keys[w32.VK_CONTROL] & 0x80 != 0) vk - 'A' + 1 else vk - 'A' + 'a');
+            return 1;
+        }
+    };
+
+    // Modifier changes set the native cursor shape.
+    const saved_cursor = Native.GetCursor();
+    defer _ = w32.SetCursor(saved_cursor);
+
+    const Key = struct { vk: u16, scancode: u8 };
+    const ctrl: Key = .{ .vk = w32.VK_CONTROL, .scancode = 0x1D };
+    const a: Key = .{ .vk = 'A', .scancode = 0x1E };
+    const x: Key = .{ .vk = 'X', .scancode = 0x2D };
+    const y: Key = .{ .vk = 'Y', .scancode = 0x15 };
+    const Event = struct { Key, input.Action };
+    const Keys = struct {
+        /// A repeat is a WM_KEYDOWN with the previous key state bit set.
+        fn send(surface: *Surface, events: []const Event) void {
+            for (events) |event| {
+                const key, const action = event;
+                Native.down.setValue(if (key.vk == w32.VK_CONTROL) w32.VK_LCONTROL else key.vk, action != .release);
+                const previous: isize = if (action == .repeat) 1 << 30 else 0;
+                const lparam = previous | (@as(isize, key.scancode) << 16) | 1;
+                surface.handleKeyEventWithNative(key.vk, lparam, if (action == .repeat) .press else action, Native);
+            }
+        }
+    };
+
+    // Records are \x1b[Vk;Sc;Uc;Kd;Cs;Rc_, and Cs 8 is LEFT_CTRL_PRESSED.
+    // Modifier records are written as soon as the modifier changes, before
+    // the key that a binding may match arrives.
+    const ctrl_down = "\x1b[17;29;0;1;8;1_";
+    const ctrl_up = "\x1b[17;29;0;0;0;1_";
+    const x_down = "\x1b[88;45;120;1;0;1_";
+    const x_up = "\x1b[88;45;0;0;0;1_";
+    const ctrl_x_up = "\x1b[88;45;0;0;8;1_";
+    const ctrl_y_down = "\x1b[89;21;25;1;8;1_";
+    const ctrl_y_up = "\x1b[89;21;0;0;8;1_";
+
+    const Case = struct {
+        /// Events that start a key sequence. Their records are not checked
+        /// here, only those of the events after them.
+        leader: []const Event = &.{},
+        events: []const Event,
+        expected: []const u8,
+    };
+    const Bindings = struct { keybinds: []const []const u8, cases: []const Case };
+    for ([_]Bindings{
+        .{
+            .keybinds = &.{"ctrl+x=ignore"},
+            .cases = &.{
+                // Neither the key, its repeats, nor its release reach the program.
+                .{
+                    .events = &.{ .{ ctrl, .press }, .{ x, .press }, .{ x, .repeat }, .{ x, .release }, .{ ctrl, .release } },
+                    .expected = ctrl_down ++ ctrl_up,
+                },
+                // Releasing Ctrl first does not let the key-up through.
+                .{
+                    .events = &.{ .{ ctrl, .press }, .{ x, .press }, .{ ctrl, .release }, .{ x, .release } },
+                    .expected = ctrl_down ++ ctrl_up,
+                },
+                // Keys the binding does not match are written as usual.
+                .{
+                    .events = &.{
+                        .{ x, .press }, .{ x, .release }, .{ ctrl, .press },
+                        .{ y, .press }, .{ y, .release }, .{ ctrl, .release },
+                    },
+                    .expected = x_down ++ x_up ++ ctrl_down ++ ctrl_y_down ++ ctrl_y_up ++ ctrl_up,
+                },
+                // A key the program saw pressed is released even if a later repeat
+                // is ignored, and an ignored key is released once a repeat reaches
+                // the program. Windows repeats only the last key pressed, so these
+                // orders come from injected input rather than a physical keyboard.
+                .{
+                    .events = &.{ .{ x, .press }, .{ ctrl, .press }, .{ x, .repeat }, .{ x, .release }, .{ ctrl, .release } },
+                    .expected = x_down ++ ctrl_down ++ ctrl_x_up ++ ctrl_up,
+                },
+                .{
+                    .events = &.{ .{ ctrl, .press }, .{ x, .press }, .{ ctrl, .release }, .{ x, .repeat }, .{ x, .release } },
+                    .expected = ctrl_down ++ ctrl_up ++ x_down ++ x_up,
+                },
+            },
+        },
+        // A key that does not continue a pending sequence ends it, and
+        // catch_all=ignore drops that key as well.
+        .{ .keybinds = &.{ "ctrl+a>n=text:N", "catch_all=ignore" }, .cases = &.{.{
+            .leader = &.{ .{ ctrl, .press }, .{ a, .press }, .{ a, .release }, .{ ctrl, .release } },
+            .events = &.{ .{ x, .press }, .{ x, .release } },
+            .expected = "",
+        }} },
+    }) |bindings| {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        var config: configpkg.Config = .{};
+        for (bindings.keybinds) |keybind| try config.keybind.parseCLI(arena.allocator(), keybind);
+
+        var core_app: @import("../../App.zig") = undefined;
+        core_app.alloc = testing.allocator;
+        var app: App = undefined;
+        app.core_app = &core_app;
+        // Without an HWND, the pane status that shows a sequence is not drawn.
+        var window: Window = undefined;
+        window.hwnd = null;
+        const surface = try testing.allocator.create(Surface);
+        defer testing.allocator.destroy(surface);
+        surface.* = .{ .app = &app, .parent_window = &window, .core_surface_ready = true };
+        defer surface.pane_status.deinit(testing.allocator);
+        const core_surface = &surface.core_surface;
+        core_surface.alloc = testing.allocator;
+        // App-scoped binding actions such as ignore are performed by the app.
+        core_surface.app = &core_app;
+        core_surface.rt_app = &app;
+        core_surface.rt_surface = surface;
+        core_surface.mouse = .{};
+        core_surface.keyboard = .{};
+        defer core_surface.keyboard.sequence_queued.deinit(testing.allocator);
+        core_surface.pressed_key = null;
+        core_surface.inspector = null;
+        core_surface.child_exited = false;
+        core_surface.config = try .init(testing.allocator, &config);
+        defer core_surface.config.deinit();
+        core_surface.readonly = false;
+        core_surface.io.terminal = try terminal.Terminal.init(global.io(), testing.allocator, .{ .cols = 8, .rows = 2 });
+        defer core_surface.io.terminal.deinit(testing.allocator);
+        const term = &core_surface.io.terminal;
+        // ConPTY requests this mode for its sessions; the core key encoder is
+        // silent while it is set.
+        term.modes.set(.win32_input, true);
+        var mutex: std.Io.Mutex = .init;
+        core_surface.renderer_state = .{ .mutex = &mutex, .terminal = term };
+        core_surface.renderer_thread.wakeup = try global.xev.Async.init();
+        defer core_surface.renderer_thread.wakeup.deinit();
+        core_surface.io.mailbox = try termio.Mailbox.initSPSC(testing.allocator);
+        defer core_surface.io.mailbox.deinit(testing.allocator);
+        defer while (core_surface.io.mailbox.spsc.queue.pop(global.io())) |msg| msg.deinit();
+
+        for (bindings.cases, 0..) |case, index| {
+            errdefer std.debug.print("failing ignore case: {s} {d}\n", .{ bindings.keybinds[0], index });
+            if (case.leader.len != 0) {
+                Keys.send(surface, case.leader);
+                try testing.expect(core_surface.keyboard.sequence_set != null);
+                while (core_surface.io.mailbox.spsc.queue.pop(global.io())) |msg| msg.deinit();
+            }
+            Keys.send(surface, case.events);
+            try testing.expectEqual(@as(usize, 0), Native.down.count());
+            try testing.expect(core_surface.keyboard.sequence_set == null);
+
+            var written: std.ArrayList(u8) = .empty;
+            defer written.deinit(testing.allocator);
+            while (core_surface.io.mailbox.spsc.queue.pop(global.io())) |msg| {
+                defer msg.deinit();
+                switch (msg) {
+                    .write_small => |write| try written.appendSlice(testing.allocator, write.data[0..write.len]),
+                    .write_alloc => |write| try written.appendSlice(testing.allocator, write.data),
+                    else => return error.UnexpectedInput,
+                }
+            }
+            try testing.expectEqualStrings(case.expected, written.items);
         }
     }
 }

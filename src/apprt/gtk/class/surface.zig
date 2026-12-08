@@ -1471,7 +1471,7 @@ pub const Surface = extern struct {
 
         switch (effect) {
             .closed => return true,
-            .ignored => {},
+            .ignored, .unencoded => {},
             .consumed => if (action == .press or action == .repeat) {
                 // If we were in the composing state then we reset our context.
                 // We do NOT want to reset if we're not in the composing state

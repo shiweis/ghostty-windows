@@ -227,6 +227,13 @@ pub const InputEffect = enum {
     /// the surface, runtime surface, etc. pointers may all be
     /// unsafe to use so exit immediately.
     closed,
+
+    /// The key should reach the pty, but Ghostty did not encode it because
+    /// the apprt encodes keys itself in Win32 Input Mode (DEC private mode
+    /// 9001), which only Windows honors (see encodeKey). The apprt must
+    /// write its own encoding. A key that an `ignore` binding dropped is
+    /// `ignored` instead, so the apprt writes nothing for it.
+    unencoded,
 };
 
 /// The search state for the surface.
@@ -3173,8 +3180,9 @@ pub fn keyCallback(
             .alloc => |v| .{ .write_alloc = v },
         }, .unlocked);
     } else {
-        // No valid request means that we didn't encode anything.
-        return .ignored;
+        // No valid request means that we didn't encode anything. In Win32
+        // Input Mode that is because the apprt encodes the key itself.
+        return if (self.win32InputMode()) .unencoded else .ignored;
     }
 
     // If our event is any keypress that isn't a modifier and we generated
@@ -3596,12 +3604,7 @@ fn encodeKey(
     // The gate is comptime-Windows-only so that an app on Linux/macOS
     // erroneously enabling mode 9001 cannot silently drop keystrokes:
     // those apprts have no Win32 Input Mode emitter to fall back to.
-    if (comptime builtin.target.os.tag == .windows) {
-        self.renderer_state.mutex.lockUncancelable(global.io());
-        const win32_input = self.io.terminal.modes.get(.win32_input);
-        self.renderer_state.mutex.unlock(global.io());
-        if (win32_input) return null;
-    }
+    if (self.win32InputMode()) return null;
 
     const write_req: termio.Message.WriteReq = req: {
         // Build our encoding options, which requires the lock.
@@ -3669,6 +3672,15 @@ fn encodeKey(
     }
 
     return write_req;
+}
+
+/// Whether Win32 Input Mode makes the apprt the key encoder, which keeps
+/// the core key encoder silent. Only Windows honors the mode (see encodeKey).
+fn win32InputMode(self: *Surface) bool {
+    if (comptime builtin.target.os.tag != .windows) return false;
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+    return self.io.terminal.modes.get(.win32_input);
 }
 
 fn encodeKeyOpts(self: *const Surface) input.key_encode.Options {
