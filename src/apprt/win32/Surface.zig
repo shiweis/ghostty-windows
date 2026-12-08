@@ -3566,6 +3566,14 @@ fn sendWin32InputEventWithNative(
         return;
     }
 
+    // A key press that types text hides the mouse (mouse-hide-while-typing).
+    // keyCallback does that only for a key event with text, but in this mode
+    // only the translation below knows the text, so apply its rule here: not
+    // for a repeat, and not for a key that a pending key sequence holds,
+    // which keyCallback consumed.
+    const typing = action == .press and (lparam & (1 << 30)) == 0 and
+        !self.holding_key_sequence_input;
+
     var remaining = @max(repeat_count, 1);
     while (remaining > 0) {
         var utf16_buf: [4]u16 = @splat(0);
@@ -3583,6 +3591,9 @@ fn sendWin32InputEventWithNative(
             @min(@as(usize, @intCast(result)), utf16_buf.len)
         else
             0];
+        // As outside this mode (see handleKeyEventWithNative), a control
+        // character such as Enter's is not text.
+        if (typing and text.len > 0 and text[0] >= 0x20) self.core_surface.hideMouseWhileTyping();
 
         // Preserve the compact ordinary-key path. Once a dead key is
         // consumed, translate again for the remaining repeats: '~' then
@@ -3774,6 +3785,7 @@ test "Win32 Input Mode preserves translated text without replaying physical keys
     surface.* = .{ .app = &app };
     surface.core_surface.readonly = false;
     surface.core_surface.config.scroll_to_bottom = .{ .keystroke = false };
+    surface.core_surface.config.mouse_hide_while_typing = false;
     surface.core_surface.io.mailbox = try termio.Mailbox.initSPSC(testing.allocator);
     defer surface.core_surface.io.mailbox.deinit(testing.allocator);
     const single: isize = (53 << 16) | 1;
@@ -4998,6 +5010,157 @@ test "an IME commit that closes its pane ends the composition handling" {
     try testing.expect(w32.PeekMessageW(&queued, hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_REMOVE) != 0);
     if (w32.PeekMessageW(&queued, hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_NOREMOVE) != 0)
         try testing.expect(queued.message != w32.WM_CLOSE);
+}
+
+test "text typed in Win32 Input Mode hides the mouse as it does outside it" {
+    const testing = std.testing;
+    // The keyboard for this test, independent of the desktop's: no key is
+    // held and no lock key is on. Letters type their lowercase letter, Enter
+    // types "\r", and the quote key is a dead key that turns 'a' into 'á'.
+    // F1 types nothing.
+    const Native = struct {
+        extern "user32" fn GetCursor() callconv(.winapi) ?w32.HCURSOR;
+
+        var accent_pending = false;
+
+        fn GetKeyState(_: i32) i16 {
+            return 0;
+        }
+
+        fn GetKeyboardState(keys: *[256]u8) i32 {
+            @memset(keys, 0);
+            return 1;
+        }
+
+        fn ToUnicode(vk: u32, _: u32, _: *const [256]u8, text: [*]u16, _: i32, _: u32) i32 {
+            switch (vk) {
+                w32.VK_OEM_7 => {
+                    accent_pending = true;
+                    return -1;
+                },
+                'A'...'Z' => {
+                    text[0] = if (accent_pending and vk == 'A') 0xE1 else @intCast(vk - 'A' + 'a');
+                    accent_pending = false;
+                },
+                w32.VK_RETURN => text[0] = '\r',
+                else => return 0,
+            }
+            return 1;
+        }
+    };
+
+    // Hiding the mouse sets the native cursor.
+    const saved_cursor = Native.GetCursor();
+    defer _ = w32.SetCursor(saved_cursor);
+
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var config: configpkg.Config = .{};
+    try config.keybind.parseCLI(arena.allocator(), "q>w=ignore");
+
+    const Event = union(enum) {
+        /// WM_KEYDOWN or WM_KEYUP of a virtual key and scan code. A repeat
+        /// is a WM_KEYDOWN with the previous key state bit set.
+        key: struct { u16, u8, input.Action },
+        /// WM_CHAR, as for a Unicode packet from the emoji panel.
+        char: u16,
+        /// An IME commit.
+        ime: []const u16,
+    };
+    const a: Event = .{ .key = .{ 'A', 0x1E, .press } };
+    const dead_key: Event = .{ .key = .{ w32.VK_OEM_7, 0x28, .press } };
+    const q: Event = .{ .key = .{ 'Q', 0x10, .press } };
+    const Case = struct {
+        events: []const Event,
+        hidden: bool,
+        mouse_hide_while_typing: bool = true,
+    };
+    const cases = [_]Case{
+        // A key press that types text hides the mouse.
+        .{ .events = &.{a}, .hidden = true },
+        .{ .events = &.{ dead_key, a }, .hidden = true },
+        .{ .events = &.{.{ .char = 0x4E2D }}, .hidden = true },
+        .{ .events = &.{.{ .ime = &.{ 0x4E2D, 0x6587 } }}, .hidden = true },
+        .{ .events = &.{a}, .mouse_hide_while_typing = false, .hidden = false },
+        // A repeat, a key-up, a dead key, a control character, or a key
+        // without text does not.
+        .{ .events = &.{.{ .key = .{ 'A', 0x1E, .repeat } }}, .hidden = false },
+        .{ .events = &.{.{ .key = .{ 'A', 0x1E, .release } }}, .hidden = false },
+        .{ .events = &.{dead_key}, .hidden = false },
+        .{ .events = &.{.{ .key = .{ w32.VK_RETURN, 0x1C, .press } }}, .hidden = false },
+        .{ .events = &.{.{ .key = .{ w32.VK_F1, 0x3B, .press } }}, .hidden = false },
+        // Neither does a key that a pending key sequence holds, until a key
+        // that ends the sequence types text.
+        .{ .events = &.{q}, .hidden = false },
+        .{ .events = &.{ q, a }, .hidden = true },
+    };
+
+    // Each case runs outside Win32 Input Mode first, where keyCallback sees
+    // the text of each event, and then in it.
+    for ([_]bool{ false, true }) |win32_input| {
+        for (cases, 0..) |case, i| {
+            errdefer std.debug.print("failing case {d} with win32_input={}\n", .{ i, win32_input });
+            Native.accent_pending = false;
+
+            var core_app: @import("../../App.zig") = undefined;
+            core_app.alloc = testing.allocator;
+            // A key event that closes or fails looks the pane up here by ID.
+            core_app.surfaces = .empty;
+            var app: App = undefined;
+            app.core_app = &core_app;
+            // Without an HWND, the pane status that shows a key sequence is
+            // not drawn.
+            var window: Window = undefined;
+            window.hwnd = null;
+            const surface = try testing.allocator.create(Surface);
+            defer testing.allocator.destroy(surface);
+            surface.* = .{ .app = &app, .parent_window = &window, .core_surface_ready = true };
+            defer surface.pane_status.deinit(testing.allocator);
+            const core_surface = &surface.core_surface;
+            core_surface.id = 1;
+            core_surface.alloc = testing.allocator;
+            core_surface.rt_app = &app;
+            core_surface.rt_surface = surface;
+            core_surface.mouse = .{};
+            core_surface.keyboard = .{};
+            defer core_surface.keyboard.sequence_queued.deinit(testing.allocator);
+            core_surface.pressed_key = null;
+            core_surface.inspector = null;
+            core_surface.child_exited = false;
+            core_surface.config = try .init(testing.allocator, &config);
+            defer core_surface.config.deinit();
+            core_surface.config.mouse_hide_while_typing = case.mouse_hide_while_typing;
+            core_surface.readonly = false;
+            core_surface.io.terminal = try terminal.Terminal.init(global.io(), testing.allocator, .{ .cols = 8, .rows = 2 });
+            defer core_surface.io.terminal.deinit(testing.allocator);
+            core_surface.io.terminal.modes.set(.win32_input, win32_input);
+            var mutex: std.Io.Mutex = .init;
+            core_surface.renderer_state = .{ .mutex = &mutex, .terminal = &core_surface.io.terminal };
+            core_surface.renderer_thread.wakeup = try global.xev.Async.init();
+            defer core_surface.renderer_thread.wakeup.deinit();
+            core_surface.io.mailbox = try termio.Mailbox.initSPSC(testing.allocator);
+            defer core_surface.io.mailbox.deinit(testing.allocator);
+            defer while (core_surface.io.mailbox.spsc.queue.pop(global.io())) |msg| msg.deinit();
+
+            for (case.events) |event| switch (event) {
+                .key => |key| {
+                    const vk, const scancode, const action = key;
+                    const previous: isize = switch (action) {
+                        .press => 0,
+                        .repeat => 1 << 30,
+                        .release => 0xC0000000,
+                    };
+                    const lparam = previous | (@as(isize, scancode) << 16) | 1;
+                    surface.handleKeyEventWithNative(vk, lparam, if (action == .repeat) .press else action, Native);
+                },
+                .char => |unit| surface.handleCharEvent(unit),
+                .ime => |text| try testing.expect(surface.sendText(text)),
+            };
+            try testing.expectEqual(case.hidden, core_surface.mouse.hidden);
+            // WM_SETCURSOR draws no cursor while the mouse is hidden.
+            try testing.expectEqual(!case.hidden, surface.mouse_visible);
+        }
+    }
 }
 
 /// The payload of WM_DROPFILES: a DROPFILES header followed by a

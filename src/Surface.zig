@@ -3253,6 +3253,13 @@ pub fn scrollToBottomOnKeystroke(self: *Surface) void {
     };
 }
 
+/// Apply `mouse-hide-while-typing` to typed text that an apprt wrote to the
+/// pty itself, as the Win32 apprt does in Win32 Input Mode. keyCallback hides
+/// the mouse only for a key event that carries the text.
+pub fn hideMouseWhileTyping(self: *Surface) void {
+    if (self.config.mouse_hide_while_typing) self.hideMouse();
+}
+
 /// Maybe handles a binding for a given event and if so returns the effect.
 /// Returns null if the event is not handled in any way and processing should
 /// continue.
