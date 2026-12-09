@@ -7,6 +7,11 @@ const Io = std.Io;
 const Cache = std.Build.Cache;
 const Allocator = std.mem.Allocator;
 const retention_ns = 30 * std.time.ns_per_day;
+// Variants built within the retention window, such as test executables built
+// with different -Dtest-filter values (200 to 600 MiB each), would otherwise
+// accumulate for a month. Beyond this size the least recently used go first.
+const default_limit_mib = 6 * 1024;
+const limit_variable = "GHOSTTY_ZIG_CACHE_LIMIT_MIB";
 // The compiler's z/ IR cache has a separate lifetime contract. Leave it and
 // fetched packages alone; compiled outputs account for the substantial growth.
 const groups = [_][]const u8{ "h", "o", "c" };
@@ -28,7 +33,7 @@ fn run(init: std.process.Init) !u8 {
     const help = for (args[3..]) |arg| {
         if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) break true;
     } else false;
-    if (!help) maintain(init.io, init.gpa, args[1]) catch |err| {
+    if (!help) maintain(init.io, init.gpa, args[1], init.environ_map.get(limit_variable)) catch |err| {
         // An unrecognized manifest, an active compiler, or filesystem trouble
         // must leave the cache alone and still allow ordinary development.
         std.debug.print("Cache pruning skipped: {t}.\n", .{err});
@@ -42,9 +47,10 @@ fn run(init: std.process.Init) !u8 {
     };
 }
 
-fn maintain(io: Io, allocator: Allocator, cache_path: []const u8) !void {
+fn maintain(io: Io, allocator: Allocator, cache_path: []const u8, limit_mib: ?[]const u8) !void {
     if (!std.mem.eql(u8, builtin.zig_version_string, "0.17.1"))
         return error.UnsupportedCacheCompilerVersion;
+    const limit = try cacheLimit(limit_mib);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -66,14 +72,31 @@ fn maintain(io: Io, allocator: Allocator, cache_path: []const u8) !void {
     if (try guard.isOtherZigRunning(io, a)) return error.AnotherZigProcess;
     var dir = try Io.Dir.cwd().openDir(io, ".zig-cache", .{ .iterate = true, .follow_symlinks = false });
     defer dir.close(io);
-    var plan = try Plan.init(io, a, dir, Io.Clock.real.now(io).nanoseconds - retention_ns);
+    const cutoff = Io.Clock.real.now(io).nanoseconds - retention_ns;
+    var plan = try Plan.init(io, a, dir, cutoff);
+    const limited = try plan.fit(a, cutoff, limit);
     // Check again after planning, before making any destructive changes.
     if (try guard.isOtherZigRunning(io, a)) return error.AnotherZigProcess;
     const result = try plan.apply(io, dir);
-    if (result.entries != 0) std.debug.print(
+    if (result.entries == 0) return;
+    if (limited) std.debug.print(
+        "Pruned {d} cache entries ({d} MiB) to keep the cache within {d} MiB; retained the most recent and referenced artifacts.\n",
+        .{ result.entries, result.bytes / (1024 * 1024), limit / (1024 * 1024) },
+    ) else std.debug.print(
         "Pruned {d} stale cache entries ({d} MiB); retained recent and referenced artifacts.\n",
         .{ result.entries, result.bytes / (1024 * 1024) },
     );
+}
+
+/// The size limit of the managed cache groups, from GHOSTTY_ZIG_CACHE_LIMIT_MIB
+/// when it is set. An invalid value skips pruning rather than guessing.
+fn cacheLimit(mib_text: ?[]const u8) !u64 {
+    const mib = if (mib_text) |text|
+        std.fmt.parseInt(u64, text, 10) catch return error.InvalidCacheLimit
+    else
+        default_limit_mib;
+    if (mib == 0) return error.InvalidCacheLimit;
+    return std.math.mul(u64, mib, 1024 * 1024) catch error.InvalidCacheLimit;
 }
 
 const Entry = struct {
@@ -83,6 +106,8 @@ const Entry = struct {
     activity: i96 = 0,
     modified: i96 = 0,
     keep: bool = false,
+    /// The newest producer of one of its artifact names.
+    root: bool = false,
     artifacts: std.ArrayList([]const u8) = .empty,
     references: std.ArrayList(usize) = .empty,
 
@@ -133,7 +158,6 @@ const Plan = struct {
                         if (file.kind == .file) try entry.artifacts.append(a, try a.dupe(u8, file.basename));
                     }
                 }
-                entry.keep = entry.activity >= cutoff;
                 try self.paths.put(a, path, self.entries.items.len);
                 try self.entries.append(a, entry);
             }
@@ -151,7 +175,7 @@ const Plan = struct {
             }
         }
         var newest_indices = newest.valueIterator();
-        while (newest_indices.next()) |index| self.entries.items[index.*].keep = true;
+        while (newest_indices.next()) |index| self.entries.items[index.*].root = true;
 
         for (self.entries.items, 0..) |entry, index| {
             if (entry.path[0] != 'h' or entry.kind != .file) continue;
@@ -179,8 +203,19 @@ const Plan = struct {
             }
         }
 
+        try self.mark(a, cutoff);
+        return self;
+    }
+
+    /// Retain the entries active since `cutoff`, the newest producer of each
+    /// artifact name, and every entry that those reference.
+    fn mark(self: *Plan, a: Allocator, cutoff: i96) !void {
         var pending: std.ArrayList(usize) = .empty;
-        for (self.entries.items, 0..) |entry, index| if (entry.keep) try pending.append(a, index);
+        defer pending.deinit(a);
+        for (self.entries.items, 0..) |*entry, index| {
+            entry.keep = entry.root or entry.activity >= cutoff;
+            if (entry.keep) try pending.append(a, index);
+        }
         while (pending.pop()) |index| {
             for (self.entries.items[index].references.items) |dependency| {
                 if (self.entries.items[dependency].keep) continue;
@@ -188,7 +223,39 @@ const Plan = struct {
                 try pending.append(a, dependency);
             }
         }
-        return self;
+    }
+
+    fn retainedBytes(self: *const Plan) u64 {
+        var total: u64 = 0;
+        for (self.entries.items) |entry| {
+            if (entry.keep) total +|= entry.size;
+        }
+        return total;
+    }
+
+    /// Move the cutoff past the least recently active entries until the
+    /// retained entries fit within `limit` bytes. The newest producer of each
+    /// artifact name and everything it references stay even when they alone
+    /// exceed the limit. Returns whether the limit changed the plan.
+    fn fit(self: *Plan, a: Allocator, cutoff: i96, limit: u64) !bool {
+        if (self.retainedBytes() <= limit) return false;
+        var times: std.ArrayList(i96) = .empty;
+        defer times.deinit(a);
+        for (self.entries.items) |entry| {
+            if (entry.activity >= cutoff) try times.append(a, entry.activity);
+        }
+        std.mem.sort(i96, times.items, {}, std.sort.asc(i96));
+        // A later cutoff never retains more, so search for the earliest one
+        // that fits. Past the last activity only the roots remain.
+        var low: usize = 0;
+        var high: usize = times.items.len;
+        while (low < high) {
+            const middle = low + (high - low) / 2;
+            try self.mark(a, times.items[middle]);
+            if (self.retainedBytes() <= limit) high = middle else low = middle + 1;
+        }
+        try self.mark(a, if (low < times.items.len) times.items[low] else std.math.maxInt(i96));
+        return true;
     }
 
     fn apply(self: *Plan, io: Io, dir: Io.Dir) !struct { entries: usize, bytes: u64 } {
@@ -407,6 +474,62 @@ test "cache prune removes old variants while retaining the latest producer and d
     try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "h/" ++ name, .{}));
     _ = try tmp.dir.statFile(io, latest, .{});
     for (unmanaged) |path| _ = try tmp.dir.statFile(io, path, .{});
+}
+
+test "cache prune drops the least recently used variants beyond the size limit" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const now = Io.Clock.real.now(io).nanoseconds;
+    // Three test executables built an hour apart, for example with different
+    // test filters, all within the retention window.
+    const names = [_][]const u8{
+        "11111111111111111111111111111111",
+        "22222222222222222222222222222222",
+        "33333333333333333333333333333333",
+    };
+    const payload: [100]u8 = @splat('x');
+    var manifests: [names.len][]const u8 = undefined;
+    var outputs: [names.len][]const u8 = undefined;
+    for (names, 0..) |name, index| {
+        const time = now + @as(i96, @intCast(index + 1)) * std.time.ns_per_hour;
+        manifests[index] = try std.fmt.allocPrint(a, "h/{s}", .{name});
+        outputs[index] = try std.fmt.allocPrint(a, "o/{s}", .{Cache.binToHex(try manifestOutput(name, "\x00"))});
+        try testWrite(io, tmp.dir, try std.fmt.allocPrint(a, "{s}/ghostty-test.exe", .{outputs[index]}), &payload, time);
+        try testWrite(io, tmp.dir, manifests[index], "\x00", time);
+    }
+
+    var plan = try Plan.init(io, a, tmp.dir, now);
+    try std.testing.expect(!try plan.fit(a, now, 303));
+    try std.testing.expect(try plan.fit(a, now, 250));
+    try std.testing.expectEqual(@as(usize, 2), (try plan.apply(io, tmp.dir)).entries);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, outputs[0], .{}));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, manifests[0], .{}));
+    for (outputs[1..], manifests[1..]) |output, manifest| {
+        _ = try tmp.dir.statFile(io, output, .{});
+        _ = try tmp.dir.statFile(io, manifest, .{});
+    }
+
+    // Below the size of the newest build alone, that build and its manifest
+    // still stay.
+    plan = try Plan.init(io, a, tmp.dir, now);
+    try std.testing.expect(try plan.fit(a, now, 50));
+    try std.testing.expectEqual(@as(usize, 2), (try plan.apply(io, tmp.dir)).entries);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, outputs[1], .{}));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, manifests[1], .{}));
+    _ = try tmp.dir.statFile(io, outputs[2], .{});
+    _ = try tmp.dir.statFile(io, manifests[2], .{});
+}
+
+test "cache prune reads its size limit in MiB" {
+    try std.testing.expectEqual(@as(u64, default_limit_mib * 1024 * 1024), try cacheLimit(null));
+    try std.testing.expectEqual(@as(u64, 512 * 1024 * 1024), try cacheLimit("512"));
+    for ([_][]const u8{ "", "0", "-1", "1.5", "6GiB", "99999999999999999999" }) |text| {
+        try std.testing.expectError(error.InvalidCacheLimit, cacheLimit(text));
+    }
 }
 
 test "cache prune fails closed for unknown manifests and restores inspected timestamps" {

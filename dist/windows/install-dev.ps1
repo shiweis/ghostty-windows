@@ -1,7 +1,11 @@
 param(
     [string]$BuildDir = (Join-Path $PSScriptRoot '..\..\zig-out'),
     [string]$InstallRoot = (Join-Path $env:LOCALAPPDATA 'ghostty-dev'),
-    [string]$DesktopDir = [Environment]::GetFolderPath('Desktop')
+    [string]$DesktopDir = [Environment]::GetFolderPath('Desktop'),
+    # How many of the most recently published builds to keep, this one
+    # included. Older builds are removed unless a program from them still runs.
+    [ValidateRange(1, 1000)]
+    [int]$KeepBuilds = 3
 )
 
 # Publish only complete builds. Each payload gets its own directory so open
@@ -80,6 +84,13 @@ if (-not (Test-Path -LiteralPath $buildPath)) {
         }
     }
 }
+# Publishing an existing build again makes it the most recent one. Retention
+# never removes the build being published, so a failure here only affects order.
+try {
+    (Get-Item -LiteralPath $buildPath).LastWriteTimeUtc = [DateTime]::UtcNow
+} catch {
+    Write-Warning "Could not mark $buildPath as the most recent build: $($_.Exception.Message)"
+}
 
 # Publish the link last so a failed copy leaves the previous launch intact.
 New-Item -ItemType Directory -Path $DesktopDir -Force | Out-Null
@@ -100,6 +111,67 @@ try {
     }
 }
 
+# Remove older builds only after the shortcut has moved on. Windows refuses to
+# delete a running executable or a loaded library, so delete those first: a
+# build that is still in use then keeps every file, including the resources
+# that its running terminals load later.
+$removedBuilds = 0
+$removedBytes = 0
+$buildsInUse = 0
+try {
+    $olderBuilds = @(
+        Get-ChildItem -LiteralPath $buildsDir -Directory -Force |
+            Where-Object { $_.Name -match '^[0-9a-f]{64}$' -and $_.Name -ne $buildId } |
+            Sort-Object LastWriteTimeUtc, Name -Descending |
+            Select-Object -Skip ($KeepBuilds - 1)
+    )
+    foreach ($build in $olderBuilds) {
+        $size = (Get-ChildItem -LiteralPath $build.FullName -Recurse -File -Force |
+            Measure-Object -Property Length -Sum).Sum
+        $programs = @(
+            Get-ChildItem -LiteralPath $build.FullName -File -Force |
+                Where-Object { $_.Extension -in '.exe', '.dll' } |
+                Sort-Object { $_.Name -ne 'ghostty.exe' }, Name
+        )
+        $lastWrite = $build.LastWriteTimeUtc
+        $inUse = $false
+        foreach ($program in $programs) {
+            try { [System.IO.File]::Delete($program.FullName) }
+            catch { $inUse = $true; break }
+        }
+        if ($inUse) {
+            # A console host can outlive its terminal. Files deleted before it
+            # updated the directory time, which would make this build look new.
+            try { $build.LastWriteTimeUtc = $lastWrite }
+            catch { Write-Warning "Could not restore the time of $($build.FullName): $($_.Exception.Message)" }
+            $buildsInUse++
+            continue
+        }
+        try {
+            Remove-Item -LiteralPath $build.FullName -Recurse -Force
+            $removedBuilds++
+            $removedBytes += $size
+        } catch {
+            Write-Warning "Could not remove the older development build $($build.FullName): $($_.Exception.Message)"
+        }
+    }
+
+    # An interrupted publish leaves its staging directory behind. A recent one
+    # may belong to a publish that is still copying.
+    $staleStaging = [DateTime]::UtcNow.AddDays(-1)
+    Get-ChildItem -LiteralPath $buildsDir -Directory -Force -Filter '.staging-*' |
+        Where-Object { $_.LastWriteTimeUtc -lt $staleStaging } |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force }
+} catch {
+    Write-Warning "Could not remove all older development builds: $($_.Exception.Message)"
+}
+
 Write-Output "Development build: $buildPath"
 Write-Output "Desktop shortcut: $shortcutPath"
+if ($removedBuilds -gt 0) {
+    Write-Output ('Removed {0} older development build(s), {1:N0} MiB.' -f $removedBuilds, ($removedBytes / 1MB))
+}
+if ($buildsInUse -gt 0) {
+    Write-Output "Kept $buildsInUse older development build(s) that are still in use."
+}
 Write-Output 'Open Ghostty Dev to use this build. Existing terminals keep running.'

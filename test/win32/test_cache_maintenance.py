@@ -53,10 +53,11 @@ class CacheMaintenance(unittest.TestCase):
         # build in the disposable cache that the maintenance helper inspects.
         self.env = dict(os.environ, ZIG_LOCAL_CACHE_DIR=str(self.cache))
 
-    def invoke(self, *args, cache=None):
+    def invoke(self, *args, cache=None, env=None):
         return subprocess.run(
             [str(self.helper), str(cache or self.cache), *map(str, args)],
-            cwd=self.root, env=self.env, capture_output=True, text=True,
+            cwd=self.root, env=dict(self.env, **(env or {})),
+            capture_output=True, text=True,
         )
 
     @staticmethod
@@ -97,6 +98,39 @@ class CacheMaintenance(unittest.TestCase):
         again = self.invoke(ZIG, "build", "-Dvalue=2", "--summary", "all")
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertIn("cached", again.stderr)
+
+    def test_size_limit_prunes_older_variants_and_keeps_latest_build(self):
+        (self.root / "build.zig").write_text(BUILD)
+        def build(value):
+            subprocess.run([ZIG, "build", f"-Dvalue={value}"], cwd=self.root,
+                           env=self.env, check=True)
+        executable = "cache_probe.exe" if os.name == "nt" else "cache_probe"
+        build(1)
+        old_output = next((self.cache / "o").glob("*/" + executable)).parent
+        build(2)
+        current = next(p.parent for p in (self.cache / "o").glob("*/" + executable)
+                       if p.parent != old_output)
+        # Both builds are recent; only the size limit can remove the first.
+        result = self.invoke(ZIG, "build", "-Dvalue=2", "--summary", "all",
+                             env={"GHOSTTY_ZIG_CACHE_LIMIT_MIB": "1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("to keep the cache within 1 MiB", result.stderr)
+        self.assertFalse(old_output.exists())
+        self.assertTrue((current / executable).is_file())
+        self.assertIn("cached", result.stderr)
+        again = self.invoke(ZIG, "build", "-Dvalue=2", "--summary", "all")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertNotIn("Pruned ", again.stderr)
+        self.assertIn("cached", again.stderr)
+
+    def test_invalid_size_limit_skips_pruning_and_build_runs(self):
+        self.cache.mkdir()
+        for value in ("", "0", "lots"):
+            result = self.invoke(sys.executable, "-c", "print('build-ran')",
+                                 env={"GHOSTTY_ZIG_CACHE_LIMIT_MIB": value})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Cache pruning skipped: InvalidCacheLimit", result.stderr)
+            self.assertIn("build-ran", result.stdout)
 
     def test_unknown_manifest_leaves_cache_intact_and_build_runs(self):
         header = self.cache / "h" / ("a" * 32)

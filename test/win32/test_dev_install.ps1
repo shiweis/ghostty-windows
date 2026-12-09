@@ -16,8 +16,19 @@ function Write-Fixture([string]$path, [string]$content) {
     [System.IO.File]::WriteAllText($path, $content)
 }
 
-function Invoke-Install {
-    & $InstallerPath -BuildDir $buildDir -InstallRoot $installRoot -DesktopDir $desktopDir | Out-Host
+function Invoke-Install([int]$KeepBuilds) {
+    $retention = @{}
+    if ($KeepBuilds) { $retention.KeepBuilds = $KeepBuilds }
+    & $InstallerPath -BuildDir $buildDir -InstallRoot $installRoot -DesktopDir $desktopDir @retention | Out-Host
+}
+
+function Get-BuildName([string]$target) {
+    Split-Path -Leaf (Split-Path -Parent $target)
+}
+
+function Get-InstalledNames {
+    (@(Get-ChildItem -LiteralPath (Join-Path $installRoot 'builds') -Directory -Force |
+        ForEach-Object Name) | Sort-Object) -join ','
 }
 
 function Get-ShortcutTarget {
@@ -129,6 +140,8 @@ try {
     Assert-True ($backendTarget -ne $newTarget) 'a console backend update creates a new deployment'
     Assert-True ([System.IO.File]::ReadAllText((Join-Path (Split-Path -Parent $backendTarget) 'conpty.dll')) -eq 'dummy console library two') 'console backend update is deployed beside the executable'
     Assert-True ([System.IO.File]::ReadAllText((Join-Path (Split-Path -Parent $newTarget) 'conpty.dll')) -eq 'dummy console library one') 'console backend update preserves the previous build'
+    Assert-True (-not (Test-Path -LiteralPath $firstBuild)) 'a fourth build removes the oldest build that is not in use'
+    Assert-True (@(Get-ChildItem -LiteralPath (Join-Path $installRoot 'builds') -Directory).Count -eq 3) 'the three most recent builds remain by default'
     $newTarget = $backendTarget
 
     foreach ($requiredFile in @($dllPath, $hostPath, $licensePath)) {
@@ -152,9 +165,62 @@ try {
         try { Assert-RejectedPayload ('missing ' + (Split-Path -Leaf $resourceDirectory) + ' directory') }
         finally { Move-Item -LiteralPath $savedDirectory -Destination $resourceDirectory }
     }
+    # Hold an old build's executable open, as a running terminal does.
+    $resourceBuild = Split-Path -Parent $resourceTarget
+    $heldExe = [System.IO.File]::Open($resourceTarget, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+    $recent = @()
+    foreach ($version in 3..5) {
+        Write-Fixture $exePath "dummy development executable $version"
+        Invoke-Install
+        $recent += Get-BuildName (Get-ShortcutTarget)
+    }
+    Assert-True ((Get-InstalledNames) -eq ((@($recent) + (Split-Path -Leaf $resourceBuild) | Sort-Object) -join ',')) 'only the three most recent builds and the build in use remain'
+    Assert-True ([System.IO.File]::ReadAllText((Join-Path $resourceBuild 'share\ghostty\themes\Example Theme')) -eq 'palette = 0=#654321') 'a build whose executable is in use keeps its resources'
+    Assert-True ([System.IO.File]::ReadAllText($resourceTarget) -eq 'dummy development executable one') 'a build whose executable is in use keeps its executable'
+    # The console runtime is not held open here, so it survives only when the
+    # executable is probed first.
+    Assert-True ((Test-Path -LiteralPath (Join-Path $resourceBuild 'conpty.dll')) -and
+        (Test-Path -LiteralPath (Join-Path $resourceBuild 'OpenConsole.exe'))) 'a build whose executable is in use keeps its console runtime'
+    $heldExe.Dispose()
+    $heldExe = $null
+
+    Write-Fixture $exePath 'dummy development executable 3'
+    Invoke-Install
+    Assert-True ((Get-BuildName (Get-ShortcutTarget)) -eq $recent[0]) 'an earlier payload reuses its build'
+    Write-Fixture $exePath 'dummy development executable 6'
+    Invoke-Install -KeepBuilds 2
+    Assert-True ((Get-InstalledNames) -eq ((@($recent[0], (Get-BuildName (Get-ShortcutTarget))) | Sort-Object) -join ',')) 'republishing makes a build the most recent, and KeepBuilds sets how many remain'
+
+    $buildsPath = Join-Path $installRoot 'builds'
+    $oldStaging = Join-Path $buildsPath ('.staging-' + [guid]::NewGuid().ToString('N'))
+    $recentStaging = Join-Path $buildsPath ('.staging-' + [guid]::NewGuid().ToString('N'))
+    $otherDirectory = Join-Path $buildsPath 'notes'
+    foreach ($directory in @($oldStaging, $recentStaging, $otherDirectory)) {
+        Write-Fixture (Join-Path $directory 'partial.txt') 'partial copy'
+    }
+    (Get-Item -LiteralPath $oldStaging).LastWriteTimeUtc = [DateTime]::UtcNow.AddDays(-2)
+    Invoke-Install
+    Assert-True (-not (Test-Path -LiteralPath $oldStaging)) 'a staging directory left by an interrupted publish is removed'
+    Assert-True (Test-Path -LiteralPath $recentStaging) 'a recent staging directory, which a running publish may own, is kept'
+    Assert-True (Test-Path -LiteralPath $otherDirectory) 'a directory that is not a build is kept'
+
+    # A console host that outlives its terminal keeps the build, and the files
+    # already deleted from it must not make that build look recent.
+    $orphanBuild = Join-Path $buildsPath $recent[0]
+    $orphanTime = (Get-Item -LiteralPath $orphanBuild).LastWriteTimeUtc
+    $heldHost = [System.IO.File]::Open((Join-Path $orphanBuild 'OpenConsole.exe'), [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+    Write-Fixture $exePath 'dummy development executable 7'
+    Invoke-Install -KeepBuilds 1
+    Assert-True (Test-Path -LiteralPath (Join-Path $orphanBuild 'OpenConsole.exe')) 'a build whose console host still runs is kept'
+    Assert-True ((Get-Item -LiteralPath $orphanBuild).LastWriteTimeUtc -eq $orphanTime) 'a build kept in use keeps its publish time'
+    $heldHost.Dispose()
+    $heldHost = $null
+    Invoke-Install -KeepBuilds 1
+    Assert-True (-not (Test-Path -LiteralPath $orphanBuild)) 'a build is removed once nothing runs from it'
     Write-Output "PowerShell $($PSVersionTable.PSVersion) development install checks passed"
 } finally {
     if ($null -ne $heldExe) { $heldExe.Dispose() }
+    if ($null -ne $heldHost) { $heldHost.Dispose() }
     if ($null -ne $shell) { [System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) | Out-Null }
     if (Test-Path -LiteralPath $testRoot) { Remove-Item -LiteralPath $testRoot -Recurse -Force }
 }

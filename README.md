@@ -219,9 +219,13 @@ Zig 0.17.1 is not on your `PATH` or under `~/.local/zig-versions`. Pass `debug`,
 
 The executable, console host, themes, and shell integration are installed together under
 `%LOCALAPPDATA%\ghostty-dev\builds`. Each distinct build gets its own directory,
-including resource-only changes. Previous builds stay available so existing
-terminal windows keep working; launch the shortcut again to use the new build.
-This follows local builds, without pulling remote changes or downloading releases.
+including resource-only changes. Existing terminal windows keep running from
+their own build; launch the shortcut again to use the new build. Each publish
+keeps the three most recent builds and any older build that is still running,
+and removes the rest, along with staging directories left by interrupted
+publishes. Pass `-KeepBuilds <count>` to `install-dev.ps1` to keep a different
+number. This follows local builds, without pulling remote changes or
+downloading releases.
 
 To publish an existing `zig-out` build from Windows PowerShell instead:
 
@@ -242,6 +246,13 @@ understands both object and build-configuration manifest outputs, so retained
 metadata cannot refer to deleted artifacts. Downloaded packages, compiler IR
 caches, temporary files, and installed development builds stay available.
 
+Pruning also keeps the pruned entries within 6 GiB in total. Above that size it
+removes the least recently used entries first, even within the 30-day window.
+It always keeps the newest producer of each artifact name and the entries that
+it references, so the latest build of each output can exceed the limit. Set
+`GHOSTTY_ZIG_CACHE_LIMIT_MIB` to a whole number of MiB to change the limit; an
+invalid value skips pruning, and the build still runs.
+
 The wrapper holds `.zig-cache.lock` through pruning and the complete build.
 Other wrappers wait for that lock. A wrapped `run` holds it until the launched
 app exits; use the desktop shortcut for sessions that stay open during later
@@ -252,8 +263,8 @@ cache directories selected with `--cache-dir` or `ZIG_LOCAL_CACHE_DIR` are
 measured but left untouched because they may be shared with other projects.
 
 Regular `zig build` commands also run a native size check, including cached
-builds, and warn above 20 GiB. This is a warning threshold rather than a hard cap:
-recent and referenced artifacts are retained even above the threshold. Prefer
+builds, and warn above 20 GiB. That check measures the whole cache directory,
+including what pruning leaves alone, and direct builds do not prune. Prefer
 a consistent Zig version and optimization mode and use `-Dtest-filter` for
 focused tests to limit compiled variants.
 
@@ -569,37 +580,26 @@ Add `-Dtest-filter="program resize"` or `-Dtest-filter="tab overview"` to compil
 a focused test executable.
 The installed test binary is `zig-out/bin/ghostty-test.exe`.
 
-To run that binary from a WSL checkout, open PowerShell at the repository root
-and stage it with the reference fixtures in a fresh local Windows directory.
-Build the application first to populate the matching console runtime files:
+To run that binary from a WSL checkout, build the application first so
+`zig-out\bin` also holds the matching console runtime, then run:
 
-```powershell
-$repo = (Get-Location).Path
-$testDir = Join-Path $env:TEMP ("ghostty-unit-" + [guid]::NewGuid().ToString("N"))
-New-Item -ItemType Directory -Path $testDir | Out-Null
-Copy-Item (Join-Path $repo 'zig-out\bin\ghostty-test.exe') (Join-Path $testDir 'ghostty-unit.exe')
-foreach ($runtime in @('conpty.dll', 'OpenConsole.exe')) {
-    Copy-Item (Join-Path $repo "zig-out\bin\$runtime") (Join-Path $testDir $runtime)
-}
-foreach ($fixture in @('src\terminal\snapshot\testdata', 'src\font\sprite\testdata', 'src\font\testdata')) {
-    $destination = Join-Path $testDir $fixture
-    New-Item -ItemType Directory -Path (Split-Path $destination) -Force | Out-Null
-    Copy-Item (Join-Path $repo $fixture) $destination -Recurse
-}
-Push-Location $testDir
-try {
-    & .\ghostty-unit.exe
-    if ($LASTEXITCODE -ne 0) { throw "Tests failed: $LASTEXITCODE" }
-} finally {
-    Pop-Location
-}
+```bash
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(wslpath -w test/win32/run_unit_tests.ps1)"
 ```
+
+The script copies the test binary and its program database, `conpty.dll`,
+`OpenConsole.exe`, and the snapshot and font reference fixtures into a new
+directory under `%TEMP%`. It runs the tests there, removes the directory
+afterwards even when tests fail, and exits with the test status. Arguments that
+are not its own parameters go to the test binary; for example, `--shard=0/4`
+runs every fourth test, starting with the first. Pass `-Keep` to leave the
+directory for inspection, and `-TestExe`, `-RuntimeDir`, or `-RepoDir` to stage
+another build or checkout.
 
 The local working directory matters: file-loading security tests reject UNC
 paths. Snapshot and font reference tests also need the fixtures above. Do not
 weaken security checks or assume a test is broken because its launch directory
-or reference files are wrong. The staging directory is left in `%TEMP%` for
-inspection.
+or reference files are wrong.
 
 ### Tests without desktop input
 
