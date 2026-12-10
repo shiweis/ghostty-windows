@@ -23,6 +23,14 @@ const log = std.log.scoped(.win32);
 
 pub const WM_OPAQUE_PRESENTATION_FALLBACK = w32.WM_APP + 20;
 
+/// Posted to a pane when an input event ends that a close of the pane's tab
+/// waited for (see deferClose).
+pub const WM_CLOSE_TAB = w32.WM_APP + 22;
+
+/// What a close that waits for an input event closes, from the narrowest to
+/// the widest.
+pub const CloseScope = enum { pane, tab, window };
+
 pub const OpaqueFallback = enum(u8) {
     idle,
     requested,
@@ -246,9 +254,15 @@ leaked: bool = false,
 /// one is handled.
 input_event_depth: u32 = 0,
 
-/// A close was requested while an input event was being delivered. It is
-/// requested again once that event has been handled (see deferClose).
-close_pending: bool = false,
+/// A close of this pane, its tab or its window was requested while an input
+/// event was being delivered. It is requested again once that event has been
+/// handled (see deferClose).
+close_pending: ?CloseScope = null,
+
+/// The close prompt of this pane is open, or its WM_CLOSE is queued. Close
+/// requests meanwhile do nothing: a key can request one, and then the copy
+/// of its text that a modal loop translated requests another.
+close_requested: bool = false,
 
 /// SplitTree view protocol: increment reference count.
 pub fn ref(self: *Surface, alloc: Allocator) Allocator.Error!*Surface {
@@ -1062,6 +1076,7 @@ pub fn close(self: *Surface, process_active: bool) void {
 
 fn closeWithNative(self: *Surface, process_active: bool, comptime native: type) void {
     log.debug("Surface.close called process_active={}", .{process_active});
+    if (self.close_requested) return;
     const core_app = self.app.core_app;
     const surface_id = self.core_surface.id;
     // If a shell command is still running, prompt the user before
@@ -1072,6 +1087,7 @@ fn closeWithNative(self: *Surface, process_active: bool, comptime native: type) 
     // the core would return process_active=true unconditionally).
     if (process_active) {
         const parent_hwnd = self.parent_window.hwnd;
+        self.close_requested = true;
         const result = native.MessageBoxW(
             parent_hwnd,
             std.unicode.utf8ToUtf16LeStringLiteral(
@@ -1080,12 +1096,17 @@ fn closeWithNative(self: *Surface, process_active: bool, comptime native: type) 
             std.unicode.utf8ToUtf16LeStringLiteral("Ghostty"),
             w32.MB_OKCANCEL | w32.MB_ICONWARNING | w32.MB_DEFBUTTON2,
         );
+        // A child can exit while the modal prompt pumps messages and free
+        // self. Resolve its identity again before touching any
+        // surface-owned state.
+        const core_surface = core_app.findSurfaceByID(surface_id) orelse return;
+        const surface = core_surface.rt_surface;
+        surface.close_requested = false;
         if (result != w32.IDOK) return;
+        surface.requestCloseWithNative(native);
+        return;
     }
-    // A child can exit while the modal prompt pumps messages and free self.
-    // Resolve its identity again before touching any surface-owned state.
-    const core_surface = core_app.findSurfaceByID(surface_id) orelse return;
-    core_surface.rt_surface.requestCloseWithNative(native);
+    self.requestCloseWithNative(native);
 }
 
 /// Close this pane from the message loop: the WM_CLOSE handler in
@@ -1096,19 +1117,28 @@ fn requestClose(self: *Surface) void {
 }
 
 fn requestCloseWithNative(self: *Surface, comptime native: type) void {
-    if (self.deferClose()) return;
-    if (self.hwnd) |hwnd| _ = native.PostMessageW(hwnd, w32.WM_CLOSE, 0, 0);
+    if (self.close_requested) return;
+    if (self.deferClose(.pane)) return;
+    const hwnd = self.hwnd orelse return;
+    if (native.PostMessageW(hwnd, w32.WM_CLOSE, 0, 0) != 0) {
+        self.close_requested = true;
+    } else log.warn("could not post pane close", .{});
 }
 
-/// Defer closing this pane while an input event is being delivered to the
-/// core, and return whether it was deferred. A key binding or a click can
-/// open a modal loop, like the unsafe paste confirmation, which dispatches
-/// the messages that close panes. The core and the input handlers still use
-/// the pane after the loop returns, so endInputEvent requests the close
-/// again afterwards.
-pub fn deferClose(self: *Surface) bool {
+/// Defer closing this pane, its tab or its window while an input event is
+/// being delivered to the core, and return whether it was deferred. A key
+/// binding such as close_tab or close_window runs inside the event, and a
+/// binding or a click can open a modal loop, like the unsafe paste
+/// confirmation, which dispatches the messages that close panes. The core
+/// and the input handlers still use the pane after the binding or the loop
+/// returns, so endInputEvent requests the close again afterwards.
+pub fn deferClose(self: *Surface, scope: CloseScope) bool {
     if (self.input_event_depth == 0) return false;
-    self.close_pending = true;
+    // A wider close covers a narrower one.
+    if (self.close_pending) |pending| {
+        if (@backingInt(pending) >= @backingInt(scope)) return true;
+    }
+    self.close_pending = scope;
     return true;
 }
 
@@ -1117,9 +1147,16 @@ pub fn deferClose(self: *Surface) bool {
 /// handling the event.
 fn endInputEvent(self: *Surface) bool {
     self.input_event_depth -= 1;
-    if (self.input_event_depth > 0 or !self.close_pending) return true;
-    self.close_pending = false;
-    self.requestClose();
+    if (self.input_event_depth > 0) return true;
+    const scope = self.close_pending orelse return true;
+    self.close_pending = null;
+    switch (scope) {
+        .pane => self.requestClose(),
+        .tab => if (self.hwnd) |hwnd| {
+            if (w32.PostMessageW(hwnd, WM_CLOSE_TAB, 0, 0) == 0) log.warn("could not post deferred tab close", .{});
+        },
+        .window => self.parent_window.requestDeferredClose(),
+    }
     return false;
 }
 
@@ -1160,6 +1197,53 @@ test "Windows close confirmation tolerates child exit during the prompt" {
     surface.closeWithNative(true, Native);
     try testing.expect(core_app.surfaces.items.len == 0);
     try testing.expect(!Native.posted);
+}
+
+test "a close requested again while the pane's close prompt is open asks once" {
+    const testing = std.testing;
+    const Native = struct {
+        var surface: *Surface = undefined;
+        var prompts: usize = 0;
+        var posts: usize = 0;
+
+        fn MessageBoxW(_: ?w32.HWND, _: [*:0]const u16, _: [*:0]const u16, _: u32) i32 {
+            prompts += 1;
+            // The prompt's modal loop dispatches another close request, as
+            // a typed key does in a read-only pane whose program exited.
+            if (prompts == 1) surface.closeWithNative(true, @This());
+            return w32.IDOK;
+        }
+
+        fn PostMessageW(_: w32.HWND, msg: u32, _: usize, _: isize) i32 {
+            if (msg == w32.WM_CLOSE) posts += 1;
+            return 1;
+        }
+    };
+    var core_app: @import("../../App.zig") = undefined;
+    core_app.surfaces = .empty;
+    defer core_app.surfaces.deinit(testing.allocator);
+    var app: App = undefined;
+    app.core_app = &core_app;
+    var window: Window = undefined;
+    window.hwnd = @ptrFromInt(0x1000);
+    var surface: Surface = .{ .app = &app, .parent_window = &window, .hwnd = @ptrFromInt(0x2000) };
+    surface.core_surface.id = 1;
+    surface.core_surface.rt_surface = &surface;
+    try core_app.surfaces.append(testing.allocator, &surface);
+    Native.surface = &surface;
+    Native.prompts = 0;
+    Native.posts = 0;
+
+    surface.closeWithNative(true, Native);
+    try testing.expectEqual(@as(usize, 1), Native.prompts);
+    try testing.expectEqual(@as(usize, 1), Native.posts);
+
+    // Until the window procedure handles the close, another request asks
+    // nothing and posts nothing.
+    surface.closeWithNative(true, Native);
+    surface.closeWithNative(false, Native);
+    try testing.expectEqual(@as(usize, 1), Native.prompts);
+    try testing.expectEqual(@as(usize, 1), Native.posts);
 }
 
 pub fn supportsClipboard(
@@ -2652,9 +2736,9 @@ fn deliverKeyEvent(self: *Surface, event: input.KeyEvent) ?CoreSurface.InputEffe
         log.err("key callback error: {}", .{err});
         break :effect null;
     };
-    // A closing binding (close_tab, close_window) can free the pane before
-    // keyCallback returns `.closed`. No surface has its ID then. Every
-    // other close waits for this event.
+    // Closing bindings and every other close wait for this event (see
+    // deferClose). Should a pane be released during it anyway, no surface
+    // has its ID any more.
     const closed = if (effect) |e| e == .closed else true;
     if (closed and core_app.findSurfaceByID(id) == null) return null;
     return if (self.endInputEvent()) effect else null;
@@ -4258,6 +4342,7 @@ test "Win32 modifier releases clear link hover without changing selection or inp
     for (orders) |order| {
         var core_app: @import("../../App.zig") = undefined;
         core_app.alloc = testing.allocator;
+        core_app.surfaces = .empty;
         var app: App = undefined;
         app.core_app = &core_app;
         const surface = try testing.allocator.create(Surface);
@@ -4265,6 +4350,7 @@ test "Win32 modifier releases clear link hover without changing selection or inp
         surface.* = .{ .app = &app, .core_surface_ready = true };
 
         const core_surface = &surface.core_surface;
+        core_surface.id = 1;
         core_surface.alloc = testing.allocator;
         core_surface.readonly = false;
         core_surface.rt_app = &app;
@@ -4449,6 +4535,7 @@ test "Win32 Input Mode drops keys bound to ignore and their releases" {
 
         var core_app: @import("../../App.zig") = undefined;
         core_app.alloc = testing.allocator;
+        core_app.surfaces = .empty;
         var app: App = undefined;
         app.core_app = &core_app;
         // Without an HWND, the pane status that shows a sequence is not drawn.
@@ -4459,6 +4546,7 @@ test "Win32 Input Mode drops keys bound to ignore and their releases" {
         surface.* = .{ .app = &app, .parent_window = &window, .core_surface_ready = true };
         defer surface.pane_status.deinit(testing.allocator);
         const core_surface = &surface.core_surface;
+        core_surface.id = 1;
         core_surface.alloc = testing.allocator;
         // App-scoped binding actions such as ignore are performed by the app.
         core_surface.app = &core_app;
@@ -4713,6 +4801,7 @@ const TypedKeyTest = struct {
     fn init(self: *TypedKeyTest, win32_input: bool) !void {
         self.core_app = undefined;
         self.core_app.alloc = alloc;
+        self.core_app.surfaces = .empty;
         self.app = undefined;
         self.app.core_app = &self.core_app;
         self.mutex = .init;
@@ -4721,6 +4810,7 @@ const TypedKeyTest = struct {
         errdefer alloc.destroy(surface);
         surface.* = .{ .app = &self.app, .core_surface_ready = true };
         const core_surface = &surface.core_surface;
+        core_surface.id = 1;
         core_surface.mouse = .{};
         core_surface.keyboard = .{};
         core_surface.pressed_key = null;
@@ -5008,6 +5098,7 @@ test "an IME commit that closes its pane ends the composition handling" {
     defer if (written) |msg| msg.deinit();
     try testing.expect(written == null);
     try testing.expect(w32.PeekMessageW(&queued, hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_REMOVE) != 0);
+    try testing.expectEqual(w32.WM_CLOSE, queued.message);
     if (w32.PeekMessageW(&queued, hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_NOREMOVE) != 0)
         try testing.expect(queued.message != w32.WM_CLOSE);
 }
@@ -5365,6 +5456,7 @@ test "Win32 Input Mode replays key sequence leaders unless a binding consumes th
 
     var core_app: @import("../../App.zig") = undefined;
     core_app.alloc = testing.allocator;
+    core_app.surfaces = .empty;
     var app: App = undefined;
     app.core_app = &core_app;
     // Without an HWND, the pane status that shows the sequence is not drawn.
@@ -5375,6 +5467,7 @@ test "Win32 Input Mode replays key sequence leaders unless a binding consumes th
     surface.* = .{ .app = &app, .parent_window = &window, .core_surface_ready = true };
     defer surface.pane_status.deinit(testing.allocator);
     const core_surface = &surface.core_surface;
+    core_surface.id = 1;
     core_surface.alloc = testing.allocator;
     core_surface.rt_app = &app;
     core_surface.rt_surface = surface;
@@ -5662,6 +5755,7 @@ test "a pane whose program exits during the unsafe paste prompt closes after the
     // closes the pane.
     var queued: w32.MSG = undefined;
     try testing.expect(w32.PeekMessageW(&queued, hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_REMOVE) != 0);
+    try testing.expectEqual(w32.WM_CLOSE, queued.message);
     // A WM_QUIT left pending would match any filter; leave it queued.
     var duplicate: w32.MSG = undefined;
     if (w32.PeekMessageW(&duplicate, hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_NOREMOVE) != 0)
@@ -5669,6 +5763,423 @@ test "a pane whose program exits during the unsafe paste prompt closes after the
     _ = w32.DispatchMessageW(&queued);
     try testing.expectEqual(@as(usize, 0), window.tab_count);
     try testing.expectEqual(@as(isize, 0), w32.GetWindowLongPtrW(hwnd, w32.GWLP_USERDATA));
+}
+
+/// Test helper: add a tab to `window` whose only pane has no terminal and
+/// whose program has exited, so that closing it asks nothing. The pane is
+/// registered with the core app like an initialized pane, and releasing it
+/// frees it. Surface.deinit leaves the core app's list only for an
+/// initialized core surface, so the test removes a released pane itself.
+/// `hwnd`, if any, is the pane's window.
+fn addExitedPaneTab(window: *Window, hwnd: ?w32.HWND) !*Surface {
+    const alloc = std.testing.allocator;
+    const Tree = @import("../../datastruct/split_tree.zig").SplitTree(Surface);
+    const core_app = window.app.core_app;
+    const pane = try alloc.create(Surface);
+    pane.* = .{
+        .app = window.app,
+        .parent_window = window,
+        .hwnd = hwnd,
+        .core_surface_ready = true,
+        // The test windows stay hidden, so a layout pass, as when another
+        // tab closes, finds the pane occluded already and leaves the core
+        // surface it lacks alone.
+        .last_reported_visible = false,
+    };
+    const cs = &pane.core_surface;
+    cs.id = @intFromPtr(pane);
+    cs.app = core_app;
+    cs.rt_app = window.app;
+    cs.rt_surface = pane;
+    cs.inspector = null;
+    cs.readonly = false;
+    cs.child_exited = true;
+    core_app.surfaces.append(alloc, pane) catch |err| {
+        alloc.destroy(pane);
+        return err;
+    };
+    window.tab_trees[window.tab_count] = Tree.init(alloc, pane) catch |err| {
+        _ = core_app.surfaces.pop();
+        alloc.destroy(pane);
+        return err;
+    };
+    window.tab_active_surface[window.tab_count] = pane;
+    window.tab_count += 1;
+    if (hwnd) |h| _ = w32.SetWindowLongPtrW(h, w32.GWLP_USERDATA, @bitCast(@intFromPtr(pane)));
+    return pane;
+}
+
+/// Test fixture: the KeyBindingTest pane as the only pane of the first tab
+/// of a hidden window, with a pane HWND that the real window procedure
+/// handles. Further tabs each hold a pane whose program has exited. The
+/// fixture keeps its own reference to the key pane, so a close that releases
+/// the pane during a key event leaves it allocated for the test to report.
+const WindowKeyTest = struct {
+    const alloc = std.testing.allocator;
+    const wide = std.unicode.utf8ToUtf16LeStringLiteral;
+    const class = wide("GhosttyWindowKeyTest");
+    const Tree = @import("../../datastruct/split_tree.zig").SplitTree(Surface);
+
+    keys: KeyBindingTest,
+    instance: w32.HINSTANCE,
+    parent: w32.HWND,
+    hwnd: w32.HWND,
+
+    fn init(self: *WindowKeyTest, keybinds: []const []const u8, tabs: usize) !void {
+        try self.keys.init(keybinds);
+        errdefer self.keys.deinit();
+        const pane = self.keys.surface;
+        // Closing a pane or the window asks nothing.
+        pane.core_surface.config.confirm_close_surface = .false;
+        // Closing a tab updates the tab bar and lays out the tab that
+        // remains. The pane fills the window at the size of its screen, and
+        // the window stays hidden, so the pane is occluded already. Its
+        // renderer, which the fixture lacks, hears nothing.
+        self.keys.app.config.@"window-show-tab-bar" = .never;
+        pane.last_reported_visible = false;
+        // Then it focuses the pane, which has focus already.
+        pane.core_surface.focused = true;
+        pane.core_surface.renderer_focus_delivered = true;
+        // With an HWND, modifier changes read the pointer's cell, so the
+        // size matches the 8x2 terminal.
+        pane.core_surface.size = .{
+            .screen = .{ .width = 64, .height = 32 },
+            .cell = .{ .width = 8, .height = 16 },
+            .padding = .{},
+        };
+
+        self.instance = w32.GetModuleHandleW(null) orelse return error.Win32Error;
+        if (w32.RegisterClassExW(&.{
+            .cbSize = @sizeOf(w32.WNDCLASSEXW),
+            .style = 0,
+            .lpfnWndProc = &App.surfaceWndProc,
+            .cbClsExtra = 0,
+            .cbWndExtra = 0,
+            .hInstance = self.instance,
+            .hIcon = null,
+            .hCursor = null,
+            .hbrBackground = null,
+            .lpszMenuName = null,
+            .lpszClassName = class,
+            .hIconSm = null,
+        }) == 0) return error.Win32Error;
+        errdefer _ = w32.UnregisterClassW(class, self.instance);
+        const width: i32 = @intCast(pane.core_surface.size.screen.width);
+        const height: i32 = @intCast(pane.core_surface.size.screen.height);
+        self.parent = w32.CreateWindowExW(0, wide("STATIC"), wide(""), w32.WS_POPUP, 0, 0, width, height, null, null, self.instance, null) orelse
+            return error.Win32Error;
+        errdefer _ = w32.DestroyWindow(self.parent);
+        self.hwnd = w32.CreateWindowExW(0, class, wide(""), w32.WS_CHILD, 0, 0, width, height, self.parent, null, self.instance, null) orelse
+            return error.Win32Error;
+        pane.hwnd = self.hwnd;
+        _ = w32.SetWindowLongPtrW(self.hwnd, w32.GWLP_USERDATA, @bitCast(@intFromPtr(pane)));
+        errdefer _ = w32.SetWindowLongPtrW(self.hwnd, w32.GWLP_USERDATA, 0);
+
+        self.keys.window = .{ .app = &self.keys.app, .hwnd = self.parent };
+        const window = &self.keys.window;
+        errdefer self.keys.core_app.surfaces.deinit(alloc);
+        errdefer self.releaseTabs();
+        try self.keys.core_app.surfaces.append(alloc, pane);
+        _ = try pane.ref(alloc);
+        window.tab_trees[0] = try Tree.init(alloc, pane);
+        window.tab_active_surface[0] = pane;
+        window.tab_count = 1;
+        for (1..tabs) |_| _ = try addExitedPaneTab(window, null);
+    }
+
+    /// Release the tabs the window still holds. The key pane stays
+    /// allocated through the fixture's reference.
+    fn releaseTabs(self: *WindowKeyTest) void {
+        const window = &self.keys.window;
+        const count = window.tab_count;
+        window.tab_count = 0;
+        for (window.tab_trees[0..count]) |*tree| tree.deinit();
+    }
+
+    fn deinit(self: *WindowKeyTest) void {
+        self.releaseTabs();
+        _ = w32.SetWindowLongPtrW(self.hwnd, w32.GWLP_USERDATA, 0);
+        // Window.close may have destroyed both already.
+        _ = w32.DestroyWindow(self.parent);
+        _ = w32.UnregisterClassW(class, self.instance);
+        self.keys.core_app.surfaces.deinit(alloc);
+        self.keys.deinit();
+    }
+
+    fn send(self: *WindowKeyTest, events: []const KeyBindingTest.Event) void {
+        self.keys.send(events);
+    }
+
+    /// Press Ctrl+Shift+V, which the tests bind to the action they check.
+    fn pressBinding(self: *WindowKeyTest) void {
+        const K = KeyBindingTest;
+        self.keys.send(&.{ .{ K.ctrl, .press }, .{ K.shift, .press }, .{ K.v, .press } });
+    }
+};
+
+test "a key sequence that ends in a closing binding ends while its pane stays open" {
+    const testing = std.testing;
+    const K = KeyBindingTest;
+    const Case = struct { keybind: []const u8, tabs: usize };
+    for ([_]Case{
+        // Closes the other tab and keeps this pane.
+        .{ .keybind = "ctrl+a>n=close_tab:other", .tabs = 2 },
+        // Asks to close this pane once the key event ends. Cancelling the
+        // close prompt keeps it.
+        .{ .keybind = "ctrl+a>n=close_surface", .tabs = 1 },
+    }) |case| {
+        errdefer std.debug.print("failing keybind: {s}\n", .{case.keybind});
+        var t: WindowKeyTest = undefined;
+        try t.init(&.{case.keybind}, case.tabs);
+        defer t.deinit();
+        const pane = t.keys.surface;
+
+        t.send(&.{
+            .{ K.ctrl, .press },   .{ K.a, .press }, .{ K.a, .release },
+            .{ K.ctrl, .release }, .{ K.n, .press }, .{ K.n, .release },
+        });
+        try testing.expectEqual(@as(usize, 1), t.keys.window.tab_count);
+        try testing.expect(t.keys.window.findTabIndex(pane) == 0);
+        // The program never sees the sequence's keys, and the pane status
+        // no longer shows it.
+        try t.keys.expectInput(K.record(K.ctrl, 0, .press, K.left_ctrl) ++ K.record(K.ctrl, 0, .release, 0));
+        try testing.expectEqual(@as(usize, 0), pane.pane_status.sequence.items.len);
+        try testing.expect(!pane.core_surface.keySequencePending());
+        // The prompt is cancelled.
+        var queued: w32.MSG = undefined;
+        while (w32.PeekMessageW(&queued, t.hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_REMOVE) != 0) {}
+
+        // An abandoned sequence later sends its own leader only.
+        t.send(&.{
+            .{ K.ctrl, .press },   .{ K.a, .press }, .{ K.a, .release },
+            .{ K.ctrl, .release }, .{ K.k, .press }, .{ K.k, .release },
+        });
+        try t.keys.expectInput(K.record(K.ctrl, 0, .press, K.left_ctrl) ++ K.record(K.ctrl, 0, .release, 0) ++
+            K.record(K.a, 1, .press, K.left_ctrl) ++ K.record(K.a, 0, .release, K.left_ctrl) ++
+            K.record(K.k, 'k', .press, 0) ++ K.record(K.k, 0, .release, 0));
+    }
+}
+
+test "Win32 Input Mode closes an exited pane once for a key and the text a modal loop translated" {
+    const testing = std.testing;
+    const K = KeyBindingTest;
+    var t: WindowKeyTest = undefined;
+    try t.init(&.{}, 1);
+    defer t.deinit();
+    const pane = t.keys.surface;
+    // wait-after-command keeps the pane open after its program exited.
+    pane.core_surface.child_exited = true;
+
+    // A modal loop other than App.run, like an unowned message box, calls
+    // TranslateMessage for the key-down, so its WM_CHAR follows.
+    t.send(&.{.{ K.x, .press }});
+    pane.handleCharEvent('x');
+    try t.keys.expectInput("");
+
+    // The close is queued once, and it closes the tab.
+    var queued: w32.MSG = undefined;
+    try testing.expect(w32.PeekMessageW(&queued, t.hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_REMOVE) != 0);
+    try testing.expectEqual(w32.WM_CLOSE, queued.message);
+    // A WM_QUIT left pending would match any filter; leave it queued.
+    var duplicate: w32.MSG = undefined;
+    if (w32.PeekMessageW(&duplicate, t.hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_NOREMOVE) != 0)
+        try testing.expect(duplicate.message != w32.WM_CLOSE);
+    _ = w32.DispatchMessageW(&queued);
+    try testing.expectEqual(@as(usize, 0), t.keys.window.tab_count);
+}
+
+test "a binding that closes its own tab keeps the pane open until the key event ends" {
+    const testing = std.testing;
+    const K = KeyBindingTest;
+    var t: WindowKeyTest = undefined;
+    try t.init(&.{ "ctrl+shift+v=close_tab:this", "chain=text:x" }, 1);
+    defer t.deinit();
+    const window = &t.keys.window;
+
+    // The binding's chain goes on after the close, on the open pane.
+    t.pressBinding();
+    try testing.expect(window.findTabIndex(t.keys.surface) != null);
+    try t.keys.expectInput(K.record(K.ctrl, 0, .press, K.left_ctrl) ++
+        K.record(K.shift, 0, .press, K.left_ctrl | K.shift_pressed) ++ "x");
+
+    // Afterwards, the close is queued once, and it closes the tab.
+    var queued: w32.MSG = undefined;
+    try testing.expect(w32.PeekMessageW(&queued, t.hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_REMOVE) != 0);
+    try testing.expectEqual(w32.WM_CLOSE, queued.message);
+    // A WM_QUIT left pending would match any filter; leave it queued.
+    var duplicate: w32.MSG = undefined;
+    if (w32.PeekMessageW(&duplicate, t.hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_NOREMOVE) != 0)
+        try testing.expect(duplicate.message != w32.WM_CLOSE);
+    _ = w32.DispatchMessageW(&queued);
+    try testing.expectEqual(@as(usize, 0), window.tab_count);
+}
+
+test "a binding that closes its window keeps every pane open until the key event ends" {
+    const testing = std.testing;
+    var t: WindowKeyTest = undefined;
+    try t.init(&.{"ctrl+shift+v=close_window"}, 2);
+    defer t.deinit();
+    const window = &t.keys.window;
+
+    t.pressBinding();
+    try testing.expectEqual(@as(usize, 2), window.tab_count);
+    try testing.expect(window.findTabIndex(t.keys.surface) == 0);
+
+    // Afterwards, the window procedure is asked to retry the close, which
+    // closes both tabs now. The STATIC window stands in for it.
+    var queued: w32.MSG = undefined;
+    try testing.expect(w32.PeekMessageW(&queued, t.parent, Window.WM_CLOSE_DEFERRED, Window.WM_CLOSE_DEFERRED, w32.PM_REMOVE) != 0);
+    try testing.expectEqual(Window.WM_CLOSE_DEFERRED, queued.message);
+    try testing.expect(window.close_deferred);
+    window.closeOrDefer();
+    try testing.expectEqual(@as(usize, 0), window.tab_count);
+}
+
+test "an all: close_window closes every window once their panes' input events end" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const wide = std.unicode.utf8ToUtf16LeStringLiteral;
+    var core_app: @import("../../App.zig") = undefined;
+    core_app.alloc = alloc;
+    core_app.surfaces = .empty;
+    defer core_app.surfaces.deinit(alloc);
+    var app: App = undefined;
+    app.core_app = &core_app;
+    var windows: [2]Window = undefined;
+    for (&windows, 0..) |*window, i| {
+        errdefer for (windows[0..i]) |*w| {
+            _ = w32.DestroyWindow(w.hwnd.?);
+        };
+        const hwnd = w32.CreateWindowExW(0, wide("STATIC"), wide(""), 0, 0, 0, 1, 1, null, null, null, null) orelse
+            return error.Win32Error;
+        window.* = .{ .app = &app, .hwnd = hwnd };
+    }
+    defer for (&windows) |*window| {
+        const count = window.tab_count;
+        window.tab_count = 0;
+        for (window.tab_trees[0..count]) |*tree| tree.deinit();
+        // Window.close may have destroyed it already.
+        _ = w32.DestroyWindow(window.hwnd.?);
+    };
+
+    // The first window's pane waits in a modal dialog inside an input
+    // event, like the unsafe paste confirmation. The second window holds
+    // two tabs, so closing it frees two panes while the core loops over
+    // its surfaces.
+    const waiting = try addExitedPaneTab(&windows[0], null);
+    waiting.input_event_depth = 1;
+    const closing = [_]*Surface{
+        try addExitedPaneTab(&windows[1], null),
+        try addExitedPaneTab(&windows[1], null),
+    };
+
+    // Released panes leave the core app's list as Window.close destroys
+    // their window, before it returns.
+    const Removal = struct {
+        core_app: *@import("../../App.zig"),
+        panes: []const *Surface,
+        const Proc = *const fn (w32.HWND, u32, usize, isize, usize, usize) callconv(.winapi) isize;
+        extern "comctl32" fn SetWindowSubclass(w32.HWND, Proc, usize, usize) callconv(.winapi) i32;
+        extern "comctl32" fn RemoveWindowSubclass(w32.HWND, Proc, usize) callconv(.winapi) i32;
+        extern "comctl32" fn DefSubclassProc(w32.HWND, u32, usize, isize) callconv(.winapi) isize;
+        fn proc(hwnd: w32.HWND, msg: u32, wp: usize, lp: isize, _: usize, data: usize) callconv(.winapi) isize {
+            if (msg == w32.WM_DESTROY) {
+                const self: *const @This() = @ptrFromInt(data);
+                for (self.panes) |pane| {
+                    const i = std.mem.indexOfScalar(*Surface, self.core_app.surfaces.items, pane) orelse continue;
+                    _ = self.core_app.surfaces.swapRemove(i);
+                }
+                _ = RemoveWindowSubclass(hwnd, proc, 1);
+            }
+            return DefSubclassProc(hwnd, msg, wp, lp);
+        }
+    };
+    const removals = [_]Removal{
+        .{ .core_app = &core_app, .panes = &.{waiting} },
+        .{ .core_app = &core_app, .panes = &closing },
+    };
+    for (&windows, &removals) |*window, *removal|
+        try testing.expect(Removal.SetWindowSubclass(window.hwnd.?, Removal.proc, 1, @intFromPtr(removal)) != 0);
+
+    // An all: binding typed into another window performs this, and so does
+    // a global: one.
+    try core_app.performAllAction(&app, .close_window);
+    try testing.expectEqual(@as(usize, 0), windows[1].tab_count);
+    try testing.expectEqual(@as(usize, 1), windows[0].tab_count);
+    try testing.expectEqualSlices(*Surface, &.{waiting}, core_app.surfaces.items);
+
+    // The first window closes once the dialog returns and the event ends.
+    try testing.expect(!waiting.endInputEvent());
+    var queued: w32.MSG = undefined;
+    try testing.expect(w32.PeekMessageW(&queued, windows[0].hwnd.?, Window.WM_CLOSE_DEFERRED, Window.WM_CLOSE_DEFERRED, w32.PM_REMOVE) != 0);
+    try testing.expectEqual(Window.WM_CLOSE_DEFERRED, queued.message);
+    windows[0].closeOrDefer();
+    try testing.expectEqual(@as(usize, 0), windows[0].tab_count);
+    try testing.expectEqual(@as(usize, 0), core_app.surfaces.items.len);
+}
+
+test "closing a tab whose pane is in an input event waits for the event" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const wide = std.unicode.utf8ToUtf16LeStringLiteral;
+    var core_app: @import("../../App.zig") = undefined;
+    core_app.alloc = alloc;
+    core_app.surfaces = .empty;
+    defer core_app.surfaces.deinit(alloc);
+    var app: App = undefined;
+    app.core_app = &core_app;
+    // The surviving tab is selected again, which consults the tab bar.
+    app.config.@"window-show-tab-bar" = .never;
+
+    // A pane HWND whose class routes to the real surfaceWndProc.
+    const instance = w32.GetModuleHandleW(null) orelse return error.Win32Error;
+    const class = wide("GhosttyTabCloseTest");
+    if (w32.RegisterClassExW(&.{
+        .cbSize = @sizeOf(w32.WNDCLASSEXW),
+        .style = 0,
+        .lpfnWndProc = &App.surfaceWndProc,
+        .cbClsExtra = 0,
+        .cbWndExtra = 0,
+        .hInstance = instance,
+        .hIcon = null,
+        .hCursor = null,
+        .hbrBackground = null,
+        .lpszMenuName = null,
+        .lpszClassName = class,
+        .hIconSm = null,
+    }) == 0) return error.Win32Error;
+    defer _ = w32.UnregisterClassW(class, instance);
+    const parent = w32.CreateWindowExW(0, wide("STATIC"), wide(""), 0, 0, 0, 1, 1, null, null, instance, null) orelse
+        return error.Win32Error;
+    defer _ = w32.DestroyWindow(parent);
+    const hwnd = w32.CreateWindowExW(0, class, wide(""), w32.WS_CHILD, 0, 0, 1, 1, parent, null, instance, null) orelse
+        return error.Win32Error;
+
+    var window: Window = .{ .app = &app, .hwnd = parent };
+    defer {
+        const count = window.tab_count;
+        window.tab_count = 0;
+        for (window.tab_trees[0..count]) |*tree| tree.deinit();
+    }
+    const kept = try addExitedPaneTab(&window, null);
+    // This pane waits in a modal dialog inside an input event.
+    const waiting = try addExitedPaneTab(&window, hwnd);
+    waiting.input_event_depth = 1;
+
+    window.closeTabMode(.other, kept);
+    try testing.expectEqual(@as(usize, 2), window.tab_count);
+    try testing.expect(window.findTabIndex(waiting) == 1);
+
+    // Once the event ends, the pane's window procedure closes the tab.
+    try testing.expect(!waiting.endInputEvent());
+    var queued: w32.MSG = undefined;
+    try testing.expect(w32.PeekMessageW(&queued, hwnd, WM_CLOSE_TAB, WM_CLOSE_TAB, w32.PM_REMOVE) != 0);
+    try testing.expectEqual(WM_CLOSE_TAB, queued.message);
+    _ = w32.DispatchMessageW(&queued);
+    try testing.expectEqual(@as(usize, 1), window.tab_count);
+    try testing.expect(window.findTabIndex(kept) == 0);
+    // The released pane leaves the core app's list.
+    _ = core_app.surfaces.swapRemove(std.mem.indexOfScalar(*Surface, core_app.surfaces.items, waiting).?);
 }
 
 /// Test fixture: a Surface in Win32 Input Mode with no window, the given
@@ -5802,6 +6313,7 @@ const KeyBindingTest = struct {
 
         self.core_app = undefined;
         self.core_app.alloc = alloc;
+        self.core_app.surfaces = .empty;
         self.app = undefined;
         self.app.core_app = &self.core_app;
         // Without an HWND, the pane status that shows a sequence or a key
@@ -5816,6 +6328,7 @@ const KeyBindingTest = struct {
         errdefer alloc.destroy(surface);
         surface.* = .{ .app = &self.app, .parent_window = &self.window, .core_surface_ready = true };
         const core_surface = &surface.core_surface;
+        core_surface.id = 1;
         core_surface.alloc = alloc;
         // App-scoped binding actions such as ignore are performed by the app.
         core_surface.app = &self.core_app;
@@ -6377,6 +6890,7 @@ test "a pane whose program exits during the right-click paste prompt closes afte
         // closes the pane.
         var queued: w32.MSG = undefined;
         try testing.expect(w32.PeekMessageW(&queued, hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_REMOVE) != 0);
+        try testing.expectEqual(w32.WM_CLOSE, queued.message);
         // A WM_QUIT left pending would match any filter; leave it queued.
         var duplicate: w32.MSG = undefined;
         if (w32.PeekMessageW(&duplicate, hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_NOREMOVE) != 0)
