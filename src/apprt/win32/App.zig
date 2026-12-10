@@ -941,9 +941,10 @@ pub fn performAction(
                 .app => {},
                 .surface => |core_surface| {
                     // Close the entire window (all tabs), not just one tab.
-                    // Confirm first if any tab still has a running process.
+                    // Confirm first if any tab still has a running process,
+                    // unless the close is already confirmed and waiting.
                     const win = core_surface.rt_surface.parent_window;
-                    if (win.confirmCloseIfNeeded()) win.close();
+                    if (win.close_deferred or win.confirmCloseIfNeeded()) win.closeOrDefer();
                 },
             }
             return true;
@@ -2357,11 +2358,17 @@ pub fn surfaceWndProc(
         w32.WM_CLOSE => {
             // Posted by Surface.requestClose to defer destruction to the
             // message loop. This is the safe place to call closeSplitSurface
-            // (outside of core_surface callbacks), unless a modal loop that a
-            // key binding or a click opened dispatched it (see
-            // Surface.deferClose).
-            if (surface.deferClose()) return 0;
+            // (outside of core_surface callbacks). If a modal loop that a key
+            // binding or a click opened dispatched it, the close waits for
+            // that event (see Surface.deferClose).
+            surface.close_requested = false;
             surface.parent_window.closeSplitSurface(surface);
+            return 0;
+        },
+        Surface.WM_CLOSE_TAB => {
+            // Posted when an input event ends that a close of this pane's
+            // tab waited for.
+            surface.parent_window.closeTab(surface);
             return 0;
         },
 
@@ -3052,6 +3059,7 @@ const KeyboardMessageTest = struct {
 
         self.core_app = undefined;
         self.core_app.alloc = alloc;
+        self.core_app.surfaces = .empty;
         self.app = .{ .core_app = &self.core_app, .config = undefined, .hinstance = instance, .terminal_class_atom = atom };
         self.window = .{ .app = &self.app };
         self.mutex = .init;
@@ -3060,6 +3068,7 @@ const KeyboardMessageTest = struct {
         errdefer alloc.destroy(surface);
         surface.* = .{ .app = &self.app, .hwnd = self.hwnd, .parent_window = &self.window, .core_surface_ready = true };
         const core = &surface.core_surface;
+        core.id = 1;
         core.mouse = .{};
         core.keyboard = .{};
         core.pressed_key = null;

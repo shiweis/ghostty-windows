@@ -3407,6 +3407,29 @@ fn maybeHandleBinding(
     // Setup our actions
     const actions = leaf.actionsSlice();
 
+    // A closing action can free this surface, after which nothing may
+    // touch it, so a sequence that ends in one ends before it is performed.
+    // The surface can also stay open, as when the action closes other tabs
+    // or the user cancels a close confirmation. The sequence's keys wait
+    // aside until the action is performed, which drops them.
+    const closing = for (actions) |action| {
+        if (closingAction(action)) break true;
+    } else false;
+    const alloc = self.alloc;
+    var closing_sequence: std.ArrayList(termio.Message.WriteReq) = .empty;
+    defer {
+        for (closing_sequence.items) |req| req.deinit();
+        closing_sequence.deinit(alloc);
+    }
+    if (closing) {
+        std.mem.swap(
+            std.ArrayList(termio.Message.WriteReq),
+            &closing_sequence,
+            &self.keyboard.sequence_queued,
+        );
+        self.endKeySequence(.drop, .retain);
+    }
+
     // Attempt to perform the action
     log.debug("key event binding flags={} action={any}", .{
         leaf.flags,
@@ -3446,10 +3469,10 @@ fn maybeHandleBinding(
         // If we performed an action and it was a closing action,
         // our "self" pointer is not safe to use anymore so we need to
         // just exit immediately.
-        for (actions) |action| if (closingAction(action)) {
+        if (closing) {
             log.debug("key binding is a closing binding, halting key event processing", .{});
             return .closed;
-        };
+        }
 
         // If our action was "ignore" then we return the special input
         // effect of "ignored".
@@ -3460,6 +3483,14 @@ fn maybeHandleBinding(
             return .ignored;
         };
     }
+
+    // A closing binding that was not performed leaves the surface open and
+    // its sequence's keys to the handling below.
+    if (closing and !performed) std.mem.swap(
+        std.ArrayList(termio.Message.WriteReq),
+        &closing_sequence,
+        &self.keyboard.sequence_queued,
+    );
 
     // If we have the performable flag and the action was not performed,
     // then we act as though a binding didn't exist.

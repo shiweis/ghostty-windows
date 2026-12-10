@@ -516,14 +516,22 @@ pub fn performAllAction(
         ),
 
         // Surface-scoped actions are performed on all surfaces. Errors
-        // are logged but processing continues.
-        .surface => for (self.surfaces.items) |surface| {
-            _ = surface.core().performBindingAction(action) catch |err| {
-                log.warn("error performing binding action on surface id={x} err={}", .{
-                    surface.core().id,
-                    err,
-                });
-            };
+        // are logged but processing continues. A closing action can free
+        // surfaces, which removes them from the list, so iterate over
+        // their IDs and look each surface up again.
+        .surface => {
+            const ids = try self.alloc.alloc(u64, self.surfaces.items.len);
+            defer self.alloc.free(ids);
+            for (self.surfaces.items, ids) |surface, *id| id.* = surface.core().id;
+            for (ids) |id| {
+                const surface = self.findSurfaceByID(id) orelse continue;
+                _ = surface.performBindingAction(action) catch |err| {
+                    log.warn("error performing binding action on surface id={x} err={}", .{
+                        id,
+                        err,
+                    });
+                };
+            }
         },
     }
 }
