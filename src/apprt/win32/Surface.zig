@@ -125,6 +125,11 @@ holding_key_sequence_input: bool = false,
 /// (replacing capture) and the next button-up would release prematurely.
 mouse_button_mask: u3 = 0,
 
+/// Buttons whose release releaseMouseButtons passed to the core before their
+/// button-up message arrived. That message, should it still arrive, is
+/// dropped, so that the core sees each release once.
+mouse_buttons_released: u3 = 0,
+
 /// Client position of the last mouse message this pane handled: a move, a
 /// button or the wheel. getCursorPos returns it, as the GTK and embedded
 /// runtimes return theirs, so that the core resolves a click it handles late
@@ -3080,11 +3085,16 @@ fn handleMouseButtonWithNative(
     if (bit != 0) {
         const prev = self.mouse_button_mask;
         if (action == .press) {
+            self.mouse_buttons_released &= ~bit;
             self.mouse_button_mask |= bit;
             if (prev == 0) {
                 if (self.hwnd) |hwnd| _ = native.SetCapture(hwnd);
             }
         } else {
+            if (self.mouse_buttons_released & bit != 0) {
+                self.mouse_buttons_released &= ~bit;
+                return;
+            }
             self.mouse_button_mask &= ~bit;
             if (prev != 0 and self.mouse_button_mask == 0) {
                 _ = native.ReleaseCapture();
@@ -3098,15 +3108,24 @@ fn handleMouseButtonWithNative(
         log.err("cursor pos callback error: {}", .{err});
     };
 
+    const held = heldMouseButtons(native);
     const consumed = self.deliverMouseButton(action, button, mods) orelse return;
+    if (action != .press) return;
 
     // Unconsumed right-press under the default right-click-action =
     // context-menu: the core has already selected the hovered word/link
     // and returned false, signalling the apprt to show its context menu
     // (same contract the GTK apprt follows).
-    if (!consumed and button == .right and action == .press) {
+    if (!consumed and button == .right) {
         self.showContextMenu(lparam);
+        return;
     }
+
+    // A modal loop that the press opened, like the unsafe paste confirmation
+    // of right-click-action = paste, can take the button-up message of a
+    // button held now: for instance when the pane lost its capture to the
+    // prompt, and the button was released over the prompt.
+    self.releaseMouseButtons(held & ~heldMouseButtons(native), native);
 }
 
 /// The client position in the lParam of a mouse message other than the
@@ -3116,6 +3135,59 @@ fn mouseMessagePos(lparam: isize) apprt.CursorPos {
         .x = @floatFromInt(@as(i16, @truncate(@as(isize, lparam & 0xFFFF)))),
         .y = @floatFromInt(@as(i16, @truncate(@as(isize, (lparam >> 16) & 0xFFFF)))),
     };
+}
+
+/// The buttons of mouse_button_mask, with their bit there and their virtual
+/// key.
+const mask_buttons = [_]struct { input.MouseButton, u3, i32 }{
+    .{ .left, 1, 0x01 }, // VK_LBUTTON
+    .{ .right, 2, 0x02 }, // VK_RBUTTON
+    .{ .middle, 4, 0x04 }, // VK_MBUTTON
+};
+
+/// The buttons of mouse_button_mask that are down, as of the mouse messages
+/// this thread has read. Unlike GetAsyncKeyState, GetKeyState does not report
+/// a button up while its button-up message is still queued for the pane.
+fn heldMouseButtons(comptime native: type) u3 {
+    var held: u3 = 0;
+    for (mask_buttons) |entry| {
+        _, const bit, const vk = entry;
+        if (native.GetKeyState(vk) < 0) held |= bit;
+    }
+    return held;
+}
+
+/// Release buttons that mouse_button_mask holds although their button-up
+/// message went elsewhere: clear their bits, release the pointer capture
+/// when no button is left, and pass the core each release, as
+/// showContextMenu does around its menu.
+fn releaseMouseButtons(self: *Surface, buttons: u3, comptime native: type) void {
+    const released = buttons & self.mouse_button_mask;
+    if (released == 0) return;
+    self.mouse_button_mask &= ~released;
+    self.mouse_buttons_released |= released;
+    // Another window may have taken the capture already.
+    if (self.mouse_button_mask == 0) if (self.hwnd) |hwnd| {
+        if (native.GetCapture() == hwnd) _ = native.ReleaseCapture();
+    };
+    const mods = getModifiers(native);
+    for (mask_buttons) |entry| {
+        const button, const bit, _ = entry;
+        if (released & bit == 0) continue;
+        _ = self.deliverMouseButton(.release, button, mods) orelse return;
+    }
+}
+
+/// Handle WM_CAPTURECHANGED and WM_CANCELMODE. A window that takes the
+/// pointer capture, or a modal loop, can take the button-up messages of the
+/// buttons held in this pane.
+pub fn handleMouseCaptureLost(self: *Surface) void {
+    self.handleMouseCaptureLostWithNative(w32);
+}
+
+fn handleMouseCaptureLostWithNative(self: *Surface, comptime native: type) void {
+    if (!self.core_surface_ready) return;
+    self.releaseMouseButtons(self.mouse_button_mask & ~heldMouseButtons(native), native);
 }
 
 /// Show the surface right-click context menu at the given client coords
@@ -3396,14 +3468,21 @@ const MouseTestPane = struct {
     /// Stands in for the pane's window. Only Native receives it.
     const hwnd: w32.HWND = @ptrFromInt(0x10000);
 
-    /// The desktop for the mouse tests: no key or button is held, the
-    /// pointer capture never leaves the test, and the pane's client area
-    /// starts at (100, 200) on the screen.
+    /// The desktop for the mouse tests: no key is held, the buttons in
+    /// `held` are, the pointer capture never leaves the test, and the pane's
+    /// client area starts at (100, 200) on the screen.
     const Native = struct {
+        var held: u3 = 0;
         var captured: ?w32.HWND = null;
 
-        fn GetKeyState(_: i32) i16 {
-            return 0;
+        fn GetKeyState(vk: i32) i16 {
+            const bit: u3 = switch (vk) {
+                0x01 => 1, // VK_LBUTTON
+                0x02 => 2, // VK_RBUTTON
+                0x04 => 4, // VK_MBUTTON
+                else => 0,
+            };
+            return if (held & bit != 0) std.math.minInt(i16) else 0;
         }
 
         fn SetCapture(window: w32.HWND) ?w32.HWND {
@@ -3416,6 +3495,10 @@ const MouseTestPane = struct {
             return 1;
         }
 
+        fn GetCapture() ?w32.HWND {
+            return captured;
+        }
+
         fn ScreenToClient(_: w32.HWND, point: *w32.POINT) i32 {
             point.x -= 100;
             point.y -= 200;
@@ -3425,6 +3508,7 @@ const MouseTestPane = struct {
 
     fn init(self: *MouseTestPane) !void {
         const alloc = std.testing.allocator;
+        Native.held = 0;
         Native.captured = null;
         self.core_app = undefined;
         self.core_app.alloc = alloc;
@@ -3567,6 +3651,129 @@ test "a mouse move that does not move the pointer leaves it hidden while typing"
     surface.handleMouseMoveWithNative((5 << 16) | 26, Native);
     try testing.expect(!cs.mouse.hidden);
     try testing.expect(surface.mouse_visible);
+}
+
+test "a button released while its click's paste prompt is open is released in the pane" {
+    const testing = std.testing;
+    const Native = MouseTestPane.Native;
+
+    // Stands in for the system clipboard, which the desktop shares. A
+    // newline makes the paste unsafe, so the core asks to confirm it.
+    const SystemClipboard = struct {
+        fn read(arena: Allocator, _: apprt.ClipboardRequest) Allocator.Error!Clipboard.Read {
+            var result: Clipboard.Read = .{};
+            try result.available.append(arena, "text/plain");
+            try result.contents.append(arena, .{ .mime = "text/plain", .data = "echo hi\n" });
+            return result;
+        }
+    };
+    // Stands in for the unsafe paste confirmation. The right button may be
+    // released while it is open, and the prompt then takes its button-up
+    // message.
+    const Prompt = struct {
+        var asked: usize = 0;
+        var released = false;
+
+        fn answer(_: apprt.ClipboardRequest) Clipboard.Decision {
+            asked += 1;
+            if (released) Native.held = 0;
+            return .{};
+        }
+    };
+    Clipboard.test_read = &SystemClipboard.read;
+    defer Clipboard.test_read = null;
+    Clipboard.test_answer = &Prompt.answer;
+    defer Clipboard.test_answer = null;
+
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for ([_]bool{ true, false }) |released| {
+        errdefer std.debug.print("failing with the button released during the prompt: {}\n", .{released});
+        Prompt.asked = 0;
+        Prompt.released = released;
+        const pane = try testing.allocator.create(MouseTestPane);
+        defer testing.allocator.destroy(pane);
+        try pane.init();
+        defer pane.deinit();
+        const surface = &pane.surface;
+        const cs = &surface.core_surface;
+        cs.config.right_click_action = .paste;
+        surface.hwnd = MouseTestPane.hwnd;
+        const right = &cs.mouse.click_state[@backingInt(input.MouseButton.right)];
+
+        Native.held = 2;
+        surface.handleMouseButtonWithNative(.right, .press, (5 << 16) | 25, Native);
+        try testing.expectEqual(@as(usize, 1), Prompt.asked);
+        // The dismissed paste was not sent.
+        try testing.expectEqualStrings("", try pane.output(arena.allocator()));
+        if (!released) {
+            // A button still held stays pressed until its button-up.
+            try testing.expectEqual(input.MouseButtonState.press, right.*);
+            try testing.expectEqual(@as(u3, 2), surface.mouse_button_mask);
+            try testing.expectEqual(@as(?w32.HWND, MouseTestPane.hwnd), Native.captured);
+            Native.held = 0;
+            surface.handleMouseButtonWithNative(.right, .release, (5 << 16) | 25, Native);
+        }
+        try testing.expectEqual(input.MouseButtonState.release, right.*);
+        try testing.expectEqual(@as(u3, 0), surface.mouse_button_mask);
+        try testing.expectEqual(@as(?w32.HWND, null), Native.captured);
+
+        pane.reportClicks();
+        if (released) {
+            // Should its button-up still arrive, the core does not see a
+            // second release.
+            surface.handleMouseButtonWithNative(.right, .release, (5 << 16) | 25, Native);
+            try testing.expectEqualStrings("", try pane.output(arena.allocator()));
+        }
+
+        // The next press takes the pointer capture.
+        Native.held = 1;
+        surface.handleMouseButtonWithNative(.left, .press, (5 << 16) | 25, Native);
+        try testing.expectEqual(@as(?w32.HWND, MouseTestPane.hwnd), Native.captured);
+        Native.held = 0;
+        surface.handleMouseButtonWithNative(.left, .release, (5 << 16) | 25, Native);
+        try testing.expectEqualStrings("\x1b[<0;3;1M\x1b[<0;3;1m", try pane.output(arena.allocator()));
+        try testing.expectEqual(@as(?w32.HWND, null), Native.captured);
+    }
+}
+
+test "a pane that lost the pointer capture releases the buttons no longer held" {
+    const testing = std.testing;
+    const Native = MouseTestPane.Native;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const pane = try testing.allocator.create(MouseTestPane);
+    defer testing.allocator.destroy(pane);
+    try pane.init();
+    defer pane.deinit();
+    const surface = &pane.surface;
+    const cs = &surface.core_surface;
+    surface.hwnd = MouseTestPane.hwnd;
+    const left = &cs.mouse.click_state[@backingInt(input.MouseButton.left)];
+    const other: w32.HWND = @ptrFromInt(0x20000);
+
+    Native.held = 1;
+    surface.handleMouseButtonWithNative(.left, .press, (5 << 16) | 25, Native);
+    try testing.expectEqual(@as(?w32.HWND, MouseTestPane.hwnd), Native.captured);
+
+    // Another window takes the capture while the button is held.
+    Native.captured = other;
+    surface.handleMouseCaptureLostWithNative(Native);
+    try testing.expectEqual(input.MouseButtonState.press, left.*);
+    try testing.expectEqual(@as(u3, 1), surface.mouse_button_mask);
+
+    // The button is released over that window, which keeps its capture.
+    Native.held = 0;
+    surface.handleMouseCaptureLostWithNative(Native);
+    try testing.expectEqual(input.MouseButtonState.release, left.*);
+    try testing.expectEqual(@as(u3, 0), surface.mouse_button_mask);
+    try testing.expectEqual(@as(?w32.HWND, other), Native.captured);
+
+    // Should its button-up still arrive, the core does not see a second
+    // release.
+    pane.reportClicks();
+    surface.handleMouseButtonWithNative(.left, .release, (5 << 16) | 25, Native);
+    try testing.expectEqualStrings("", try pane.output(arena.allocator()));
 }
 
 /// Handle WM_IME_STARTCOMPOSITION — an IME composition session has begun.
@@ -7319,6 +7526,10 @@ test "a pane whose program exits during the right-click paste prompt closes afte
         fn ReleaseCapture() i32 {
             captured = null;
             return 1;
+        }
+
+        fn GetCapture() ?w32.HWND {
+            return captured;
         }
     };
 

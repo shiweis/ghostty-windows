@@ -2587,6 +2587,11 @@ pub fn surfaceWndProc(
             return 0;
         },
 
+        w32.WM_CAPTURECHANGED, w32.WM_CANCELMODE => {
+            if (is_surface_window) surface.handleMouseCaptureLost();
+            return w32.DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
+
         w32.WM_DROPFILES => {
             surface.handleDropFiles(wparam);
             return 0;
