@@ -3,6 +3,7 @@ param([Parameter(Mandatory = $true)][string]$ExePath)
 # All input is posted to HWNDs owned by the process started by this test.
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'owned_windows.ps1')
+. (Join-Path $PSScriptRoot 'support.ps1')
 
 function Wait-For($condition, $description) {
     $deadline = (Get-Date).AddSeconds(20)
@@ -74,10 +75,12 @@ while (-not (Test-Path -LiteralPath (Join-Path $root 'exit'))) {
         ' --keybind=f1=new_window --keybind=f2=new_tab --keybind=f3=new_split:right --keybind=f4=goto_window:next' +
         ' --keybind=f5=goto_window:previous --keybind=f6=quit --keybind=f7=toggle_readonly' +
         ' --command="powershell.exe -NoLogo -NoProfile -EncodedCommand ' + $encoded + '"'
-    $proc = Start-Process -FilePath $ExePath -ArgumentList $arguments -PassThru -RedirectStandardError (Join-Path $taskDir 'stderr.log')
-    $procHandle = $proc.Handle # Keep the exit status available in Windows PowerShell 5.1.
-    [OwnedTestWindows]::Pid = $proc.Id
+    $proc = $null
+    $passed = $false
     try {
+        $proc = Start-Process -FilePath $ExePath -ArgumentList $arguments -PassThru -RedirectStandardError (Join-Path $taskDir 'stderr.log')
+        $procHandle = $proc.Handle # Keep the exit status available in Windows PowerShell 5.1.
+        [OwnedTestWindows]::Pid = $proc.Id
         Wait-For { @(Windows).Count -eq 1 } 'initial window'
         $first = @(Windows)[0]
         $one = Check-Child $first 1 $base
@@ -116,10 +119,12 @@ while (-not (Test-Path -LiteralPath (Join-Path $root 'exit'))) {
         if (-not $proc.WaitForExit(20000)) { throw "Quit timed out. Logs in $taskDir" }
         if ($proc.ExitCode -ne 0) { throw "Quit exited with code $($proc.ExitCode). Logs in $taskDir" }
         Write-Output 'PASS=read-only surface requires confirmation and clean prompts allow quitting'
+        $passed = $true
     } finally {
         [IO.File]::WriteAllText((Join-Path $taskDir 'exit'), '')
-        if (-not $proc.WaitForExit(5000)) {
+        if ($proc -and -not $proc.WaitForExit(5000)) {
             & "$env:SystemRoot\System32\taskkill.exe" /PID $proc.Id /T /F | Out-Null
         }
+        Complete-TestArtifacts $taskDir $passed
     }
 }

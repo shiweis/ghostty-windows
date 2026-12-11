@@ -4,8 +4,8 @@ param([Parameter(Mandatory=$true)][string]$ExePath)
 # keyboard/mouse input. A bounded child echoes replies like a disconnected
 # SSH session whose local tty has echo enabled. Requires WSL with Python 3.
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'support.ps1')
 $taskDir = Join-Path $env:TEMP ('ghostty-reply-feedback-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $taskDir | Out-Null
 $resultPath = Join-Path $taskDir 'result.json'
 $linuxResultPath = & wsl.exe --exec wslpath -u $resultPath
 if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the test result path in WSL.' }
@@ -97,8 +97,11 @@ $bootstrap = "exec(__import__('base64').b64decode('$encoded'))"
 $arguments = '--config-default-files=false --auto-update=off --shell-integration=none' +
     ' --clipboard-read=deny --clipboard-write=deny' +
     ' --command="wsl.exe --exec python3 -c ' + $bootstrap + '"'
-$proc = Start-Process -FilePath $ExePath -ArgumentList $arguments -PassThru
+New-Item -ItemType Directory -Path $taskDir | Out-Null
+$proc = $null
+$passed = $false
 try {
+    $proc = Start-Process -FilePath $ExePath -ArgumentList $arguments -PassThru
     $deadline = (Get-Date).AddSeconds(60)
     while (-not (Test-Path -LiteralPath $resultPath)) {
         $proc.Refresh()
@@ -111,19 +114,27 @@ try {
     $report = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
     foreach ($check in $report.checks) { Write-Output "PASS=$check" }
     if ($report.status -ne 'pass') { throw $report.error }
+    $passed = $true
 } finally {
-    $proc.Refresh()
-    if (-not $proc.HasExited) {
-        # The child can exit between Refresh and taskkill. Capture native
-        # stderr without turning that normal race into a PowerShell error;
-        # a failed cleanup is still an error if our process remains alive.
-        $cleanup = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\taskkill.exe') `
-            -ArgumentList @('/PID', $proc.Id, '/T', '/F') -NoNewWindow -Wait -PassThru `
-            -RedirectStandardOutput (Join-Path $taskDir 'cleanup.stdout.log') `
-            -RedirectStandardError (Join-Path $taskDir 'cleanup.stderr.log')
-        if ($cleanup.ExitCode -ne 0) {
-            $proc.Refresh()
-            if (-not $proc.HasExited) { throw "Could not stop test process $($proc.Id). Diagnostics: $taskDir" }
+    try {
+        if ($proc) { $proc.Refresh() }
+        if ($proc -and -not $proc.HasExited) {
+            # The child can exit between Refresh and taskkill. Capture native
+            # stderr without turning that normal race into a PowerShell error;
+            # a failed cleanup is still an error if our process remains alive.
+            $cleanup = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\taskkill.exe') `
+                -ArgumentList @('/PID', $proc.Id, '/T', '/F') -NoNewWindow -Wait -PassThru `
+                -RedirectStandardOutput (Join-Path $taskDir 'cleanup.stdout.log') `
+                -RedirectStandardError (Join-Path $taskDir 'cleanup.stderr.log')
+            if ($cleanup.ExitCode -ne 0) {
+                $proc.Refresh()
+                if (-not $proc.HasExited) {
+                    $passed = $false
+                    throw "Could not stop test process $($proc.Id). Diagnostics: $taskDir"
+                }
+            }
         }
+    } finally {
+        Complete-TestArtifacts $taskDir $passed
     }
 }
