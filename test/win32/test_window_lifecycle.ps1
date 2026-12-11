@@ -2,8 +2,10 @@ param([Parameter(Mandatory = $true)][string]$ExePath)
 
 # All input is posted to HWNDs owned by the process started by this test.
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'owned_windows.ps1')
 . (Join-Path $PSScriptRoot 'support.ps1')
+# Window navigation waits for real keyboard focus.
+Exit-IfSessionLocked 'window_lifecycle'
+. (Join-Path $PSScriptRoot 'owned_windows.ps1')
 
 function Wait-For($condition, $description) {
     $deadline = (Get-Date).AddSeconds(20)

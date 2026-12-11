@@ -77,7 +77,7 @@ A file for [guiding coding agents](https://agents.md/).
   manual verification.
 - Global-input tests require a dedicated, isolated desktop. Never set
   `GHOSTTY_TEST_ISOLATED_DESKTOP=1` on a shared working desktop. The `all`
-  suite and standalone tab/split/IME scripts are for that isolated desktop only.
+  suite and standalone tab and split scripts are for that isolated desktop only.
 - Launch automated tests from a local Windows path such as `%TEMP%`, not a
   WSL UNC path. The test harness handles this for the main executable.
 - Run standalone Zig test binaries with `test/win32/run_unit_tests.ps1`

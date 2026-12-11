@@ -2,6 +2,8 @@ param([Parameter(Mandatory=$true)][string]$TestExe)
 # Build ghostty-test with -Dtest-filter="Windows clipboard" -Demit-test-exe=true.
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support.ps1')
+# At the lock screen even the private window station gets no clipboard access.
+Exit-IfSessionLocked 'The private-station clipboard test'
 Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;

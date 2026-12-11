@@ -958,7 +958,10 @@ test "native settings hover focuses visible panes only in the foreground window"
     window.tab_trees[0] = .{ .arena = undefined, .nodes = &nodes, .zoomed = null };
     window.tab_active_surface[0] = &surfaces[1];
     const right = surfaces[1].hwnd.?;
+    // USER32 can refuse keyboard focus to the whole session, for example at
+    // the lock screen. The assertions below would then measure only that.
     _ = w32.SetFocus(right);
+    if (w32.GetFocus() != right) return error.SkipZigTest;
     window.focusHoveredSurface(&surfaces[0], 0x00010001);
     try testing.expectEqual(right, w32.GetFocus());
     try testing.expect(window.last_hover_point == null);
