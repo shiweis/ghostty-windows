@@ -6,6 +6,7 @@ param(
 # No SendKeys, SendInput, or foreground/focus requests. Every message target
 # is checked against the PID started below, including modal-dialog buttons.
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'support.ps1')
 Add-Type -ReferencedAssemblies System.Drawing @'
 using System;
 using System.Collections.Generic;
@@ -129,10 +130,12 @@ $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childScr
 $arguments = '--config-default-files=false --auto-update=off --shell-integration=none' +
     ' --keybind=f9=new_tab --keybind=f10=toggle_tab_overview --keybind=f8=new_split:right' +
     ' --command="powershell.exe -NoLogo -NoProfile -EncodedCommand ' + $encoded + '"'
-$proc = Start-Process -FilePath $ExePath -ArgumentList $arguments -PassThru -RedirectStandardError (Join-Path $taskDir 'stderr.log')
-$procHandle = $proc.Handle
-[OverviewTest]::ProcessId = $proc.Id
+$proc = $null
+$passed = $false
 try {
+    $proc = Start-Process -FilePath $ExePath -ArgumentList $arguments -PassThru -RedirectStandardError (Join-Path $taskDir 'stderr.log')
+    $procHandle = $proc.Handle
+    [OverviewTest]::ProcessId = $proc.Id
     $script:window = [IntPtr]::Zero
     Wait-For {
         $found = [OverviewTest]::Find('GhosttyWindow', [IntPtr]::Zero, $true)
@@ -224,10 +227,13 @@ try {
     Assert-True ($proc.ExitCode -eq 0) 'clean app exit'
     $diagnostics = [IO.File]::ReadAllText((Join-Path $taskDir 'stderr.log'))
     Assert-True (-not $diagnostics.Contains('surface thread wedged') -and -not $diagnostics.Contains('panic:')) 'sessions shut down without the thread-leak fallback'
+    $passed = $true
 } finally {
-    Write-Output "ARTIFACTS=$taskDir"
-    $proc.Refresh()
-    if (-not $proc.HasExited) {
-        & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null
+    if ($proc) {
+        $proc.Refresh()
+        if (-not $proc.HasExited) {
+            & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null
+        }
     }
+    Complete-TestArtifacts $taskDir $passed
 }
