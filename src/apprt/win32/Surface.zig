@@ -115,6 +115,17 @@ key_sequence_flushes: usize = 0,
 /// Shift, Ctrl and Alt split by side (see win32InputKeyIndex).
 program_keys: std.bit_set.Static(256) = .empty,
 
+/// The latest Win32 Input Mode key-down of each key in program_keys and
+/// key_sequence_keys, by the same index, so that a pane losing focus can
+/// write their key-ups (see releaseHeldKeys).
+held_keys: [256]HeldKey = @splat(.{}),
+
+/// The pane lost the keyboard focus while an input event was being
+/// delivered, after releaseHeldKeys wrote the key-ups of the keys held then.
+/// The window that took the focus gets the key-up of a key that the event
+/// writes afterwards. The next key event clears it.
+focus_lost_in_input_event: bool = false,
+
 /// While set, writeWin32InputSequence holds records in the core's pending
 /// key sequence instead of writing them to the pty.
 holding_key_sequence_input: bool = false,
@@ -2789,6 +2800,7 @@ fn handleKeyEventWithNative(
     if (!self.core_surface_ready) return;
     if (action != .release) self.clearBell();
     const vk: u16 = @intCast(wparam & 0xFFFF);
+    self.focus_lost_in_input_event = false;
 
     // WM_CHAR copies directly follow the key-down they repeat (see
     // handleCharEvent). After any other key event, including an IME key or
@@ -2865,7 +2877,13 @@ fn handleKeyEventWithNative(
             log.err("modifier callback error: {}", .{err});
         };
         self.settleKeySequence(native);
-        switch (self.routeWin32InputKey(win32InputKeyIndex(vk, key), actual_action_w32, effect)) {
+        const index = win32InputKeyIndex(vk, key);
+        if (action != .release and index < self.held_keys.len) self.held_keys[index] = .{
+            .vk = @intCast(vk),
+            .scancode = scancode,
+            .extended = extended,
+        };
+        switch (self.routeWin32InputKey(index, actual_action_w32, effect)) {
             // Keys the core left unencoded are written as Win32 input
             // sequences.
             .write => self.sendWin32InputEventWithNative(vk, lparam, action, native),
@@ -2881,6 +2899,10 @@ fn handleKeyEventWithNative(
                 self.countDroppedKeyText(vk, lparam, native);
             },
         }
+        // A binding moved the focus to another window, such as a dialog or a
+        // new tab, and then left the key to the program, as `unconsumed:`
+        // does. That window gets the key's key-up, so write it now.
+        if (self.focus_lost_in_input_event and action != .release) self.releaseHeldKeys(native);
         // Windows sends no key-up for the first Shift key released while
         // both are down, only for the second one. Release the other one too
         // once it is up, or the program would see it held.
@@ -2976,6 +2998,14 @@ fn handleKeyEventWithNative(
         .utf8 = utf8_text,
         .unshifted_codepoint = unshifted_codepoint,
     };
+
+    // A key pressed before Win32 Input Mode was turned off is released
+    // now. Its Win32 key-up is not written in this mode, and a focus loss
+    // must not write it later either (see releaseHeldKeys).
+    if (action == .release) {
+        const index = win32InputKeyIndex(vk, key);
+        if (index < @TypeOf(self.program_keys).bit_length) self.program_keys.unset(index);
+    }
 
     _ = self.deliverKeyEvent(event);
 }
@@ -4034,6 +4064,77 @@ fn settleKeySequence(self: *Surface, comptime native: type) void {
 
 const Win32KeyRoute = enum { write, hold, drop };
 
+/// A key's latest Win32 Input Mode key-down (see held_keys).
+const HeldKey = struct { vk: u8 = 0, scancode: u8 = 0, extended: bool = false };
+
+/// Write the key-ups of the Win32 Input Mode keys still held when the pane
+/// loses the keyboard focus. Their real key-ups go to the window that has
+/// the focus then, so the program would see them held. The key-up of a key
+/// held in a pending key sequence is held there with its key-down. A real
+/// key-up that still arrives here later is dropped (see routeWin32InputKey).
+///
+/// Windows reports the keys down until WM_KILLFOCUS returns, so the
+/// modifier state in each record follows the keys released so far rather
+/// than GetKeyState: other keys first, then the modifier keys.
+fn releaseHeldKeys(self: *Surface, comptime native: type) void {
+    // A key that the input event writes after this goes to the program
+    // after its key-up went to the window with the focus.
+    if (self.input_event_depth > 0) self.focus_lost_in_input_event = true;
+    const program = self.program_keys;
+    self.program_keys = .empty;
+    // Outside Win32 Input Mode the program reads no input records.
+    if (!self.isWin32InputMode()) return;
+
+    // The keys whose key-down a pending sequence holds and whose key-up it
+    // does not. During a binding's actions, after the core cleared the
+    // sequence set and before it wrote or dropped the sequence, nothing more
+    // can be held, and a held key's key-up is lost if the sequence is
+    // written. A binding that consumes its sequence drops it.
+    var held: @TypeOf(self.key_sequence_keys) = .empty;
+    if (self.core_surface.keySequencePending()) {
+        held = self.key_sequence_keys;
+        held.setIntersection(self.key_sequence_released.complement());
+        self.key_sequence_released.setUnion(held);
+    }
+
+    var keys = program;
+    keys.setUnion(held);
+    const modifier_vks = [_]u8{
+        w32.VK_LSHIFT, w32.VK_RSHIFT, w32.VK_LCONTROL, w32.VK_RCONTROL,
+        w32.VK_LMENU,  w32.VK_RMENU,  w32.VK_LWIN,     w32.VK_RWIN,
+    };
+    var modifiers: @TypeOf(keys) = .empty;
+    for (modifier_vks) |vk| modifiers.set(vk);
+    var others = keys;
+    others.setIntersection(modifiers.complement());
+    var held_modifiers = keys;
+    held_modifiers.setIntersection(modifiers);
+
+    // Lock keys report their toggle state, which focus does not change.
+    var locks: u32 = 0;
+    if (native.GetKeyState(@as(i32, w32.VK_CAPITAL)) & 1 != 0) locks |= 0x0080; // CAPSLOCK_ON
+    if (native.GetKeyState(@as(i32, w32.VK_NUMLOCK)) & 1 != 0) locks |= 0x0020; // NUMLOCK_ON
+    if (native.GetKeyState(@as(i32, w32.VK_SCROLL)) & 1 != 0) locks |= 0x0040; // SCROLLLOCK_ON
+
+    inline for (.{ others, held_modifiers }) |group| {
+        var it = group.iterator(.{});
+        while (it.next()) |index| {
+            keys.unset(index);
+            var cs = locks;
+            if (keys.isSet(w32.VK_LSHIFT) or keys.isSet(w32.VK_RSHIFT)) cs |= 0x0010; // SHIFT_PRESSED
+            if (keys.isSet(w32.VK_LCONTROL)) cs |= 0x0008; // LEFT_CTRL_PRESSED
+            if (keys.isSet(w32.VK_RCONTROL)) cs |= 0x0004; // RIGHT_CTRL_PRESSED
+            if (keys.isSet(w32.VK_LMENU)) cs |= 0x0002; // LEFT_ALT_PRESSED
+            if (keys.isSet(w32.VK_RMENU)) cs |= 0x0001; // RIGHT_ALT_PRESSED
+            const key = self.held_keys[index];
+            if (key.extended) cs |= 0x0100; // ENHANCED_KEY
+            self.holding_key_sequence_input = !program.isSet(index);
+            defer self.holding_key_sequence_input = false;
+            self.writeWin32InputSequence(key.vk, key.scancode, 0, 0, cs, 1);
+        }
+    }
+}
+
 /// The index of a key in program_keys and key_sequence_keys: its virtual
 /// key, except that the generic Shift, Ctrl and Alt keys are told apart by
 /// side, since both keys of a pair can be held at once.
@@ -4538,6 +4639,9 @@ pub fn handleFocus(self: *Surface, focused: bool) void {
     // otherwise they would combine with the next character when focus returns.
     if (!focused) {
         self.clearPendingKeyboardText(w32);
+        // The key-ups of the keys still held go to the window that gets the
+        // focus. The core releases its own pressed key in focusCallback.
+        self.releaseHeldKeys(w32);
         // Composition messages follow keyboard focus, so a split losing
         // focus mid-composition never gets its own WM_IME_ENDCOMPOSITION.
         // Cancel the composition and clear its inline preedit now.
@@ -7534,6 +7638,87 @@ test "Win32 Input Mode writes a key-up exactly when the program saw the key pres
         try t.expectInput(K.record(K.ctrl, 0, .press, K.left_ctrl) ++
             K.record(K.shift, 0, .press, K.left_ctrl | K.shift_pressed) ++ "V" ++
             K.record(K.ctrl, 0, .release, K.shift_pressed) ++ K.record(K.shift, 0, .release, 0));
+    }
+}
+
+test "Win32 Input Mode releases a key that a binding leaves to the program after the focus moved" {
+    const testing = std.testing;
+    const K = KeyBindingTest;
+    const Dialog = struct {
+        var surface: *Surface = undefined;
+
+        fn answer(_: apprt.ClipboardRequest) Clipboard.Decision {
+            // The dialog takes the keyboard focus (see handleFocus).
+            surface.releaseHeldKeys(K.Keyboard);
+            return .{};
+        }
+    };
+    var t: WindowKeyTest = undefined;
+    try t.init(&.{"unconsumed:ctrl+shift+v=paste_from_selection"}, 1);
+    defer t.deinit();
+    const app = &t.keys.app;
+    app.selection_clipboard = .{};
+    defer app.selection_clipboard.deinit();
+    // A newline makes the paste unsafe, so the core asks to confirm it.
+    try app.selection_clipboard.write(testing.allocator, &.{.{ .mime = "text/plain", .data = "echo hi\n" }});
+    Dialog.surface = t.keys.surface;
+    Clipboard.test_answer = &Dialog.answer;
+    defer Clipboard.test_answer = null;
+
+    // The binding leaves V to the program after the dialog took the focus,
+    // and V's key-up goes to the dialog, so V is released at once.
+    const ctrl_shift = K.left_ctrl | K.shift_pressed;
+    t.pressBinding();
+    try t.keys.expectInput(K.record(K.ctrl, 0, .press, K.left_ctrl) ++ K.record(K.shift, 0, .press, ctrl_shift) ++
+        K.record(K.shift, 0, .release, K.left_ctrl) ++ K.record(K.ctrl, 0, .release, 0) ++
+        K.record(K.v, 0x16, .press, ctrl_shift) ++ K.record(K.v, 0, .release, 0));
+
+    // Key-ups that still reach the pane are not written again.
+    t.send(&.{ .{ K.v, .release }, .{ K.shift, .release }, .{ K.ctrl, .release } });
+    try t.keys.expectInput("");
+}
+
+test "Win32 Input Mode releases the keys still held when the pane loses focus" {
+    const K = KeyBindingTest;
+    {
+        var t: K = undefined;
+        try t.init(&.{});
+        defer t.deinit();
+        const both_ctrl = K.left_ctrl | K.right_ctrl_pressed;
+        t.send(&.{ .{ K.ctrl, .press }, .{ K.shift, .press }, .{ K.right_ctrl, .press }, .{ K.x, .press } });
+        try t.expectInput(K.record(K.ctrl, 0, .press, K.left_ctrl) ++
+            K.record(K.shift, 0, .press, K.left_ctrl | K.shift_pressed) ++
+            K.record(K.right_ctrl, 0, .press, both_ctrl | K.shift_pressed | K.enhanced_key) ++
+            K.record(K.x, 24, .press, both_ctrl | K.shift_pressed));
+
+        // The focus moves to another window, which gets the keys' key-ups.
+        // Windows reports them down until WM_KILLFOCUS returns.
+        t.surface.releaseHeldKeys(K.Keyboard);
+        try t.expectInput(K.record(K.x, 0, .release, both_ctrl | K.shift_pressed) ++
+            K.record(K.shift, 0, .release, both_ctrl) ++ K.record(K.ctrl, 0, .release, K.right_ctrl_pressed) ++
+            K.record(K.right_ctrl, 0, .release, K.enhanced_key));
+
+        // If the focus comes back first, the real key-ups are not repeated.
+        t.send(&.{ .{ K.x, .release }, .{ K.right_ctrl, .release }, .{ K.shift, .release }, .{ K.ctrl, .release } });
+        try t.expectInput("");
+    }
+    {
+        var t: K = undefined;
+        try t.init(&.{"ctrl+a>n=text:N"});
+        defer t.deinit();
+        t.send(&.{ .{ K.ctrl, .press }, .{ K.a, .press } });
+        try t.expectInput(K.record(K.ctrl, 0, .press, K.left_ctrl));
+
+        // The sequence holds A's key-up with its key-down.
+        t.surface.releaseHeldKeys(K.Keyboard);
+        try t.expectInput(K.record(K.ctrl, 0, .release, 0));
+
+        // The keys are released in the other window. Back in the pane, a key
+        // outside the sequence writes A's key-down and key-up first.
+        K.Keyboard.down = .empty;
+        t.send(&.{ .{ K.x, .press }, .{ K.x, .release } });
+        try t.expectInput(K.record(K.a, 1, .press, K.left_ctrl) ++ K.record(K.a, 0, .release, K.left_ctrl) ++
+            K.record(K.x, 'x', .press, 0) ++ K.record(K.x, 0, .release, 0));
     }
 }
 
