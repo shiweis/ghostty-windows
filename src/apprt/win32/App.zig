@@ -2323,6 +2323,11 @@ pub fn surfaceWndProc(
             if (is_surface_window) surface.completeOpaquePresentationFallback();
             return 0;
         },
+        Surface.WM_REPLAY_KEY_MESSAGES => {
+            // Posted when an input event ends that deferred key messages.
+            if (is_surface_window) surface.replayKeyMessages();
+            return 0;
+        },
         w32.WM_ENTERSIZEMOVE => {
             surface.in_live_resize = true;
             return 0;
