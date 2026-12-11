@@ -2578,12 +2578,12 @@ pub fn surfaceWndProc(
         },
 
         w32.WM_MOUSEWHEEL => {
-            surface.handleMouseWheel(wparam, .vertical);
+            surface.handleMouseWheel(wparam, lparam, .vertical);
             return 0;
         },
 
         w32.WM_MOUSEHWHEEL => {
-            surface.handleMouseWheel(wparam, .horizontal);
+            surface.handleMouseWheel(wparam, lparam, .horizontal);
             return 0;
         },
 

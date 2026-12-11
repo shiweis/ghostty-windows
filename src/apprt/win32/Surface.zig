@@ -125,6 +125,12 @@ holding_key_sequence_input: bool = false,
 /// (replacing capture) and the next button-up would release prematurely.
 mouse_button_mask: u3 = 0,
 
+/// Client position of the last mouse message this pane handled: a move, a
+/// button or the wheel. getCursorPos returns it, as the GTK and embedded
+/// runtimes return theirs, so that the core resolves a click it handles late
+/// where it happened, not where the pointer is now. Null before the first.
+cursor_pos: ?apprt.CursorPos = null,
+
 /// Whether an IME composition session is active. When true, handleKeyEvent
 /// skips VK_PROCESSKEY events (the IME is intercepting keys), and composed
 /// text is extracted from WM_IME_COMPOSITION instead.
@@ -1024,6 +1030,10 @@ pub fn getSize(self: *const Surface) !apprt.SurfaceSize {
 }
 
 pub fn getCursorPos(self: *const Surface) !apprt.CursorPos {
+    // The core asks while it handles a click or a scroll, which can run
+    // after the pointer moved on, so answer with that event's position.
+    if (self.cursor_pos) |pos| return pos;
+    // Before the first mouse message, ask the desktop.
     if (self.hwnd) |hwnd| {
         var point: w32.POINT = undefined;
         if (w32.GetCursorPos_(&point) != 0) {
@@ -3045,8 +3055,8 @@ fn handleMouseButtonWithNative(
 ) void {
     if (!self.core_surface_ready) return;
     if (action == .press) self.clearBell();
-    const x: f32 = @floatFromInt(@as(i16, @truncate(@as(isize, lparam & 0xFFFF))));
-    const y: f32 = @floatFromInt(@as(i16, @truncate(@as(isize, (lparam >> 16) & 0xFFFF))));
+    const pos = mouseMessagePos(lparam);
+    self.cursor_pos = pos;
 
     const mods = getModifiers(native);
 
@@ -3076,7 +3086,7 @@ fn handleMouseButtonWithNative(
     }
 
     // Update cursor position first
-    self.core_surface.cursorPosCallback(.{ .x = x, .y = y }, mods) catch |err| {
+    self.core_surface.cursorPosCallback(pos, mods) catch |err| {
         log.err("cursor pos callback error: {}", .{err});
     };
 
@@ -3089,6 +3099,15 @@ fn handleMouseButtonWithNative(
     if (!consumed and button == .right and action == .press) {
         self.showContextMenu(lparam);
     }
+}
+
+/// The client position in the lParam of a mouse message other than the
+/// wheel's.
+fn mouseMessagePos(lparam: isize) apprt.CursorPos {
+    return .{
+        .x = @floatFromInt(@as(i16, @truncate(@as(isize, lparam & 0xFFFF)))),
+        .y = @floatFromInt(@as(i16, @truncate(@as(isize, (lparam >> 16) & 0xFFFF)))),
+    };
 }
 
 /// Show the surface right-click context menu at the given client coords
@@ -3181,14 +3200,18 @@ fn showContextMenu(self: *Surface, lparam: isize) void {
 
 /// Handle WM_MOUSEMOVE.
 pub fn handleMouseMove(self: *Surface, lparam: isize) void {
+    self.handleMouseMoveWithNative(lparam, w32);
+}
+
+fn handleMouseMoveWithNative(self: *Surface, lparam: isize, comptime native: type) void {
     if (!self.core_surface_ready) return;
-    const x: f32 = @floatFromInt(@as(i16, @truncate(@as(isize, lparam & 0xFFFF))));
-    const y: f32 = @floatFromInt(@as(i16, @truncate(@as(isize, (lparam >> 16) & 0xFFFF))));
+    const pos = mouseMessagePos(lparam);
+    self.cursor_pos = pos;
 
     // Pass modifiers so the core can detect Ctrl+hover for link highlighting.
-    const mods = getModifiers(w32);
+    const mods = getModifiers(native);
 
-    self.core_surface.cursorPosCallback(.{ .x = x, .y = y }, mods) catch |err| {
+    self.core_surface.cursorPosCallback(pos, mods) catch |err| {
         log.err("cursor pos callback error: {}", .{err});
     };
 }
@@ -3304,10 +3327,36 @@ fn hdropPathsToUtf8(alloc: Allocator, hdrop: w32.HDROP) Allocator.Error!?[]u8 {
     return try buf.toOwnedSlice(alloc);
 }
 
+/// The axis that a wheel message scrolls.
+pub const WheelAxis = enum { vertical, horizontal };
+
 /// Handle WM_MOUSEWHEEL (vertical) and WM_MOUSEHWHEEL (horizontal).
 /// `axis` selects which scroll axis to deliver the delta on.
-pub fn handleMouseWheel(self: *Surface, wparam: usize, axis: enum { vertical, horizontal }) void {
+pub fn handleMouseWheel(self: *Surface, wparam: usize, lparam: isize, axis: WheelAxis) void {
+    self.handleMouseWheelWithNative(wparam, lparam, axis, w32);
+}
+
+fn handleMouseWheelWithNative(
+    self: *Surface,
+    wparam: usize,
+    lparam: isize,
+    axis: WheelAxis,
+    comptime native: type,
+) void {
     if (!self.core_surface_ready) return;
+    // Unlike other mouse messages, the wheel's carries the pointer's screen
+    // position.
+    if (self.hwnd) |hwnd| {
+        var point: w32.POINT = .{
+            .x = @as(i16, @truncate(lparam & 0xFFFF)),
+            .y = @as(i16, @truncate((lparam >> 16) & 0xFFFF)),
+        };
+        if (native.ScreenToClient(hwnd, &point) != 0) self.cursor_pos = .{
+            .x = @floatFromInt(point.x),
+            .y = @floatFromInt(point.y),
+        };
+    }
+
     // The high word of wparam contains the wheel delta (signed).
     const raw_delta: i16 = @bitCast(@as(u16, @intCast((wparam >> 16) & 0xFFFF)));
     const delta: f64 = @as(f64, @floatFromInt(raw_delta)) / @as(f64, @floatFromInt(w32.WHEEL_DELTA));
@@ -3320,6 +3369,157 @@ pub fn handleMouseWheel(self: *Surface, wparam: usize, axis: enum { vertical, ho
     self.core_surface.scrollCallback(xoff, yoff, scroll_mods) catch |err| {
         log.err("scroll callback error: {}", .{err});
     };
+}
+
+/// A pane for the mouse tests below, without a window: a stub core surface
+/// over an 8x2 terminal of 10x20 pixel cells, registered with a stub app.
+const MouseTestPane = struct {
+    core_app: @import("../../App.zig"),
+    app: App,
+    window: Window,
+    surface: Surface,
+    mutex: std.Io.Mutex,
+
+    /// Stands in for the pane's window. Only Native receives it.
+    const hwnd: w32.HWND = @ptrFromInt(0x10000);
+
+    /// The desktop for the mouse tests: no key or button is held, the
+    /// pointer capture never leaves the test, and the pane's client area
+    /// starts at (100, 200) on the screen.
+    const Native = struct {
+        var captured: ?w32.HWND = null;
+
+        fn GetKeyState(_: i32) i16 {
+            return 0;
+        }
+
+        fn SetCapture(window: w32.HWND) ?w32.HWND {
+            defer captured = window;
+            return captured;
+        }
+
+        fn ReleaseCapture() i32 {
+            captured = null;
+            return 1;
+        }
+
+        fn ScreenToClient(_: w32.HWND, point: *w32.POINT) i32 {
+            point.x -= 100;
+            point.y -= 200;
+            return 1;
+        }
+    };
+
+    fn init(self: *MouseTestPane) !void {
+        const alloc = std.testing.allocator;
+        Native.captured = null;
+        self.core_app = undefined;
+        self.core_app.alloc = alloc;
+        self.core_app.surfaces = .empty;
+        errdefer self.core_app.surfaces.deinit(alloc);
+        self.app = undefined;
+        self.app.core_app = &self.core_app;
+        self.window = .{ .app = &self.app };
+        self.mutex = .init;
+        self.surface = .{ .app = &self.app, .parent_window = &self.window, .core_surface_ready = true };
+        const cs = &self.surface.core_surface;
+        cs.id = 1;
+        cs.alloc = alloc;
+        cs.app = &self.core_app;
+        cs.rt_app = &self.app;
+        cs.rt_surface = &self.surface;
+        cs.mouse = .{};
+        cs.keyboard = .{};
+        cs.pressed_key = null;
+        cs.inspector = null;
+        cs.child_exited = false;
+        cs.readonly = false;
+        cs.config = try .init(alloc, &.{});
+        errdefer cs.config.deinit();
+        cs.io.terminal = try terminal.Terminal.init(global.io(), alloc, .{ .cols = 8, .rows = 2 });
+        errdefer cs.io.terminal.deinit(alloc);
+        cs.size = .{
+            .screen = .{ .width = 80, .height = 40 },
+            .cell = .{ .width = 10, .height = 20 },
+            .padding = .{},
+        };
+        cs.renderer_state = .{ .mutex = &self.mutex, .terminal = &cs.io.terminal };
+        cs.io.renderer_state = &cs.renderer_state;
+        cs.renderer_thread.wakeup = try global.xev.Async.init();
+        errdefer cs.renderer_thread.wakeup.deinit();
+        cs.io.mailbox = try termio.Mailbox.initSPSC(alloc);
+        errdefer cs.io.mailbox.deinit(alloc);
+        try self.core_app.surfaces.append(alloc, &self.surface);
+    }
+
+    fn deinit(self: *MouseTestPane) void {
+        const alloc = std.testing.allocator;
+        const cs = &self.surface.core_surface;
+        cs.io.mailbox.deinit(alloc);
+        cs.renderer_thread.wakeup.deinit();
+        cs.io.terminal.deinit(alloc);
+        cs.config.deinit();
+        cs.keyboard.deinit(alloc);
+        self.surface.pane_status.deinit(alloc);
+        self.core_app.surfaces.deinit(alloc);
+    }
+
+    /// What the pane wrote to its program since the last call.
+    fn output(self: *MouseTestPane, arena: Allocator) ![]const u8 {
+        var bytes: std.Io.Writer.Allocating = .init(arena);
+        while (self.surface.core_surface.io.mailbox.spsc.queue.pop(global.io())) |msg| {
+            defer msg.deinit();
+            try bytes.writer.writeAll(switch (msg) {
+                .write_small => |v| v.data[0..v.len],
+                .write_alloc => |v| v.data,
+                .write_stable => |v| v,
+                else => return error.UnexpectedInputMessage,
+            });
+        }
+        return bytes.written();
+    }
+
+    /// Have the program report clicks and the wheel in SGR format:
+    /// button;column;row, counted from 1.
+    fn reportClicks(self: *MouseTestPane) void {
+        const flags = &self.surface.core_surface.io.terminal.flags;
+        flags.mouse_event = .normal;
+        flags.mouse_format = .sgr;
+    }
+};
+
+test "mouse buttons and the wheel are reported where their messages put the pointer" {
+    const testing = std.testing;
+    const Native = MouseTestPane.Native;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const pane = try testing.allocator.create(MouseTestPane);
+    defer testing.allocator.destroy(pane);
+    try pane.init();
+    defer pane.deinit();
+    const surface = &pane.surface;
+    pane.reportClicks();
+
+    // Before the first mouse message the desktop is asked, and a pane
+    // without a window cannot ask it.
+    try testing.expectError(error.GetCursorPosFailed, surface.getCursorPos());
+
+    // Not where the pointer is when the core handles the message.
+    surface.handleMouseButtonWithNative(.left, .press, (5 << 16) | 25, Native);
+    try testing.expectEqualStrings("\x1b[<0;3;1M", try pane.output(arena.allocator()));
+    surface.handleMouseButtonWithNative(.left, .release, (25 << 16) | 75, Native);
+    try testing.expectEqualStrings("\x1b[<0;8;2m", try pane.output(arena.allocator()));
+
+    // The wheel's message holds a screen position.
+    surface.hwnd = MouseTestPane.hwnd;
+    surface.handleMouseWheelWithNative(@as(usize, @intCast(w32.WHEEL_DELTA)) << 16, (225 << 16) | 145, .vertical, Native);
+    const report = "\x1b[<64;5;2M";
+    const scrolled = try pane.output(arena.allocator());
+    try testing.expect(scrolled.len > 0);
+    try testing.expectEqual(scrolled.len, std.mem.count(u8, scrolled, report) * report.len);
+
+    surface.handleMouseMoveWithNative((7 << 16) | 33, Native);
+    try testing.expectEqual(apprt.CursorPos{ .x = 33, .y = 7 }, try surface.getCursorPos());
 }
 
 /// Handle WM_IME_STARTCOMPOSITION — an IME composition session has begun.
@@ -7054,11 +7254,6 @@ test "a key is reported once while Win32 Input Mode changes under it" {
 test "a pane whose program exits during the right-click paste prompt closes after the click" {
     const testing = std.testing;
     const wide = std.unicode.utf8ToUtf16LeStringLiteral;
-
-    // A right click reads the pointer position from the desktop, which
-    // fails while the desktop is locked.
-    var pointer: w32.POINT = undefined;
-    if (w32.GetCursorPos_(&pointer) == 0) return error.SkipZigTest;
 
     // No modifier held, independent of the desktop's keyboard, and a
     // pointer capture that never leaves the test.
