@@ -617,8 +617,8 @@ fn dispatchMessage(self: *const App, msg: *const w32.MSG) void {
 /// Whether the message loop passes `msg` to TranslateMessage.
 ///
 /// Skip TranslateMessage for keyboard events on terminal surface
-/// windows: handleKeyEvent (and sendWin32InputEvent in Win32 input
-/// mode) calls ToUnicode directly, and TranslateMessage's internal
+/// windows: handleKeyEvent (and sendWin32InputEventWithNative in Win32
+/// input mode) calls ToUnicode directly, and TranslateMessage's internal
 /// ToUnicodeEx mutates the same per-queue dead-key state — racing
 /// it broke dead-key composition on ABNT2 (`~`+`a` → `~a`). Edit
 /// controls (search, palette, tab rename) still need it.
