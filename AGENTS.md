@@ -84,8 +84,10 @@ A file for [guiding coding agents](https://agents.md/).
   through `powershell.exe`. It stages the binary with the console runtime and
   snapshot/font fixtures in a local `%TEMP%` directory and removes that
   directory afterwards. Pass `-Keep` only when you will inspect and then delete
-  the directory yourself. `test/win32/test_unit_stage.ps1` tests the script;
-  run it under both PowerShell engines.
+  the directory yourself. Bound a run that may hang with `-TimeoutSeconds <n>`
+  (exit status 124), not with an outer WSL `timeout`, which leaves the test
+  running. `test/win32/test_unit_stage.ps1` tests the script; run it under
+  both PowerShell engines.
 - Test PowerShell integration without GUI/input using
   `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_shell_integration.ps1`;
   repeat with `pwsh.exe`. Keep the integration script compatible with Windows
