@@ -292,7 +292,7 @@ backdrop and app windows form an owned capture scene; screenshots are actual
 desktop-composited pixels, not PrintWindow output.
 
 ```powershell
-pwsh.exe -NoProfile -File test/win32/test_composition.ps1 `
+pwsh.exe -NoProfile -ExecutionPolicy Bypass -File test/win32/test_composition.ps1 `
   -ExePath "$PWD/zig-out/bin/ghostty.exe" `
   -ResourcesPath "$PWD/zig-out/share/ghostty" `
   -OutputDirectory "$env:TEMP/ghostty-composition-proof" -Case all
