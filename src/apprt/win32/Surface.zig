@@ -99,7 +99,7 @@ dead_key_held: bool = false,
 
 /// Win32 Input Mode keys whose latest key-down is held in the core's pending
 /// key sequence, to be written only if no binding consumes the sequence
-/// (see routeWin32InputKey).
+/// (see routeWin32InputKey). Keys are indexed as in program_keys.
 key_sequence_keys: std.bit_set.Static(256) = .empty,
 
 /// The keys of key_sequence_keys whose key-up is held after that key-down.
@@ -111,7 +111,8 @@ key_sequence_flushes: usize = 0,
 
 /// Win32 Input Mode keys whose key-down reached the program, directly or in
 /// a written key sequence, and whose key-up has not. Only their key-ups are
-/// written (see routeWin32InputKey).
+/// written (see routeWin32InputKey). Keys are indexed by virtual key, with
+/// Shift, Ctrl and Alt split by side (see win32InputKeyIndex).
 program_keys: std.bit_set.Static(256) = .empty,
 
 /// While set, writeWin32InputSequence holds records in the core's pending
@@ -2828,61 +2829,70 @@ fn handleKeyEventWithNative(
     // for copy) so they work in this mode. Only fall through to
     // Win32 input encoding if no binding matched.
     if (self.isWin32InputMode()) {
-        if (key.modifier()) {
-            // Modifier keys bypass keyCallback in this mode, but link hover
-            // still needs updating when Ctrl/Shift change under a stationary
-            // pointer. This callback only updates UI state; the original
-            // Win32 input event below remains the sole input sent to ConPTY.
-            self.core_surface.modifiersChangedCallback(mods) catch |err| {
-                log.err("modifier callback error: {}", .{err});
-            };
+        // Every key goes through keyCallback first, modifier keys included.
+        // It performs the key's bindings (Ctrl+Shift+C, shift+left_shift,
+        // etc.), updates link hover when a modifier changes, and for a
+        // key-down it leaves unencoded it clears the selection, or closes
+        // the surface once the child exited, as for any typed key. It does
+        // neither for a modifier or a lock key (see keyCallback).
+        //
+        // As on other runtimes and outside this mode, a catch_all binding
+        // matches a modifier key's press too, so catch_all=ignore drops it.
+        // Its key-up is dropped with it (see routeWin32InputKey), and the
+        // records of the other keys carry the modifier state anyway, which
+        // is where ConPTY takes it from.
+        const actual_action_w32 = if (action == .press and (lparam & (1 << 30)) != 0)
+            input.Action.repeat
+        else
+            action;
+        const unshifted_cp: u21 = if (key.codepoint()) |cp| cp else 0;
+        self.settleKeySequence(native);
+        const effect = self.deliverKeyEvent(.{
+            .action = actual_action_w32,
+            .key = key,
+            .mods = mods,
+            .consumed_mods = .{},
+            .utf8 = "", // no text — let Win32 input handle it
+            .unshifted_codepoint = unshifted_cp,
+        }) orelse return;
+        // A closing binding ended the key event in the core.
+        if (effect == .closed) return;
+        // keyCallback updates link hover for a modifier key it leaves
+        // unencoded. A binding that resolves the key first, such as
+        // catch_all=ignore, a bound modifier key or the release of a key a
+        // binding consumed, returns before that.
+        if (key.modifier() and effect != .unencoded) self.core_surface.modifiersChangedCallback(mods) catch |err| {
+            log.err("modifier callback error: {}", .{err});
+        };
+        self.settleKeySequence(native);
+        switch (self.routeWin32InputKey(win32InputKeyIndex(vk, key), actual_action_w32, effect)) {
+            // Keys the core left unencoded are written as Win32 input
+            // sequences.
+            .write => self.sendWin32InputEventWithNative(vk, lparam, action, native),
+            // The core holds the keys of a pending key sequence and writes
+            // them only if no binding consumes the sequence. Its encoder is
+            // silent in this mode, so hold this key's records there too.
+            .hold => {
+                self.holding_key_sequence_input = true;
+                defer self.holding_key_sequence_input = false;
+                self.sendWin32InputEventWithNative(vk, lparam, action, native);
+            },
+            .drop => if (action != .release and !isModifierVk(vk)) {
+                self.countDroppedKeyText(vk, lparam, native);
+            },
         }
-
-        // Non-modifier keys go through keyCallback first. It performs
-        // their bindings (Ctrl+Shift+C, etc.), and for a key-down it
-        // leaves unencoded it clears the selection, or closes the surface
-        // once the child exited, as for any typed key. Modifier keys skip
-        // it and are written as they are.
-        if (!key.modifier()) {
-            const actual_action_w32 = if (action == .press and (lparam & (1 << 30)) != 0)
-                input.Action.repeat
-            else
-                action;
-            const unshifted_cp: u21 = if (key.codepoint()) |cp| cp else 0;
-            self.settleKeySequence(native);
-            const effect = self.deliverKeyEvent(.{
-                .action = actual_action_w32,
-                .key = key,
-                .mods = mods,
-                .consumed_mods = .{},
-                .utf8 = "", // no text — let Win32 input handle it
-                .unshifted_codepoint = unshifted_cp,
-            }) orelse return;
-            // A closing binding ended the key event in the core.
-            if (effect == .closed) return;
-            self.settleKeySequence(native);
-            switch (self.routeWin32InputKey(vk, actual_action_w32, effect)) {
-                .write => {},
-                // The core holds the keys of a pending key sequence and
-                // writes them only if no binding consumes the sequence. Its
-                // encoder is silent in this mode, so hold this key's records
-                // there too.
-                .hold => {
-                    self.holding_key_sequence_input = true;
-                    defer self.holding_key_sequence_input = false;
-                    self.sendWin32InputEventWithNative(vk, lparam, action, native);
-                    return;
-                },
-                .drop => {
-                    if (action != .release) self.countDroppedKeyText(vk, lparam, native);
-                    return;
-                },
+        // Windows sends no key-up for the first Shift key released while
+        // both are down, only for the second one. Release the other one too
+        // once it is up, or the program would see it held.
+        if (vk == w32.VK_SHIFT and action == .release) {
+            const other: u8 = if (key == .shift_right) w32.VK_LSHIFT else w32.VK_RSHIFT;
+            const other_held = self.program_keys.isSet(other) or
+                (self.key_sequence_keys.isSet(other) and !self.key_sequence_released.isSet(other));
+            if (other_held and native.GetKeyState(@as(i32, other)) >= 0) {
+                const other_scancode: isize = if (other == w32.VK_RSHIFT) 0x36 else 0x2A;
+                self.handleKeyEventWithNative(w32.VK_SHIFT, (other_scancode << 16) | 0xC0000001, .release, native);
             }
         }
-
-        // Send modifier keys, and keys the core left unencoded, as Win32
-        // input sequences.
-        self.sendWin32InputEventWithNative(vk, lparam, action, native);
         return;
     }
 
@@ -4024,13 +4034,30 @@ fn settleKeySequence(self: *Surface, comptime native: type) void {
 
 const Win32KeyRoute = enum { write, hold, drop };
 
-/// Where a non-modifier Win32 Input Mode key event goes, given the effect
-/// keyCallback returned for it (never `.closed`), after settleKeySequence.
+/// The index of a key in program_keys and key_sequence_keys: its virtual
+/// key, except that the generic Shift, Ctrl and Alt keys are told apart by
+/// side, since both keys of a pair can be held at once.
+fn win32InputKeyIndex(vk: u16, key: input.Key) u16 {
+    return switch (key) {
+        .shift_left => w32.VK_LSHIFT,
+        .shift_right => w32.VK_RSHIFT,
+        .control_left => w32.VK_LCONTROL,
+        .control_right => w32.VK_RCONTROL,
+        .alt_left => w32.VK_LMENU,
+        .alt_right => w32.VK_RMENU,
+        else => vk,
+    };
+}
+
+/// Where a Win32 Input Mode key event goes, given the effect keyCallback
+/// returned for it (never `.closed`), after settleKeySequence. `vk` is the
+/// key's index (see win32InputKeyIndex).
 ///
 /// A key-down the core left unencoded is written. One that started or
 /// continued a key sequence is held in the core's pending sequence, which
-/// writes it only if no binding consumes the sequence. A binding consumed
-/// or dropped any other key-down.
+/// writes it only if no binding consumes the sequence, and so are its
+/// repeats while the sequence is pending. A binding consumed or dropped any
+/// other key-down.
 ///
 /// A key-up goes where its key-down went: it is held after a held key-down,
 /// written once the program has the key-down, and dropped otherwise, so the
@@ -4048,6 +4075,11 @@ fn routeWin32InputKey(
     const pending = self.core_surface.keySequencePending();
     switch (action) {
         .press, .repeat => {
+            // A key whose press a pending sequence holds, such as the
+            // modifier key that started it, goes on repeating while the
+            // sequence waits for its next key. Hold the repeats with it.
+            if (action == .repeat and pending and self.key_sequence_keys.isSet(vk) and
+                !self.key_sequence_released.isSet(vk)) return .hold;
             // A repeat continues a press the program may have seen.
             if (action == .press) self.program_keys.unset(vk);
             if (effect == .unencoded) {
@@ -4832,6 +4864,15 @@ test "Win32 modifier releases clear link hover without changing selection or inp
         core_surface.readonly = false;
         core_surface.rt_app = &app;
         core_surface.rt_surface = surface;
+        // Modifier keys go through keyCallback, which looks for bindings.
+        core_surface.keyboard = .{};
+        defer core_surface.keyboard.deinit(testing.allocator);
+        core_surface.pressed_key = null;
+        core_surface.inspector = null;
+        core_surface.child_exited = false;
+        const config: configpkg.Config = .{};
+        core_surface.config = try .init(testing.allocator, &config);
+        defer core_surface.config.deinit();
         core_surface.config.mouse_shift_capture = .false;
         core_surface.config.mouse_reporting = true;
         core_surface.mouse = .{
@@ -4865,6 +4906,9 @@ test "Win32 modifier releases clear link hover without changing selection or inp
         core_surface.io.mailbox = try termio.Mailbox.initSPSC(testing.allocator);
         defer core_surface.io.mailbox.deinit(testing.allocator);
         surface.current_cursor = w32.LoadCursorW(null, w32.IDC_HAND);
+        // The program saw both keys pressed, so it sees them released.
+        surface.program_keys.set(w32.VK_LSHIFT);
+        surface.program_keys.set(w32.VK_LCONTROL);
 
         for (order) |release| {
             Native.mods = release.remaining;
@@ -5113,7 +5157,12 @@ test "read-only blocks native keyboard character and IME input" {
     const core_surface = &surface.core_surface;
     core_surface.id = 1;
     core_surface.mouse = .{};
-    // Text goes through keyCallback.
+    // Keys and text go through keyCallback, and a modifier key sets the
+    // native cursor shape.
+    core_surface.rt_app = &app;
+    core_surface.rt_surface = surface;
+    const saved_cursor = KeyBindingTest.GetCursor();
+    defer _ = w32.SetCursor(saved_cursor);
     core_surface.keyboard = .{};
     core_surface.pressed_key = null;
     core_surface.inspector = null;
@@ -5410,6 +5459,12 @@ test "Win32 Input Mode key-downs and IME commits honor scroll-to-bottom keystrok
     surface.* = .{ .app = &app, .core_surface_ready = true };
     const core_surface = &surface.core_surface;
     core_surface.mouse = .{};
+    // A modifier key goes through keyCallback, which sets the native cursor
+    // shape.
+    core_surface.rt_app = &app;
+    core_surface.rt_surface = surface;
+    const saved_cursor = KeyBindingTest.GetCursor();
+    defer _ = w32.SetCursor(saved_cursor);
     core_surface.keyboard = .{};
     core_surface.pressed_key = null;
     core_surface.inspector = null;
@@ -6862,25 +6917,25 @@ const KeyBindingTest = struct {
     /// composes it with e, and types it before any other character. Flag 4
     /// (Windows 10 1607 and later) leaves that state alone.
     const Keyboard = struct {
-        /// The keys held down. Ctrl and Shift are the left-hand keys.
+        /// The keys held down. Ctrl and Shift are held by side.
         var down: std.bit_set.Static(256) = .empty;
         var dead_grave = false;
         /// The dead key that ToUnicode keeps pending for the thread.
         var dead_key = false;
 
         fn GetKeyState(vk: i32) i16 {
-            const index: usize = switch (vk) {
-                w32.VK_CONTROL => w32.VK_LCONTROL,
-                w32.VK_SHIFT => w32.VK_LSHIFT,
-                else => @intCast(vk),
+            const held = switch (vk) {
+                w32.VK_CONTROL => down.isSet(w32.VK_LCONTROL) or down.isSet(w32.VK_RCONTROL),
+                w32.VK_SHIFT => down.isSet(w32.VK_LSHIFT) or down.isSet(w32.VK_RSHIFT),
+                else => down.isSet(@intCast(vk)),
             };
-            return if (down.isSet(index)) std.math.minInt(i16) else 0;
+            return if (held) std.math.minInt(i16) else 0;
         }
 
         fn GetKeyboardState(keys: *[256]u8) i32 {
             for (keys, 0..) |*state, vk| state.* = if (down.isSet(vk)) 0x80 else 0;
-            keys[w32.VK_CONTROL] = keys[w32.VK_LCONTROL];
-            keys[w32.VK_SHIFT] = keys[w32.VK_LSHIFT];
+            keys[w32.VK_CONTROL] = keys[w32.VK_LCONTROL] | keys[w32.VK_RCONTROL];
+            keys[w32.VK_SHIFT] = keys[w32.VK_LSHIFT] | keys[w32.VK_RSHIFT];
             return 1;
         }
 
@@ -6928,9 +6983,11 @@ const KeyBindingTest = struct {
         }
     };
 
-    const Key = struct { vk: u16, scancode: u8 };
+    const Key = struct { vk: u16, scancode: u8, extended: bool = false };
     const ctrl: Key = .{ .vk = w32.VK_CONTROL, .scancode = 0x1D };
+    const right_ctrl: Key = .{ .vk = w32.VK_CONTROL, .scancode = 0x1D, .extended = true };
     const shift: Key = .{ .vk = w32.VK_SHIFT, .scancode = 0x2A };
+    const right_shift: Key = .{ .vk = w32.VK_SHIFT, .scancode = 0x36 };
     const a: Key = .{ .vk = 'A', .scancode = 0x1E };
     const b: Key = .{ .vk = 'B', .scancode = 0x30 };
     const e: Key = .{ .vk = 'E', .scancode = 0x12 };
@@ -6946,8 +7003,10 @@ const KeyBindingTest = struct {
     const Event = struct { Key, input.Action };
 
     /// Control key states in input records.
+    const right_ctrl_pressed: u32 = 0x0004;
     const left_ctrl: u32 = 0x0008;
     const shift_pressed: u32 = 0x0010;
+    const enhanced_key: u32 = 0x0100;
 
     /// The input record \x1b[Vk;Sc;Uc;Kd;Cs;Rc_ for a key event.
     inline fn record(comptime key: Key, comptime char: u16, comptime action: input.Action, comptime cs: u32) []const u8 {
@@ -7041,12 +7100,13 @@ const KeyBindingTest = struct {
         for (events) |event| {
             const key, const action = event;
             Keyboard.down.setValue(switch (key.vk) {
-                w32.VK_CONTROL => w32.VK_LCONTROL,
-                w32.VK_SHIFT => w32.VK_LSHIFT,
+                w32.VK_CONTROL => if (key.extended) w32.VK_RCONTROL else w32.VK_LCONTROL,
+                w32.VK_SHIFT => if (key.scancode == right_shift.scancode) w32.VK_RSHIFT else w32.VK_LSHIFT,
                 else => key.vk,
             }, action != .release);
             const previous: isize = if (action == .repeat) 1 << 30 else 0;
-            const lparam = previous | (@as(isize, key.scancode) << 16) | 1;
+            const extended: isize = if (key.extended) 1 << 24 else 0;
+            const lparam = previous | extended | (@as(isize, key.scancode) << 16) | 1;
             self.surface.handleKeyEventWithNative(key.vk, lparam, if (action == .repeat) .press else action, Keyboard);
         }
     }
@@ -7079,9 +7139,115 @@ test "the right Shift key is reported as itself" {
     term.screens.active.kitty_keyboard.push(.{ .disambiguate = true, .report_all = true });
     // Windows sets the extended-key flag for neither Shift key. Their scan
     // codes tell them apart.
-    const right_shift: K.Key = .{ .vk = w32.VK_SHIFT, .scancode = 0x36 };
-    t.send(&.{ .{ K.shift, .press }, .{ K.shift, .release }, .{ right_shift, .press }, .{ right_shift, .release } });
+    t.send(&.{ .{ K.shift, .press }, .{ K.shift, .release }, .{ K.right_shift, .press }, .{ K.right_shift, .release } });
     try t.expectInput("\x1b[57441;2u\x1b[57447;2u");
+}
+
+test "Win32 Input Mode performs bindings on modifier keys" {
+    const K = KeyBindingTest;
+    {
+        var t: K = undefined;
+        try t.init(&.{ "shift+left_shift=text:S", "ctrl+physical:right_control=text:R" });
+        defer t.deinit();
+
+        // A modifier's own press carries its modifier. A binding that
+        // consumes the key consumes its key-up too.
+        t.send(&.{ .{ K.shift, .press }, .{ K.shift, .release } });
+        try t.expectInput("S");
+
+        // Right Ctrl is bound, Left Ctrl is not, and each key-up follows
+        // its own key-down.
+        t.send(&.{ .{ K.ctrl, .press }, .{ K.right_ctrl, .press }, .{ K.ctrl, .release }, .{ K.right_ctrl, .release } });
+        try t.expectInput(K.record(K.ctrl, 0, .press, K.left_ctrl) ++ "R" ++
+            K.record(K.ctrl, 0, .release, K.right_ctrl_pressed));
+    }
+    {
+        var t: K = undefined;
+        try t.init(&.{});
+        defer t.deinit();
+
+        // Both keys of a pair can be held at once. Windows sends no key-up
+        // for the first Shift key released then, only for the second, so
+        // both are released with it.
+        t.send(&.{ .{ K.right_shift, .press }, .{ K.shift, .press } });
+        K.Keyboard.down.unset(w32.VK_RSHIFT);
+        t.send(&.{.{ K.shift, .release }});
+        try t.expectInput(K.record(K.right_shift, 0, .press, K.shift_pressed) ++
+            K.record(K.shift, 0, .press, K.shift_pressed) ++
+            K.record(K.shift, 0, .release, 0) ++ K.record(K.right_shift, 0, .release, 0));
+    }
+}
+
+test "a modifier key pressed during a key sequence leaves the sequence pending" {
+    const testing = std.testing;
+    const K = KeyBindingTest;
+    const leader = [_]K.Event{ .{ K.ctrl, .press }, .{ K.a, .press }, .{ K.a, .release }, .{ K.ctrl, .release } };
+    for ([_]bool{ true, false }) |win32_input| {
+        errdefer std.debug.print("failing win32_input: {}\n", .{win32_input});
+        var t: K = undefined;
+        try t.init(&.{"ctrl+a>shift+x=text:X"});
+        defer t.deinit();
+        t.surface.core_surface.io.terminal.modes.set(.win32_input, win32_input);
+
+        // Shift neither abandons nor flushes the sequence. Its records are
+        // written at once, outside the sequence, like Ctrl's.
+        t.send(&(leader ++ [_]K.Event{.{ K.shift, .press }}));
+        try testing.expect(t.surface.core_surface.keySequencePending());
+        t.send(&.{ .{ K.x, .press }, .{ K.x, .release }, .{ K.shift, .release } });
+        try testing.expect(!t.surface.core_surface.keySequencePending());
+        try t.expectInput(if (win32_input)
+            K.record(K.ctrl, 0, .press, K.left_ctrl) ++ K.record(K.ctrl, 0, .release, 0) ++
+                K.record(K.shift, 0, .press, K.shift_pressed) ++ "X" ++ K.record(K.shift, 0, .release, 0)
+        else
+            "X");
+    }
+}
+
+test "Win32 Input Mode holds the repeats of a key that a pending key sequence holds" {
+    const K = KeyBindingTest;
+    var t: K = undefined;
+    try t.init(&.{"shift+left_shift>x=text:X"});
+    defer t.deinit();
+
+    // Shift starts the sequence and repeats while it is held. The binding
+    // consumes the sequence, so the program receives none of Shift's
+    // records, and does not see it held.
+    t.send(&.{ .{ K.shift, .press }, .{ K.shift, .repeat }, .{ K.shift, .release }, .{ K.x, .press }, .{ K.x, .release } });
+    try t.expectInput("X");
+
+    // A key outside the sequence writes Shift's records in order first.
+    t.send(&.{ .{ K.shift, .press }, .{ K.shift, .repeat }, .{ K.shift, .release }, .{ K.k, .press }, .{ K.k, .release } });
+    try t.expectInput(K.record(K.shift, 0, .press, K.shift_pressed) ++ K.record(K.shift, 0, .press, K.shift_pressed) ++
+        K.record(K.shift, 0, .release, 0) ++ K.record(K.k, 'k', .press, 0) ++ K.record(K.k, 0, .release, 0));
+}
+
+test "Win32 Input Mode updates link hover for a modifier key that a binding drops" {
+    const testing = std.testing;
+    const K = KeyBindingTest;
+    var t: K = undefined;
+    try t.init(&.{"catch_all=ignore"});
+    defer t.deinit();
+    const mouse = &t.surface.core_surface.mouse;
+
+    t.send(&.{.{ K.ctrl, .press }});
+    try testing.expect(mouse.mods.ctrl);
+    t.send(&.{.{ K.ctrl, .release }});
+    try testing.expect(!mouse.mods.ctrl);
+    try t.expectInput("");
+}
+
+test "Win32 Input Mode records carry Shift after catch_all=ignore dropped its key-down" {
+    const K = KeyBindingTest;
+    var t: K = undefined;
+    // With nothing selected, copy_to_clipboard is not performed, so X reaches
+    // the program as if unbound.
+    try t.init(&.{ "catch_all=ignore", "performable:shift+x=copy_to_clipboard" });
+    defer t.deinit();
+
+    // catch_all=ignore drops Shift's key-down and key-up. ConPTY takes the
+    // modifier state from each record, and X's records carry Shift.
+    t.send(&.{ .{ K.shift, .press }, .{ K.x, .press }, .{ K.x, .release }, .{ K.shift, .release } });
+    try t.expectInput(K.record(K.x, 'x', .press, K.shift_pressed) ++ K.record(K.x, 0, .release, K.shift_pressed));
 }
 
 test "a Unicode packet injected while Alt is held is typed" {
