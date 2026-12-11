@@ -27,6 +27,10 @@ pub const WM_OPAQUE_PRESENTATION_FALLBACK = w32.WM_APP + 20;
 /// waited for (see deferClose).
 pub const WM_CLOSE_TAB = w32.WM_APP + 22;
 
+/// Posted to a pane when an input event ends that deferred key messages
+/// (see replayKeyMessages).
+pub const WM_REPLAY_KEY_MESSAGES = w32.WM_APP + 30;
+
 /// What a close that waits for an input event closes, from the narrowest to
 /// the widest.
 pub const CloseScope = enum { pane, tab, window };
@@ -160,12 +164,16 @@ core_cursor_pos: ?apprt.CursorPos = null,
 /// text is extracted from WM_IME_COMPOSITION instead.
 ime_composing: bool = false,
 
-/// UTF-16 units that ToUnicode produced for the last key-down, in either
+/// The UTF-16 units that ToUnicode produced for the last key-down, in either
 /// keyboard encoder. App.run does not pass such keys to TranslateMessage,
-/// but other message loops (window move/size) do, and post each unit again
-/// as WM_CHAR. handleCharEvent drops that many WM_CHAR messages. The next
-/// key event clears the count.
+/// but other message loops (window move/size, a message box) do, and post
+/// each unit again as WM_CHAR. handleCharEvent drops the WM_CHAR messages
+/// that repeat these units in order (see dropKeyTextCopy). The next key
+/// event clears them.
+key_text: [4]u16 = undefined,
 key_text_units: u8 = 0,
+/// How many of the units in key_text their WM_CHAR copies repeated so far.
+key_text_copies: u8 = 0,
 
 /// The last key event was the key-down of a Unicode packet, whose character
 /// follows as WM_CHAR, or as WM_SYSCHAR while Alt is held (see
@@ -288,6 +296,14 @@ leaked: bool = false,
 /// and deliverMouseButton), including those a modal loop dispatches while
 /// one is handled.
 input_event_depth: u32 = 0,
+
+/// Key and character messages that a modal loop dispatched to this pane
+/// while an input event was being delivered (see deferKeyMessage).
+deferred_key_messages: [deferred_key_message_limit]DeferredKeyMessage = undefined,
+deferred_key_message_count: u8 = 0,
+
+/// WM_REPLAY_KEY_MESSAGES is queued for this pane.
+key_replay_posted: bool = false,
 
 /// A close of this pane, its tab or its window was requested while an input
 /// event was being delivered. It is requested again once that event has been
@@ -1187,7 +1203,13 @@ pub fn deferClose(self: *Surface, scope: CloseScope) bool {
 fn endInputEvent(self: *Surface) bool {
     self.input_event_depth -= 1;
     if (self.input_event_depth > 0) return true;
-    const scope = self.close_pending orelse return true;
+    const scope = self.close_pending orelse {
+        if (self.deferred_key_message_count > 0) self.postKeyReplay();
+        return true;
+    };
+    // The keys typed meanwhile went to a pane that is closing. If its close
+    // prompt is cancelled, they are lost.
+    self.deferred_key_message_count = 0;
     self.close_pending = null;
     switch (scope) {
         .pane => self.requestClose(),
@@ -2794,8 +2816,112 @@ fn deliverKeyEvent(self: *Surface, event: input.KeyEvent, win32_input: bool) ?Co
     return if (self.endInputEvent()) effect else null;
 }
 
+const deferred_key_message_limit = 32;
+
+/// A key or character message deferred during an input event.
+const DeferredKeyMessage = struct {
+    kind: Kind,
+    wparam: usize,
+    lparam: isize,
+
+    const Kind = enum { press, release, char };
+};
+
+/// Defer a key or character message that arrives while an input event is
+/// being delivered to the core, and return whether it was deferred.
+/// replayKeyMessages handles it once that event has been handled.
+///
+/// A binding can open a modal loop, like the unsafe paste confirmation, and
+/// that loop dispatches the messages already queued for the pane, such as
+/// keys typed ahead and the WM_CHAR copies it translated. Handling them at
+/// once would run keyCallback inside the binding's own keyCallback, and type
+/// them before the binding's paste. IME composition messages are not
+/// deferred: the IME owns that state.
+///
+/// When the buffer is full, a key-up takes the place of the latest key-down
+/// or character, so that the program sees no key held that is up. Other
+/// messages are dropped then.
+fn deferKeyMessage(self: *Surface, kind: DeferredKeyMessage.Kind, wparam: usize, lparam: isize) bool {
+    if (self.input_event_depth == 0) return false;
+    const messages = &self.deferred_key_messages;
+    var count: usize = self.deferred_key_message_count;
+    if (count == messages.len) {
+        var i = count;
+        const replaced: ?usize = while (i > 0) {
+            i -= 1;
+            if (messages[i].kind != .release) break i;
+        } else null;
+        log.warn("too many key messages during an input event, one dropped", .{});
+        if (kind != .release) return true;
+        const at = replaced orelse return true;
+        std.mem.copyForwards(DeferredKeyMessage, messages[at .. count - 1], messages[at + 1 .. count]);
+        count -= 1;
+    }
+    messages[count] = .{ .kind = kind, .wparam = wparam, .lparam = lparam };
+    self.deferred_key_message_count = @intCast(count + 1);
+    return true;
+}
+
+/// Ask the window procedure to replay the deferred key messages.
+fn postKeyReplay(self: *Surface) void {
+    if (self.key_replay_posted) return;
+    if (self.hwnd) |hwnd| {
+        if (w32.PostMessageW(hwnd, WM_REPLAY_KEY_MESSAGES, 0, 0) != 0) {
+            self.key_replay_posted = true;
+            return;
+        }
+    }
+    log.warn("could not post the replay of deferred key messages", .{});
+    self.deferred_key_message_count = 0;
+}
+
+/// Handle the key and character messages deferred during an input event
+/// (see deferKeyMessage), in order. They are handled here rather than
+/// posted again, so that no message loop translates a key a second time,
+/// and they come before any key still in the input queue. Each key reads
+/// the keyboard state as it is now.
+pub fn replayKeyMessages(self: *Surface) void {
+    self.replayKeyMessagesWithNative(w32);
+}
+
+fn replayKeyMessagesWithNative(self: *Surface, comptime native: type) void {
+    self.key_replay_posted = false;
+    // The modal loop of a later binding can dispatch this message. The
+    // messages then wait until that input event ends, after which
+    // endInputEvent posts it again.
+    if (self.input_event_depth > 0) return;
+    const count = self.deferred_key_message_count;
+    self.deferred_key_message_count = 0;
+    if (!self.core_surface_ready or count == 0) return;
+    // Messages that the replayed events defer come after these.
+    var messages: [deferred_key_message_limit]DeferredKeyMessage = undefined;
+    @memcpy(messages[0..count], self.deferred_key_messages[0..count]);
+    // The replay is one input event: a close that a replayed key requests
+    // waits until the replay ends, and ends it.
+    self.input_event_depth += 1;
+    for (messages[0..count]) |message| {
+        if (self.close_pending != null or !self.core_surface_ready) break;
+        switch (message.kind) {
+            .press => self.handleKeyEventWithNative(message.wparam, message.lparam, .press, native),
+            .release => self.handleKeyEventWithNative(message.wparam, message.lparam, .release, native),
+            .char => {
+                self.packet_char_pending = false;
+                const char_code: u16 = @intCast(message.wparam & 0xFFFF);
+                if (!self.dropKeyTextCopy(char_code)) self.typeChar(char_code);
+            },
+        }
+    }
+    _ = self.endInputEvent();
+}
+
 /// Handle WM_KEYDOWN / WM_SYSKEYDOWN / WM_KEYUP / WM_SYSKEYUP.
 pub fn handleKeyEvent(self: *Surface, wparam: usize, lparam: isize, action: input.Action) void {
+    // The key-down of a Unicode packet only notes that its character
+    // follows, and a WM_SYSCHAR is typed only right after it (see
+    // handleSysCharEvent). An IME key goes to the IME.
+    const vk = wparam & 0xFFFF;
+    if (self.core_surface_ready and vk != w32.VK_PACKET and vk != w32.VK_PROCESSKEY and
+        self.deferKeyMessage(if (action == .release) .release else .press, wparam, lparam)) return;
     self.handleKeyEventWithNative(wparam, lparam, action, w32);
 }
 
@@ -2873,6 +2999,9 @@ fn handleKeyEventWithNative(
             action;
         const unshifted_cp: u21 = if (key.codepoint()) |cp| cp else 0;
         self.settleKeySequence(native);
+        // A binding's modal loop can dispatch the key's WM_CHAR copies
+        // during keyCallback, so note its text first.
+        if (action != .release and !isModifierVk(vk)) self.expectKeyText(vk, lparam, native);
         const effect = self.deliverKeyEvent(.{
             .action = actual_action_w32,
             .key = key,
@@ -2909,9 +3038,9 @@ fn handleKeyEventWithNative(
                 defer self.holding_key_sequence_input = false;
                 self.sendWin32InputEventWithNative(vk, lparam, action, native);
             },
-            .drop => if (action != .release and !isModifierVk(vk)) {
-                self.countDroppedKeyText(vk, lparam, native);
-            },
+            // A binding consumed or dropped the key. handleCharEvent drops
+            // its WM_CHAR copies (see expectKeyText).
+            .drop => {},
         }
         // A binding moved the focus to another window, such as a dialog or a
         // new tab, and then left the key to the program, as `unconsumed:`
@@ -2971,7 +3100,7 @@ fn handleKeyEventWithNative(
         // up a pending dead key here even when a binding then consumes or
         // drops it. In Win32 Input Mode such a key leaves the dead key for
         // the next key instead, as an accelerator does in other Windows
-        // programs (see countDroppedKeyText). Matching that here would mean
+        // programs (see expectKeyText). Matching that here would mean
         // translating without changing the state first and committing the
         // translation only once the key reaches the program, but
         // keyCallback's effect does not tell a binding that consumed the key
@@ -2995,6 +3124,7 @@ fn handleKeyEventWithNative(
             typed_dead_key = result < 0;
             if (result > 0) {
                 const utf16_slice = utf16_buf[0..@min(@as(usize, @intCast(result)), utf16_buf.len)];
+                self.setKeyText(utf16_slice);
                 // Skip Ctrl-induced control chars (0x01-0x1A): the core
                 // handles modifier combos via key + mods, and emitting
                 // the control char here would double-encode.
@@ -3060,17 +3190,19 @@ fn handleKeyEventWithNative(
 pub fn handleCharEvent(self: *Surface, wparam: usize) void {
     if (!self.core_surface_ready) return;
     self.packet_char_pending = false;
-
-    // A message loop that is not App.run (window move/size) passes every
-    // key to TranslateMessage. Its WM_CHAR messages repeat text the key
-    // event already sent.
-    if (self.key_text_units > 0) {
-        self.key_text_units -= 1;
-        return;
-    }
-
-    self.clearBell();
     const char_code: u16 = @intCast(wparam & 0xFFFF);
+    // A message loop that is not App.run (window move/size, a message box)
+    // passes every key to TranslateMessage. Its WM_CHAR messages repeat text
+    // the key event sent or is sending.
+    if (self.dropKeyTextCopy(char_code)) return;
+    // A typed WM_SYSCHAR is deferred as a character too.
+    if (self.deferKeyMessage(.char, wparam, 0)) return;
+    self.typeChar(char_code);
+}
+
+/// Type the character of a WM_CHAR that repeats no key's text.
+fn typeChar(self: *Surface, char_code: u16) void {
+    self.clearBell();
 
     // Skip control characters that are handled via WM_KEYDOWN
     if (char_code < 0x20 and char_code != '\t' and char_code != '\r' and char_code != '\n') return;
@@ -4355,22 +4487,19 @@ fn recordKeyTranslation(self: *Surface, result: i32) void {
         self.dead_key_pending = result < 0;
         self.dead_key_held = result < 0 and self.holding_key_sequence_input;
     }
-    // TranslateMessage posts one WM_CHAR per UTF-16 unit for exactly the
-    // keys that translate to text, control characters such as Enter and
-    // Tab included.
-    if (result > 0) self.key_text_units = std.math.cast(u8, result) orelse std.math.maxInt(u8);
 }
 
 /// ToUnicode flag (Windows 10 1607 and later): translate without changing
 /// the keyboard state, such as a pending dead key.
 const to_unicode_keep_state: u32 = 1 << 2;
 
-/// Count the WM_CHAR copies of a Win32 Input Mode key-down that a binding
-/// consumed or dropped, so handleCharEvent drops them (see key_text_units).
-/// The key sends no text, and the keyboard state is left alone, so a dead
-/// key still applies to the next key. Outside this mode the key has used up
-/// the dead key already (see handleKeyEventWithNative).
-fn countDroppedKeyText(self: *Surface, vk: u16, lparam: isize, comptime native: type) void {
+/// Note the text of a Win32 Input Mode key-down before keyCallback, so that
+/// handleCharEvent drops its WM_CHAR copies whatever happens to the key (see
+/// key_text). The keyboard state is left alone: a key that reaches the
+/// program is translated when it is written, and a key that a binding
+/// consumed or dropped leaves a dead key for the next key. Outside this mode
+/// the key has used up the dead key already (see handleKeyEventWithNative).
+fn expectKeyText(self: *Surface, vk: u16, lparam: isize, comptime native: type) void {
     var keyboard_state: [256]u8 = undefined;
     if (native.GetKeyboardState(&keyboard_state) == 0) return;
     const scancode: u32 = @intCast((lparam >> 16) & 0xFF);
@@ -4383,7 +4512,30 @@ fn countDroppedKeyText(self: *Surface, vk: u16, lparam: isize, comptime native: 
         utf16_buf.len,
         to_unicode_keep_state,
     );
-    if (result > 0) self.key_text_units = std.math.cast(u8, result) orelse std.math.maxInt(u8);
+    if (result > 0) self.setKeyText(utf16_buf[0..@min(@as(usize, @intCast(result)), utf16_buf.len)]);
+}
+
+/// Note the text that ToUnicode produced for a key-down. TranslateMessage
+/// posts one WM_CHAR per UTF-16 unit for exactly the keys that translate to
+/// text, control characters such as Enter and Tab included.
+fn setKeyText(self: *Surface, text: []const u16) void {
+    const len = @min(text.len, self.key_text.len);
+    @memcpy(self.key_text[0..len], text[0..len]);
+    self.key_text_units = @intCast(len);
+    self.key_text_copies = 0;
+}
+
+/// Whether a WM_CHAR repeats the next unit of the last key-down's text (see
+/// key_text). A loop posts the copies when it translates the key, before any
+/// text that arrives later, so other text means that no copies follow.
+fn dropKeyTextCopy(self: *Surface, unit: u16) bool {
+    if (self.key_text_copies >= self.key_text_units) return false;
+    if (self.key_text[self.key_text_copies] != unit) {
+        self.key_text_units = 0;
+        return false;
+    }
+    self.key_text_copies += 1;
+    return true;
 }
 
 /// A physical key can produce a spacing dead character plus text, a ligature,
@@ -5420,6 +5572,8 @@ test "WM_CHAR copies of a key translated to several UTF-16 units are all dropped
     core_surface.io.mailbox = try termio.Mailbox.initSPSC(testing.allocator);
     defer core_surface.io.mailbox.deinit(testing.allocator);
 
+    // As handleKeyEventWithNative does before it delivers the key.
+    surface.expectKeyText('B', (48 << 16) | 1, Native);
     surface.sendWin32InputEventWithNative('B', (48 << 16) | 1, .press, Native);
     // TranslateMessage in another message loop posts one WM_CHAR per unit.
     surface.handleCharEvent(0x0644);
@@ -6860,6 +7014,98 @@ test "Win32 Input Mode closes an exited pane once for a key and the text a modal
         try testing.expect(duplicate.message != w32.WM_CLOSE);
     _ = w32.DispatchMessageW(&queued);
     try testing.expectEqual(@as(usize, 0), t.keys.window.tab_count);
+}
+
+test "key messages that a binding's modal loop dispatches wait until the key event ends" {
+    const testing = std.testing;
+    const K = KeyBindingTest;
+    const Dialog = struct {
+        const a_down: isize = (@as(isize, K.a.scancode) << 16) | 1;
+        const a_up: isize = a_down | 0xC0000000;
+        var hwnd: w32.HWND = undefined;
+        var copy = false;
+
+        fn answer(_: apprt.ClipboardRequest) Clipboard.Decision {
+            // The dialog's loop dispatches the messages queued for the pane.
+            // A message loop other than App.run that dispatched V translated
+            // it into a WM_CHAR copy first.
+            if (copy) _ = w32.SendMessageW(hwnd, w32.WM_CHAR, 'v', 1);
+            // Text typed after V, and a key that the dialog's loop translated.
+            _ = w32.SendMessageW(hwnd, w32.WM_CHAR, 'z', 1);
+            _ = w32.SendMessageW(hwnd, w32.WM_KEYDOWN, 'A', a_down);
+            _ = w32.SendMessageW(hwnd, w32.WM_CHAR, 'a', a_down);
+            _ = w32.SendMessageW(hwnd, w32.WM_KEYUP, 'A', a_up);
+            return .{};
+        }
+    };
+    for ([_]bool{ false, true }) |copy| {
+        errdefer std.debug.print("failing copy: {}\n", .{copy});
+        var t: WindowKeyTest = undefined;
+        try t.init(&.{"v=paste_from_selection"}, 1);
+        defer t.deinit();
+        const app = &t.keys.app;
+        app.selection_clipboard = .{};
+        defer app.selection_clipboard.deinit();
+        // A newline makes the paste unsafe, so the core asks to confirm it.
+        try app.selection_clipboard.write(testing.allocator, &.{.{ .mime = "text/plain", .data = "echo hi\n" }});
+        Dialog.hwnd = t.hwnd;
+        Dialog.copy = copy;
+        Clipboard.test_answer = &Dialog.answer;
+        defer Clipboard.test_answer = null;
+
+        // The binding consumed V, the paste was cancelled, and nothing was
+        // typed meanwhile.
+        t.send(&.{.{ K.v, .press }});
+        try t.keys.expectInput("");
+
+        // One message replays the rest. No key message is posted again for
+        // a message loop to translate a second time.
+        var msg: w32.MSG = undefined;
+        try testing.expect(w32.PeekMessageW(&msg, t.hwnd, Surface.WM_REPLAY_KEY_MESSAGES, Surface.WM_REPLAY_KEY_MESSAGES, w32.PM_REMOVE) != 0);
+        // A WM_QUIT left pending would match any filter; leave it queued.
+        if (w32.PeekMessageW(&msg, t.hwnd, w32.WM_KEYDOWN, w32.WM_SYSDEADCHAR, w32.PM_NOREMOVE) != 0)
+            try testing.expectEqual(w32.WM_QUIT, msg.message);
+
+        // The modal loop of another key's binding can dispatch the message.
+        // The messages wait until that key event ends.
+        t.keys.surface.input_event_depth += 1;
+        t.keys.surface.replayKeyMessagesWithNative(K.Keyboard);
+        try t.keys.expectInput("");
+        t.keys.surface.input_event_depth -= 1;
+
+        // In order: z is typed, A is written, and its copy is dropped.
+        t.keys.surface.replayKeyMessagesWithNative(K.Keyboard);
+        try t.keys.expectInput(K.unit('z') ++ K.record(K.a, 'a', .press, 0) ++ K.record(K.a, 0, .release, 0));
+    }
+}
+
+test "a full buffer of deferred key messages keeps every key-up" {
+    const testing = std.testing;
+    var app: App = undefined;
+    const surface = try testing.allocator.create(Surface);
+    defer testing.allocator.destroy(surface);
+    surface.* = .{ .app = &app };
+    // A modal loop dispatches messages during an input event.
+    surface.input_event_depth = 1;
+    const messages = &surface.deferred_key_messages;
+    for (0..messages.len) |i| try testing.expect(surface.deferKeyMessage(if (i % 2 == 0) .press else .char, i, 0));
+
+    // A key-up takes the place of the latest key-down or character.
+    try testing.expect(surface.deferKeyMessage(.release, 100, 0));
+    try testing.expectEqual(messages.len, surface.deferred_key_message_count);
+    try testing.expect(messages[messages.len - 1].kind == .release);
+    try testing.expectEqual(@as(usize, 100), messages[messages.len - 1].wparam);
+    try testing.expectEqual(@as(usize, messages.len - 2), messages[messages.len - 2].wparam);
+
+    // Further key-downs and characters are dropped.
+    try testing.expect(surface.deferKeyMessage(.press, 200, 0));
+    try testing.expect(surface.deferKeyMessage(.char, 201, 0));
+    try testing.expectEqual(@as(usize, 100), messages[messages.len - 1].wparam);
+
+    // Each key-up keeps its place, after the earlier ones.
+    try testing.expect(surface.deferKeyMessage(.release, 101, 0));
+    try testing.expectEqual(@as(usize, 100), messages[messages.len - 2].wparam);
+    try testing.expectEqual(@as(usize, 101), messages[messages.len - 1].wparam);
 }
 
 test "a binding that closes its own tab keeps the pane open until the key event ends" {
