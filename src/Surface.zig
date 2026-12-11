@@ -354,6 +354,14 @@ pub const Keyboard = struct {
     /// Its release is ignored as well, until the key is pressed again.
     last_ignored: ?u64 = null,
 
+    /// Win32 Input Mode as an apprt that encodes keys itself in that mode
+    /// read it for the key event it is delivering, if it set this. The IO
+    /// thread can change the mode at any time, and an apprt prepares the
+    /// event for the encoder the mode selects, so encodeKey uses this reading
+    /// instead of reading the mode again. The apprt sets it around its
+    /// keyCallback call.
+    win32_input: ?bool = null,
+
     pub fn deinit(self: *Keyboard, alloc: Allocator) void {
         for (self.sequence_queued.items) |req| req.deinit();
         self.sequence_queued.deinit(alloc);
@@ -3877,8 +3885,11 @@ fn encodeKey(
 
 /// Whether Win32 Input Mode makes the apprt the key encoder, which keeps
 /// the core key encoder silent. Only Windows honors the mode (see encodeKey).
+/// The apprt's own reading for the event it delivers comes first (see
+/// Keyboard.win32_input), so the two never disagree.
 fn win32InputMode(self: *Surface) bool {
     if (comptime builtin.target.os.tag != .windows) return false;
+    if (self.keyboard.win32_input) |mode| return mode;
     self.renderer_state.mutex.lockUncancelable(global.io());
     defer self.renderer_state.mutex.unlock(global.io());
     return self.io.terminal.modes.get(.win32_input);

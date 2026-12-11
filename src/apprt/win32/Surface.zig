@@ -2768,10 +2768,18 @@ pub fn handleDpiChange(self: *Surface) void {
 /// that dispatches the messages closing this pane, for instance when its
 /// program exits. The core and the caller still use the pane after the
 /// binding returns, so that close waits until now (see deferClose).
-fn deliverKeyEvent(self: *Surface, event: input.KeyEvent) ?CoreSurface.InputEffect {
+///
+/// `win32_input` is Win32 Input Mode as the caller read it to prepare the
+/// event, and the core uses that reading too (see
+/// CoreSurface.Keyboard.win32_input). The effect is `.unencoded` exactly
+/// when it is set and the key reaches the program.
+fn deliverKeyEvent(self: *Surface, event: input.KeyEvent, win32_input: bool) ?CoreSurface.InputEffect {
     const core_app = self.app.core_app;
     const id = self.core_surface.id;
     self.input_event_depth += 1;
+    const keyboard = &self.core_surface.keyboard;
+    const pinned = keyboard.win32_input;
+    keyboard.win32_input = win32_input;
     var failed = false;
     const effect = self.core_surface.keyCallback(event) catch |err| effect: {
         log.warn("key callback error, key dropped: {}", .{err});
@@ -2782,6 +2790,7 @@ fn deliverKeyEvent(self: *Surface, event: input.KeyEvent) ?CoreSurface.InputEffe
     // deferClose). Should a pane be released during it anyway, no surface
     // has its ID any more.
     if ((failed or effect == .closed) and core_app.findSurfaceByID(id) == null) return null;
+    self.core_surface.keyboard.win32_input = pinned;
     return if (self.endInputEvent()) effect else null;
 }
 
@@ -2829,18 +2838,23 @@ fn handleKeyEventWithNative(
 
     const key = mapVirtualKey(vk, scancode, extended);
 
-    // Build modifier state
-    const mods = getModifiers(native);
-
     // Win32 Input Mode (mode 9001): encode key events as
     // \x1b[Vk;Sc;Uc;Kd;Cs;Rc_ sequences that ConPTY reconstructs
     // into INPUT_RECORD structs. This provides full Unicode support
     // and bypasses ConPTY codepage issues.
     //
+    // The IO thread applies the program's mode changes meanwhile, so the
+    // mode is read once here, and the core encodes the key for the same
+    // reading (see deliverKeyEvent).
+    const win32_input = self.isWin32InputMode();
+
+    // Build modifier state
+    const mods = getModifiers(native);
+
     // We still need to check keybindings first (e.g., Ctrl+Shift+C
     // for copy) so they work in this mode. Only fall through to
     // Win32 input encoding if no binding matched.
-    if (self.isWin32InputMode()) {
+    if (win32_input) {
         // Every key goes through keyCallback first, modifier keys included.
         // It performs the key's bindings (Ctrl+Shift+C, shift+left_shift,
         // etc.), updates link hover when a modifier changes, and for a
@@ -2866,7 +2880,7 @@ fn handleKeyEventWithNative(
             .consumed_mods = .{},
             .utf8 = "", // no text — let Win32 input handle it
             .unshifted_codepoint = unshifted_cp,
-        }) orelse return;
+        }, true) orelse return;
         // A closing binding ended the key event in the core.
         if (effect == .closed) return;
         // keyCallback updates link hover for a modifier key it leaves
@@ -3028,7 +3042,7 @@ fn handleKeyEventWithNative(
         if (index < @TypeOf(self.program_keys).bit_length) self.program_keys.unset(index);
     }
 
-    const effect = self.deliverKeyEvent(event) orelse return;
+    const effect = self.deliverKeyEvent(event, false) orelse return;
     // A closing binding ended the key event in the core.
     if (effect == .closed) return;
     // A key sequence can end in this keyCallback too.
@@ -4000,6 +4014,9 @@ fn sendText(self: *Surface, utf16: []const u16) bool {
     };
     if (len == 0) return true;
 
+    // Read once: the core encodes the text for this reading, and the
+    // records are held below for it (see deliverKeyEvent).
+    const win32_input = self.isWin32InputMode();
     self.settleKeySequence(w32);
     const effect = self.deliverKeyEvent(.{
         .action = .press,
@@ -4008,7 +4025,7 @@ fn sendText(self: *Surface, utf16: []const u16) bool {
         .consumed_mods = .{},
         .composing = false,
         .utf8 = utf8_buf[0..len],
-    }) orelse return false;
+    }, win32_input) orelse return false;
     // A closing binding ended the key event in the core. deliverKeyEvent
     // found the pane, so it is still there.
     if (effect == .closed) return true;
@@ -4018,7 +4035,7 @@ fn sendText(self: *Surface, utf16: []const u16) bool {
         // The core wrote the text, a binding consumed it, or it started or
         // continued a key sequence. Outside Win32 Input Mode the core holds
         // its own encoding in the sequence; in it, hold the records there.
-        .consumed => if (self.core_surface.keySequencePending() and self.isWin32InputMode()) {
+        .consumed => if (self.core_surface.keySequencePending() and win32_input) {
             self.holding_key_sequence_input = true;
             defer self.holding_key_sequence_input = false;
             for (utf16) |unit| self.sendWin32CharEvent(unit);
@@ -7802,6 +7819,40 @@ test "Win32 Input Mode releases the keys still held when the pane loses focus" {
         t.send(&.{ .{ K.x, .press }, .{ K.x, .release } });
         try t.expectInput(K.record(K.a, 1, .press, K.left_ctrl) ++ K.record(K.a, 0, .release, K.left_ctrl) ++
             K.record(K.x, 'x', .press, 0) ++ K.record(K.x, 0, .release, 0));
+    }
+}
+
+test "a key reaches the program once when Win32 Input Mode changes during its key event" {
+    const testing = std.testing;
+    const K = KeyBindingTest;
+    // The IO thread applies the program's mode change after the pane read
+    // the mode for a key-down, before the core reads it to encode the key.
+    const Racing = struct {
+        var term: ?*terminal.Terminal = null;
+        fn GetKeyState(vk: i32) i16 {
+            if (term) |t| {
+                t.modes.set(.win32_input, !t.modes.get(.win32_input));
+                term = null;
+            }
+            return K.Keyboard.GetKeyState(vk);
+        }
+        const GetKeyboardState = K.Keyboard.GetKeyboardState;
+        const ToUnicode = K.Keyboard.ToUnicode;
+    };
+    for ([_]bool{ true, false }) |win32_input| {
+        errdefer std.debug.print("failing win32_input: {}\n", .{win32_input});
+        var t: K = undefined;
+        try t.init(&.{});
+        defer t.deinit();
+        const term = &t.surface.core_surface.io.terminal;
+        term.modes.set(.win32_input, win32_input);
+        K.Keyboard.down.set(K.x.vk);
+        Racing.term = term;
+        t.surface.handleKeyEventWithNative(K.x.vk, @as(isize, K.x.scancode) << 16 | 1, .press, Racing);
+        try testing.expect(Racing.term == null);
+        // The key is encoded for the mode the pane read.
+        try t.expectInput(if (win32_input) K.record(K.x, 'x', .press, 0) else "x");
+        try testing.expectEqual(null, t.surface.core_surface.keyboard.win32_input);
     }
 }
 
