@@ -12,7 +12,10 @@ A file for [guiding coding agents](https://agents.md/).
   - Prefer to run targeted tests with `-Dtest-filter` because the full
     test suite is slow to run.
 - **Test filter (Zig)**: `zig build test -Dtest-filter=<test name>`
-- **Formatting (Zig)**: `zig fmt .`
+- **Formatting (Zig)**: `zig fmt --exclude zig-pkg .`
+  - Check without rewriting: `zig fmt --check --exclude zig-pkg .`
+  - `zig-pkg/` holds the fetched, git-ignored package sources; plain
+    `zig fmt .` would rewrite them.
 - **Formatting (Swift)**: `swiftlint lint --strict --fix`
 - **Formatting (other)**: `prettier -w .`
 

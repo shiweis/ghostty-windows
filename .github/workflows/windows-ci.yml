@@ -149,8 +149,9 @@ jobs:
           zig test src/build/cache_prune.zig
           python3 test/win32/test_cache_maintenance.py
 
+      # Fetched package sources in zig-pkg/ are not ours to format.
       - name: zig fmt
-        run: zig fmt --check .
+        run: zig fmt --check --exclude zig-pkg .
 
       - name: Test Windows packaging
         run: python3 test/win32/test_package.py
