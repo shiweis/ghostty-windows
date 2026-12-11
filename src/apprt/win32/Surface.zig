@@ -792,11 +792,16 @@ fn deinitGui(self: *Surface) void {
         self.palette_paint_font = null;
     }
 
-    // Don't call DestroyWindow on the child HWND here. The OPENGL32.dll
-    // driver hooks into window destruction and segfaults after we've already
-    // cleaned up the WGL context. The child HWND will be automatically
-    // destroyed when the parent Window HWND is destroyed by Win32.
-    // Just null the hwnd field so nothing else tries to use it.
+    // Keep the child HWND: Win32 destroys it with the parent Window HWND.
+    // unref hides it first; the deinit calls on Window's error paths for a
+    // pane it could not add do not. On the leak path the WGL context and
+    // the DC stay alive on purpose, because a wedged renderer thread can
+    // still use them, and DestroyWindow would invalidate the DC. Messages
+    // already queued for the HWND go to App.unownedSurfaceWndProc once its
+    // back-pointer is cleared. OpenGL is no reason to keep it otherwise:
+    // deinit has released the WGL context and the DC by now, which
+    // Window.close requires before DestroyWindow. Just null the hwnd field
+    // so nothing else tries to use it.
     if (self.hwnd) |hwnd| {
         _ = w32.SetWindowLongPtrW(hwnd, w32.GWLP_USERDATA, 0);
     }
@@ -4388,10 +4393,6 @@ fn routeWin32InputKey(
 
 /// Encode and send a key event in Win32 Input Mode format.
 /// Format: \x1b[Vk;Sc;Uc;Kd;Cs;Rc_
-fn sendWin32InputEvent(self: *Surface, vk: u16, lparam: isize, action: input.Action) void {
-    self.sendWin32InputEventWithNative(vk, lparam, action, w32);
-}
-
 fn sendWin32InputEventWithNative(
     self: *Surface,
     vk: u16,
