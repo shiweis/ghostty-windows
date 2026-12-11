@@ -1680,6 +1680,127 @@ fn endDividerDrag(self: *Window) void {
     _ = w32.ReleaseCapture();
 }
 
+/// Build a new split tree from multiple existing tabs.
+fn buildMergedTabTree(
+    self: *Window,
+    indices: []const usize,
+    direction: SplitTree(Surface).Split.Direction,
+) !SplitTree(Surface) {
+    if (indices.len < 2) return error.InvalidTabSelection;
+
+    for (indices, 0..) |idx, i| {
+        if (idx >= self.tab_count) return error.InvalidTabSelection;
+
+        for (indices[0..i]) |previous| {
+            if (previous == idx) return error.InvalidTabSelection;
+        }
+    }
+
+    const alloc = self.app.core_app.alloc;
+    const anchor_surface = self.tab_active_surface[indices[0]];
+
+    // The first tree is borrowed. Subsequent trees are owned here.
+    var merged = self.tab_trees[indices[0]];
+    var owns_merged = false;
+
+    errdefer {
+        if (owns_merged) merged.deinit();
+    }
+
+    for (indices[1..]) |idx| {
+        const handle = merged.locate(anchor_surface) orelse
+            return error.InvalidTabSelection;
+
+        const next = try merged.split(
+            alloc,
+            handle,
+            direction,
+            0.5,
+            &self.tab_trees[idx],
+        );
+
+        if (owns_merged) merged.deinit();
+
+        merged = next;
+        owns_merged = true;
+    }
+
+    owns_merged = false;
+    return merged;
+}
+
+/// Merge selected tabs while preserving their existing split trees.
+pub fn mergeTabs(
+    self: *Window,
+    indices: []const usize,
+    direction: SplitTree(Surface).Split.Direction,
+) !bool {
+    if (indices.len < 2 or self.closing) return false;
+
+    var selected: [MAX_TABS]bool = @splat(false);
+
+    for (indices) |idx| {
+        if (idx >= self.tab_count or selected[idx]) return false;
+        selected[idx] = true;
+    }
+
+    const anchor_idx = indices[0];
+    const anchor_surface = self.tab_active_surface[anchor_idx];
+    const anchor_label = self.tab_labels[anchor_idx];
+
+    // Build the replacement before releasing any original tree.
+    const merged = try self.buildMergedTabTree(indices, direction);
+
+    // Keep ownership of all original trees until the new tab list
+    // has been published.
+    var old_trees: [MAX_TABS]SplitTree(Surface) = undefined;
+
+    for (indices, 0..) |idx, i| {
+        old_trees[i] = self.tab_trees[idx];
+    }
+
+    const old_count = self.tab_count;
+    var write: usize = 0;
+    var new_anchor_idx: usize = 0;
+
+    // Compact the tab arrays, preserving the order of unselected tabs.
+    for (0..old_count) |read| {
+        if (selected[read]) {
+            if (read == anchor_idx) {
+                new_anchor_idx = write;
+                self.tab_trees[write] = merged;
+                self.tab_active_surface[write] = anchor_surface;
+                self.tab_labels[write] = anchor_label;
+                write += 1;
+            }
+            continue;
+        }
+
+        if (write != read) {
+            self.tab_trees[write] = self.tab_trees[read];
+            self.tab_active_surface[write] = self.tab_active_surface[read];
+            self.tab_labels[write] = self.tab_labels[read];
+        }
+
+        write += 1;
+    }
+
+    // Publish the new tab list before releasing old references.
+    self.tab_count = write;
+    self.active_tab = new_anchor_idx;
+
+    for (old_trees[0..indices.len]) |*tree| {
+        tree.deinit();
+    }
+
+    self.refreshTabTitle(new_anchor_idx);
+    self.selectTabIndex(new_anchor_idx);
+    self.updateTabBarVisibility();
+    self.app.requestPaletteRefresh();
+
+    return true;
+}
+
 /// Create a new split in the active tab.
 pub fn newSplit(self: *Window, direction: SplitTree(Surface).Split.Direction) !void {
     if (self.tab_count == 0) return;
@@ -3551,11 +3672,6 @@ pub fn windowWndProc(
         },
 
         w32.WM_SIZE => {
-            // Minimizing does not hide child surface HWNDs, so tell the core
-            // to stop rendering the active tab while minimized. Return early:
-            // the client rect is 0x0 while minimized, so re-laying-out would
-            // both re-mark the surfaces visible (undoing the occlusion) and
-            // collapse the grid, and the resize overlay would flash offscreen.
             if (wparam == w32.SIZE_MINIMIZED) {
                 window.setActiveTabVisible(false);
                 window.positionTabBar(false);
@@ -3565,6 +3681,7 @@ pub fn windowWndProc(
                 window.setActiveTabVisible(window.isVisible());
             }
             window.handleResize();
+            window.tab_overview.position();
             return 0;
         },
         w32.WM_POWERBROADCAST => {
@@ -3594,6 +3711,7 @@ pub fn windowWndProc(
             window.updateDragHandles();
             window.requestStatusRefresh();
             window.positionTabBar(window.isVisible());
+            window.tab_overview.position();
             // Top-level move: child surface HWNDs do NOT receive WM_MOVE
             // (their position relative to the parent is unchanged), but the
             // scrollbar is a screen-positioned popup that must follow its
@@ -3608,20 +3726,15 @@ pub fn windowWndProc(
             return w32.DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         w32.WM_GETMINMAXINFO => {
-            // Apply user-configured size limits if any. lparam points
-            // to a MINMAXINFO the OS will consult for resize clamping.
-            if (window.min_track_w > 0 or window.min_track_h > 0 or
-                window.max_track_w > 0 or window.max_track_h > 0)
-            {
-                const mmi: *w32.MINMAXINFO = @ptrFromInt(@as(usize, @bitCast(lparam)));
-                if (window.min_track_w > 0) mmi.ptMinTrackSize.x = window.min_track_w;
-                if (window.min_track_h > 0) mmi.ptMinTrackSize.y = window.min_track_h;
-                if (window.max_track_w > 0) mmi.ptMaxTrackSize.x = window.max_track_w;
-                if (window.max_track_h > 0) mmi.ptMaxTrackSize.y = window.max_track_h;
-                return 0;
-            }
-            // No limits → fall through to DefWindowProc.
-            return w32.DefWindowProcW(hwnd, msg, wparam, lparam);
+            const mmi: *w32.MINMAXINFO = @ptrFromInt(@as(usize, @bitCast(lparam)));
+
+            mmi.ptMinTrackSize.x = @max(window.min_track_w, 600);
+            mmi.ptMinTrackSize.y = @max(window.min_track_h, 500);
+
+            if (window.max_track_w > 0) mmi.ptMaxTrackSize.x = window.max_track_w;
+            if (window.max_track_h > 0) mmi.ptMaxTrackSize.y = window.max_track_h;
+
+            return 0;
         },
         w32.WM_ENTERSIZEMOVE => {
             if (window.tab_count > 0) {

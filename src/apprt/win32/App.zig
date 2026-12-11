@@ -518,14 +518,6 @@ pub fn run(self: *App) !void {
                     if (!win.tab_overview.active) continue :loop;
                     const vk: u16 = @truncate(msg.wParam);
                     if (win.tab_overview.handleKey(hwnd, vk)) continue :loop;
-                    const ctrl = w32.GetKeyState(@as(i32, w32.VK_CONTROL)) < 0;
-                    const shift = w32.GetKeyState(@as(i32, w32.VK_SHIFT)) < 0;
-                    if (ctrl and (shift or !isEditShortcutVk(vk))) {
-                        win.tab_overview.hide(true);
-                        if (win.getActiveSurface()) |surface|
-                            surface.handleKeyEvent(msg.wParam, msg.lParam, .press);
-                        continue :loop;
-                    }
                 }
                 if (w32.IsDialogMessageW(win.tab_overview.hwnd.?, &msg) == 0) {
                     _ = w32.TranslateMessage(&msg);

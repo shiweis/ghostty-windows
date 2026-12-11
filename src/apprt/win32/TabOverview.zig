@@ -4,6 +4,8 @@ const TabOverview = @This();
 
 const std = @import("std");
 const Window = @import("Window.zig");
+const Surface = @import("Surface.zig");
+const SplitTree = @import("../../datastruct/split_tree.zig").SplitTree;
 const w32 = @import("win32.zig");
 
 pub const class_name = std.unicode.utf8ToUtf16LeStringLiteral("GhosttyTabOverview");
@@ -12,6 +14,8 @@ pub const list_id = 1002;
 const open_id = 1;
 const cancel_id = 2;
 const close_id = 3;
+const merge_vertical_id = 4;
+const merge_horizontal_id = 5;
 const max_tabs = 64;
 const ws_tabstop = 0x00010000;
 const ws_sysmenu = 0x00080000;
@@ -22,6 +26,24 @@ const lb_getcursel = 0x0188;
 const lb_gettopindex = 0x018E;
 const lb_settopindex = 0x0197;
 const wm_setredraw = 0x000B;
+const lb_getselcount = 0x0190;
+const lb_getselitems = 0x0191;
+const lbs_ownerdrawfixed = 0x0010;
+const lbs_hasstrings = 0x0040;
+const wm_drawitem = 0x002B;
+const od_selected = 0x0001;
+
+const DrawItemStruct = extern struct {
+    ctl_type: u32,
+    ctl_id: u32,
+    item_id: u32,
+    item_action: u32,
+    item_state: u32,
+    hwnd_item: ?w32.HWND,
+    hdc: w32.HDC,
+    rc_item: w32.RECT,
+    item_data: usize,
+};
 
 owner: ?*Window = null,
 hwnd: ?w32.HWND = null,
@@ -30,10 +52,14 @@ list: ?w32.HWND = null,
 open_button: ?w32.HWND = null,
 close_button: ?w32.HWND = null,
 cancel_button: ?w32.HWND = null,
+merge_vertical_button: ?w32.HWND = null,
+merge_horizontal_button: ?w32.HWND = null,
 label: ?w32.HWND = null,
 status: ?w32.HWND = null,
 font: ?*anyopaque = null,
 brush: ?w32.HBRUSH = null,
+edit_brush: ?w32.HBRUSH = null,
+edit_background: u32 = 0,
 background: u32 = 0,
 foreground: u32 = 0,
 scale: f32 = 1,
@@ -104,6 +130,7 @@ pub fn deinit(self: *TabOverview) void {
     }
     if (self.font) |font| _ = w32.DeleteObject(font);
     if (self.brush) |brush| _ = w32.DeleteObject(brush);
+    if (self.edit_brush) |brush| _ = w32.DeleteObject(brush);
     self.* = .{};
 }
 
@@ -132,7 +159,7 @@ fn create(self: *TabOverview, owner: *Window) !void {
         w32.WS_EX_TOOLWINDOW,
         class_name,
         std.unicode.utf8ToUtf16LeStringLiteral("Tab overview"),
-        w32.WS_POPUP | w32.WS_CAPTION | ws_sysmenu | w32.WS_THICKFRAME,
+        w32.WS_POPUP,
         0,
         0,
         self.px(540),
@@ -148,13 +175,22 @@ fn create(self: *TabOverview, owner: *Window) !void {
     const button = std.unicode.utf8ToUtf16LeStringLiteral("BUTTON");
     const empty = std.unicode.utf8ToUtf16LeStringLiteral("");
     self.label = try self.control(static, std.unicode.utf8ToUtf16LeStringLiteral("Search &tabs"), 0, 1003);
-    self.edit = try self.control(std.unicode.utf8ToUtf16LeStringLiteral("EDIT"), empty, w32.WS_BORDER | ws_tabstop | w32.ES_AUTOHSCROLL, search_id);
+    self.edit = try self.control(std.unicode.utf8ToUtf16LeStringLiteral("EDIT"), empty, ws_tabstop | w32.ES_AUTOHSCROLL, search_id);
+    _ = w32.SendMessageW(
+        self.edit.?,
+        0x00D3,
+        0x0003,
+        @as(isize, 10 | (10 << 16)),
+    );
     // Do not sort: list order follows tab order, with native scrolling and accessibility.
-    self.list = try self.control(std.unicode.utf8ToUtf16LeStringLiteral("LISTBOX"), empty, w32.WS_BORDER | w32.WS_VSCROLL | ws_tabstop | 0x0001 | 0x0100, list_id);
+    self.list = try self.control(std.unicode.utf8ToUtf16LeStringLiteral("LISTBOX"), empty, w32.WS_BORDER | w32.WS_VSCROLL | ws_tabstop | 0x0010 | 0x0040 | 0x0100 | 0x0800, list_id);
+    _ = w32.SendMessageW(self.list.?, 0x01A0, 0, @intCast(self.px(42)));
     self.status = try self.control(static, empty, 0, 1004);
     self.open_button = try self.control(button, std.unicode.utf8ToUtf16LeStringLiteral("&Switch"), ws_tabstop | 0x0001, open_id);
     self.close_button = try self.control(button, std.unicode.utf8ToUtf16LeStringLiteral("&Close tab"), ws_tabstop, close_id);
     self.cancel_button = try self.control(button, std.unicode.utf8ToUtf16LeStringLiteral("Cancel"), ws_tabstop, cancel_id);
+    self.merge_vertical_button = try self.control(button, std.unicode.utf8ToUtf16LeStringLiteral("Merge vertical"), ws_tabstop, merge_vertical_id);
+    self.merge_horizontal_button = try self.control(button, std.unicode.utf8ToUtf16LeStringLiteral("Merge horizontal"), ws_tabstop, merge_horizontal_id);
     _ = w32.SendMessageW(self.edit.?, 0x00C5, 255, 0); // EM_SETLIMITTEXT
     self.updateAppearance();
     self.layout();
@@ -170,6 +206,11 @@ pub fn updateAppearance(self: *TabOverview) void {
     const colors = owner.app.chromeColors();
     self.background = colors.mix(0);
     self.foreground = colors.mix(255);
+    self.edit_background = colors.mix(7);
+    if (w32.CreateSolidBrush(self.edit_background)) |brush| {
+        if (self.edit_brush) |old| _ = w32.DeleteObject(old);
+        self.edit_brush = brush;
+    }
     if (w32.CreateSolidBrush(self.background)) |brush| {
         if (self.brush) |old| _ = w32.DeleteObject(old);
         self.brush = brush;
@@ -179,7 +220,17 @@ pub fn updateAppearance(self: *TabOverview) void {
     const dark: u32 = @intFromBool(owner.app.windowThemeIsDark());
     _ = w32.DwmSetWindowAttribute(hwnd, w32.DWMWA_USE_IMMERSIVE_DARK_MODE, @ptrCast(&dark), @sizeOf(u32));
     const theme = Window.controlTheme(dark != 0);
-    for ([_]?w32.HWND{ self.label, self.edit, self.list, self.status, self.open_button, self.close_button, self.cancel_button }) |maybe| {
+    for ([_]?w32.HWND{
+        self.label,
+        self.edit,
+        self.list,
+        self.status,
+        self.open_button,
+        self.close_button,
+        self.merge_vertical_button,
+        self.merge_horizontal_button,
+        self.cancel_button,
+    }) |maybe| {
         const child = maybe orelse continue;
         _ = w32.SetWindowTheme(child, theme, null);
         if (self.font) |font| _ = w32.SendMessageW(child, w32.WM_SETFONT, @intFromPtr(font), 1);
@@ -190,36 +241,111 @@ pub fn updateAppearance(self: *TabOverview) void {
     _ = w32.InvalidateRect(hwnd, null, 1);
 }
 
-fn position(self: *TabOverview) void {
+pub fn position(self: *TabOverview) void {
     const owner = self.owner orelse return;
     const hwnd = self.hwnd orelse return;
+
     var rect: w32.RECT = undefined;
     if (w32.GetWindowRect(owner.hwnd.?, &rect) == 0) return;
+
     var work = rect;
     var monitor: w32.MONITORINFO = undefined;
     monitor.cbSize = @sizeOf(w32.MONITORINFO);
-    if (w32.GetMonitorInfoW(w32.MonitorFromWindow(owner.hwnd.?, w32.MONITOR_DEFAULTTONEAREST), &monitor) != 0) work = monitor.rcWork;
-    const width = @min(self.px(540), work.right - work.left);
-    const height = @min(self.px(440), work.bottom - work.top);
-    const x = std.math.clamp(rect.left + @divTrunc(rect.right - rect.left - width, 2), work.left, work.right - width);
-    const y = std.math.clamp(rect.top + @divTrunc(rect.bottom - rect.top - height, 2), work.top, work.bottom - height);
-    _ = w32.SetWindowPos(hwnd, null, x, y, width, height, w32.SWP_NOZORDER | w32.SWP_NOACTIVATE);
+
+    if (w32.GetMonitorInfoW(
+        w32.MonitorFromWindow(owner.hwnd.?, w32.MONITOR_DEFAULTTONEAREST),
+        &monitor,
+    ) != 0) {
+        work = monitor.rcWork;
+    }
+
+    const owner_width = rect.right - rect.left;
+    const owner_height = rect.bottom - rect.top;
+
+    const width = @min(self.px(540), owner_width);
+    const height = @min(self.px(440), owner_height);
+
+    const x = std.math.clamp(
+        rect.left + @divTrunc(rect.right - rect.left - width, 2),
+        work.left,
+        work.right - width,
+    );
+
+    const y = std.math.clamp(
+        rect.top + @divTrunc(rect.bottom - rect.top - height, 2),
+        work.top,
+        work.bottom - height,
+    );
+
+    _ = w32.SetWindowPos(
+        hwnd,
+        null,
+        x,
+        y,
+        width,
+        height,
+        w32.SWP_NOZORDER | w32.SWP_NOACTIVATE,
+    );
 }
 
 fn layout(self: *TabOverview) void {
     const hwnd = self.hwnd orelse return;
     var rect: w32.RECT = undefined;
     if (w32.GetClientRect(hwnd, &rect) == 0) return;
-    const pad = self.px(12);
+
+    const pad = self.px(20);
+    const gap = self.px(10);
     const width = @max(1, rect.right - 2 * pad);
-    const bottom = @max(self.px(130), rect.bottom - pad);
-    if (self.label) |h| _ = w32.MoveWindow(h, pad, pad, width, self.px(20), 1);
-    if (self.edit) |h| _ = w32.MoveWindow(h, pad, self.px(34), width, self.px(28), 1);
-    if (self.list) |h| _ = w32.MoveWindow(h, pad, self.px(72), width, @max(1, bottom - self.px(136)), 1);
-    if (self.status) |h| _ = w32.MoveWindow(h, pad, bottom - self.px(57), width, self.px(22), 1);
-    const button_width = @max(1, @divTrunc(width - 2 * pad, 3));
-    for ([_]?w32.HWND{ self.open_button, self.close_button, self.cancel_button }, 0..) |maybe, i| {
-        if (maybe) |h| _ = w32.MoveWindow(h, pad + @as(i32, @intCast(i)) * (button_width + pad), bottom - self.px(30), button_width, self.px(30), 1);
+    const bottom = rect.bottom - pad;
+
+    const label_height = self.px(24);
+    const edit_height = self.px(36);
+    const status_height = self.px(24);
+    const button_height = self.px(36);
+    const section_gap = self.px(12);
+
+    if (self.label) |h|
+        _ = w32.MoveWindow(h, pad, pad, width, label_height, 1);
+
+    if (self.edit) |h|
+        _ = w32.MoveWindow(h, pad, pad + label_height + gap, width, edit_height, 1);
+
+    const buttons_y = bottom - button_height;
+    const status_y = buttons_y - section_gap - status_height;
+    const list_y = pad + label_height + gap + edit_height + section_gap;
+    const min_list_height = self.px(100);
+    const list_height = @max(min_list_height, status_y - section_gap - list_y);
+
+    if (self.list) |h|
+        _ = w32.MoveWindow(h, pad, list_y, width, list_height, 1);
+
+    if (self.status) |h|
+        _ = w32.MoveWindow(h, pad, status_y, width, status_height, 1);
+
+    const button_widths = [_]i32{
+        @divTrunc(width * 14, 100),
+        @divTrunc(width * 14, 100),
+        @divTrunc(width * 26, 100),
+        @divTrunc(width * 26, 100),
+        @divTrunc(width * 14, 100),
+    };
+
+    const buttons = [_]?w32.HWND{
+        self.open_button,
+        self.close_button,
+        self.merge_vertical_button,
+        self.merge_horizontal_button,
+        self.cancel_button,
+    };
+
+    for (buttons, 0..) |maybe, i| {
+        if (maybe) |h| {
+            var x = pad;
+            for (button_widths[0..i]) |previous_width| {
+                x += previous_width + gap;
+            }
+            _ = w32.MoveWindow(h, x, buttons_y, button_widths[i], button_height, 1);
+        }
     }
 }
 
@@ -228,6 +354,94 @@ fn selectedID(self: *const TabOverview) ?u64 {
     const index = w32.SendMessageW(list, lb_getcursel, 0, 0);
     if (index < 0 or index >= self.count) return null;
     return self.results[@intCast(index)];
+}
+
+fn selectedTabIndices(
+    self: *TabOverview,
+    indices: *[max_tabs]usize,
+) usize {
+    const owner = self.owner orelse return 0;
+    const list = self.list orelse return 0;
+
+    const raw_count = w32.SendMessageW(list, lb_getselcount, 0, 0);
+    if (raw_count <= 0) return 0;
+
+    const count: usize = @intCast(raw_count);
+    var positions: [max_tabs]i32 = undefined;
+
+    const found = w32.SendMessageW(
+        list,
+        lb_getselitems,
+        count,
+        @bitCast(@intFromPtr(&positions)),
+    );
+
+    if (found <= 0) return 0;
+
+    var result: usize = 0;
+    for (positions[0..@intCast(found)]) |list_position| {
+        if (list_position < 0) continue;
+
+        const list_index: usize = @intCast(list_position);
+        if (list_index >= self.count) continue;
+
+        if (findTab(owner, self.results[list_index])) |tab_index| {
+            indices[result] = tab_index;
+            result += 1;
+        }
+    }
+
+    return result;
+}
+
+fn updateSelectionStatus(self: *TabOverview) void {
+    const status = self.status orelse return;
+
+    var indices: [max_tabs]usize = undefined;
+    const selected_count = self.selectedTabIndices(&indices);
+
+    var text: [96:0]u16 = undefined;
+    var buffer: [96]u8 = undefined;
+
+    const message = std.mem.print(
+        &buffer,
+        "{d} selected of {d} tabs.",
+        .{ selected_count, self.count },
+    ) catch return;
+
+    const len = std.unicode.utf8ToUtf16Le(&text, message) catch return;
+    text[len] = 0;
+
+    _ = w32.SetWindowTextW(status, &text);
+}
+
+fn mergeSelection(self: *TabOverview, direction: SplitTree(Surface).Split.Direction) void {
+    const owner = self.owner orelse return;
+    var indices: [max_tabs]usize = undefined;
+    const count = self.selectedTabIndices(&indices);
+
+    if (count < 2) {
+        if (self.status) |status| {
+            _ = w32.SetWindowTextW(
+                status,
+                std.unicode.utf8ToUtf16LeStringLiteral("Select at least two tabs to merge."),
+            );
+        }
+        return;
+    }
+
+    const merged = owner.mergeTabs(indices[0..count], direction) catch {
+        if (self.status) |status| {
+            _ = w32.SetWindowTextW(
+                status,
+                std.unicode.utf8ToUtf16LeStringLiteral("Could not merge selected tabs."),
+            );
+        }
+        return;
+    };
+
+    self.hide(true);
+    if (!merged) return;
 }
 
 /// Find a current tab from its snapshot identity without dereferencing a stale pointer.
@@ -298,12 +512,7 @@ pub fn refresh(self: *TabOverview) void {
         if (previous_index >= 0 and selected == previous_index and top > 0 and top < self.count)
             _ = w32.SendMessageW(list, lb_settopindex, @intCast(top), 0);
     }
-    var status: [96:0]u16 = undefined;
-    var status_buf: [96]u8 = undefined;
-    const message = std.mem.print(&status_buf, "{d} of {d} tabs. * marks the active tab.", .{ self.count, owner.tab_count }) catch return;
-    const status_len = std.unicode.utf8ToUtf16Le(&status, message) catch return;
-    status[status_len] = 0;
-    _ = w32.SetWindowTextW(self.status.?, &status);
+    self.updateSelectionStatus();
     _ = w32.EnableWindow(self.open_button.?, if (self.count > 0) 1 else 0);
     _ = w32.EnableWindow(self.close_button.?, if (self.count > 0) 1 else 0);
 }
@@ -359,6 +568,77 @@ fn wndProc(hwnd: w32.HWND, msg: u32, wparam: usize, lparam: isize) callconv(.win
     if (userdata == 0) return w32.DefWindowProcW(hwnd, msg, wparam, lparam);
     const self: *TabOverview = @ptrFromInt(@as(usize, @bitCast(userdata)));
     switch (msg) {
+        wm_drawitem => {
+            if (wparam != list_id) return 0;
+
+            const draw: *const DrawItemStruct = @ptrFromInt(
+                @as(usize, @bitCast(lparam)),
+            );
+            const item = draw.*;
+
+            if (item.item_id == std.math.maxInt(u32)) return 1;
+
+            const selected = (item.item_state & od_selected) != 0;
+            const owner = self.owner orelse return 1;
+            const colors = owner.app.chromeColors();
+            const bg = if (selected) colors.mix(25) else self.background;
+            const fg = self.foreground;
+
+            const brush = w32.CreateSolidBrush(bg) orelse return 1;
+            defer _ = w32.DeleteObject(brush);
+
+            var item_rect = item.rc_item;
+            item_rect.top += self.px(3);
+            item_rect.bottom -= self.px(3);
+            _ = w32.FillRect(item.hdc, &item_rect, brush);
+            _ = w32.SetBkMode(item.hdc, 1);
+            _ = w32.SetTextColor(item.hdc, fg);
+
+            const length = w32.SendMessageW(
+                item.hwnd_item.?,
+                0x018A,
+                item.item_id,
+                0,
+            );
+            if (length <= 0) return 1;
+
+            var text: [288]u16 = undefined;
+            const copied = w32.SendMessageW(
+                item.hwnd_item.?,
+                0x0189,
+                item.item_id,
+                @bitCast(@intFromPtr(&text)),
+            );
+            if (copied <= 0) return 1;
+
+            var rect = item.rc_item;
+            rect.left += self.px(12);
+            rect.right -= self.px(8);
+
+            _ = w32.DrawTextW(
+                item.hdc,
+                &text,
+                @intCast(copied),
+                &rect,
+                0x0024 | 0x8000,
+            );
+
+            return 1;
+        },
+        w32.WM_PAINT => {
+            var ps: w32.PAINTSTRUCT = undefined;
+            const dc = w32.BeginPaint(hwnd, &ps) orelse return 0;
+            defer _ = w32.EndPaint(hwnd, &ps);
+
+            var rect: w32.RECT = undefined;
+            _ = w32.GetClientRect(hwnd, &rect);
+
+            if (self.brush) |brush| {
+                _ = w32.FillRect(dc, &rect, brush);
+            }
+
+            return 0;
+        },
         w32.WM_CLOSE => {
             self.hide(true);
             return 0;
@@ -367,11 +647,14 @@ fn wndProc(hwnd: w32.HWND, msg: u32, wparam: usize, lparam: isize) callconv(.win
             const id: u16 = @truncate(wparam);
             const notification: u16 = @truncate(wparam >> 16);
             if (id == search_id and notification == w32.EN_CHANGE) self.refresh();
-            if (id == list_id and notification == 2) self.activateSelection(); // LBN_DBLCLK
+            if (id == list_id and notification == 1) self.updateSelectionStatus();
+            if (id == list_id and notification == 2) self.activateSelection();
             if (notification == 0) switch (id) {
                 open_id => self.activateSelection(),
                 cancel_id => self.hide(true),
                 close_id => self.closeSelection(),
+                merge_vertical_id => self.mergeSelection(.right),
+                merge_horizontal_id => self.mergeSelection(.down),
                 else => {},
             };
             return 0;
@@ -385,7 +668,6 @@ fn wndProc(hwnd: w32.HWND, msg: u32, wparam: usize, lparam: isize) callconv(.win
             return 0;
         },
         w32.WM_ACTIVATE => {
-            if (@as(u16, @truncate(wparam)) == w32.WA_INACTIVE) self.hide(false);
             return 0;
         },
         w32.WM_DPICHANGED => {
@@ -398,7 +680,13 @@ fn wndProc(hwnd: w32.HWND, msg: u32, wparam: usize, lparam: isize) callconv(.win
             self.layout();
             return 0;
         },
-        w32.WM_CTLCOLOREDIT, w32.WM_CTLCOLORLISTBOX, w32.WM_CTLCOLORSTATIC => {
+        w32.WM_CTLCOLOREDIT => {
+            const dc: w32.HDC = @ptrFromInt(wparam);
+            _ = w32.SetTextColor(dc, self.foreground);
+            _ = w32.SetBkColor(dc, self.edit_background);
+            if (self.edit_brush) |brush| return @bitCast(@intFromPtr(brush));
+        },
+        w32.WM_CTLCOLORLISTBOX, w32.WM_CTLCOLORSTATIC => {
             const dc: w32.HDC = @ptrFromInt(wparam);
             _ = w32.SetTextColor(dc, self.foreground);
             _ = w32.SetBkColor(dc, self.background);
@@ -436,7 +724,6 @@ test "tab overview native controls filtering stable selection DPI and teardown" 
     // Hidden test-owned HWNDs only: no foreground activation or global input.
     const testing = std.testing;
     const App = @import("App.zig");
-    const Surface = @import("Surface.zig");
     const Tree = @import("../../datastruct/split_tree.zig").SplitTree(Surface);
     const instance = w32.GetModuleHandleW(null) orelse return error.Win32Error;
     _ = try registerClass(instance);
