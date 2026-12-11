@@ -778,11 +778,18 @@ test_visibility() {
 }
 
 test_window_case() {
-    local name="$1" script
+    local name="$1" script rc
     echo "▶ test_$name (test-owned HWND messages only)"
     script="$(wslpath -w "$SCRIPT_DIR/test_$name.ps1")"
-    if powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$script" -ExePath "$GHOSTTY_EXE"; then
+    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$script" -ExePath "$GHOSTTY_EXE"
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
         PASS=$((PASS + 1))
+    elif [ "$rc" -eq 77 ]; then
+        # The script found an environment it cannot test in, such as the
+        # lock screen.
+        echo "  ⊘ Skipped by the environment"
+        SKIP=$((SKIP + 1))
     else
         FAIL=$((FAIL + 1))
     fi

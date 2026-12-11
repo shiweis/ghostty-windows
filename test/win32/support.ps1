@@ -29,3 +29,20 @@ function Complete-TestArtifacts([string]$Path, [bool]$Passed) {
         }
     }
 }
+
+# Exit status of a test that cannot run in the current environment. It is
+# neither a pass nor a failure of the code under test.
+$EnvironmentSkipExitCode = 77
+
+# Ends the script with $EnvironmentSkipExitCode while the session shows the
+# lock screen, where USER32 refuses focus and clipboard access. LogonUI.exe
+# runs in the session then. OpenInputDesktop still reports "Default", so it
+# cannot detect this state.
+function Exit-IfSessionLocked([string]$Test) {
+    $session = (Get-Process -Id $PID).SessionId
+    $logon = @(Get-Process -Name LogonUI -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session })
+    if ($logon.Count -gt 0) {
+        Write-Output "SKIP=$Test needs an unlocked desktop, but LogonUI.exe is running in session $session."
+        exit $EnvironmentSkipExitCode
+    }
+}
