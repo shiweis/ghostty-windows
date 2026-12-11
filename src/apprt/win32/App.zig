@@ -2442,12 +2442,9 @@ pub fn surfaceWndProc(
         },
 
         w32.WM_SYSCHAR => {
-            // TranslateMessage is skipped for ordinary keys on terminal
-            // surface windows (see App.translatesMessage), so WM_SYSCHAR
-            // only arrives for a Unicode packet injected while Alt is
-            // held, or via PostMessage or another message loop. Forwarding
-            // it to DefWindowProc would treat it as an unmatched menu
-            // accelerator and ring MessageBeep. Consume it unconditionally.
+            // Forwarding it to DefWindowProc would treat it as an unmatched
+            // menu accelerator and ring MessageBeep, so always consume it.
+            surface.handleSysCharEvent(wparam);
             return 0;
         },
 

@@ -316,6 +316,18 @@ pub const Keyboard = struct {
     /// length of a sequence.
     sequence_queued: std.ArrayList(termio.Message.WriteReq) = .empty,
 
+    /// The keys still down whose press `sequence_queued` holds (see
+    /// lastTriggerHash). Their releases are queued with their presses, so
+    /// the program receives both or neither.
+    sequence_pressed: std.ArrayList(u64) = .empty,
+
+    /// The keys whose press a dropped or completed sequence held, until
+    /// they are pressed again. The program never received their presses, so
+    /// their releases are not reported either. Pushing a key to
+    /// `sequence_pressed` reserves room here, so a sequence can always be
+    /// dropped.
+    sequence_dropped: std.ArrayList(u64) = .empty,
+
     /// How many times queued keys were flushed to the pty (wrapping). An
     /// apprt that queues its own input (see queueKeySequenceInput) compares
     /// this across calls to learn whether that input was written or dropped.
@@ -337,6 +349,18 @@ pub const Keyboard = struct {
     /// a combination to be handled by different bindings before the release
     /// of the prior (namely since you can't bind modifier-only).
     last_trigger: ?u64 = null,
+
+    /// The key that an ignore binding last dropped (see lastTriggerHash).
+    /// Its release is ignored as well, until the key is pressed again.
+    last_ignored: ?u64 = null,
+
+    pub fn deinit(self: *Keyboard, alloc: Allocator) void {
+        for (self.sequence_queued.items) |req| req.deinit();
+        self.sequence_queued.deinit(alloc);
+        self.sequence_pressed.deinit(alloc);
+        self.sequence_dropped.deinit(alloc);
+        self.table_stack.deinit(alloc);
+    }
 };
 
 /// The configuration that a surface has, this is copied from the main
@@ -987,9 +1011,7 @@ pub fn deinit(self: *Surface) void {
     }
 
     // Clean up our keyboard state
-    for (self.keyboard.sequence_queued.items) |req| req.deinit();
-    self.keyboard.sequence_queued.deinit(self.alloc);
-    self.keyboard.table_stack.deinit(self.alloc);
+    self.keyboard.deinit(self.alloc);
 
     // Clean up our font grid
     self.app.font_grid_set.deref(self.font_grid_key);
@@ -3174,13 +3196,18 @@ pub fn keyCallback(
         .write => |v| v,
         .none => return .ignored,
         // The apprt encodes the key itself in Win32 Input Mode and writes
-        // it, so a keypress other than a modifier is typing, as an encoded
-        // one is. A key-up is not: the apprt writes key-ups as well, but the
-        // legacy encoding sends none, and the key-up of the key that ended
-        // the child must not close a surface that wait-after-command keeps
-        // open.
+        // it, so a keypress other than a modifier or a lock key is typing,
+        // as an encoded one is. The legacy encoding writes nothing for
+        // those. A key-up is not typing either: the apprt writes key-ups as
+        // well, but the legacy encoding sends none, and the key-up of the
+        // key that ended the child must not close a surface that
+        // wait-after-command keeps open.
         .apprt => {
-            if (event.action == .release or event.key.modifier()) return .unencoded;
+            const typing = switch (event.key) {
+                .caps_lock, .num_lock, .scroll_lock => false,
+                else => !event.key.modifier(),
+            };
+            if (event.action == .release or !typing) return .unencoded;
 
             if (self.child_exited) {
                 self.close();
@@ -3272,8 +3299,9 @@ fn maybeHandleBinding(
         // Release events never trigger a binding but we need to check if
         // we consumed the press event so we don't encode the release.
         .release => {
+            const hash = lastTriggerHash(event);
             if (self.keyboard.last_trigger) |last| {
-                if (last == lastTriggerHash(event)) {
+                if (last == hash) {
                     // We don't reset the last trigger on release because
                     // an apprt may send multiple release events for a single
                     // press event.
@@ -3281,14 +3309,47 @@ fn maybeHandleBinding(
                 }
             }
 
+            // An ignored key's release is ignored too.
+            if (self.keyboard.last_ignored) |last| {
+                if (last == hash) return .ignored;
+            }
+
+            // The pending sequence holds this key's press, so it holds the
+            // release with it.
+            const pressed = &self.keyboard.sequence_pressed;
+            if (std.mem.indexOfScalar(u64, pressed.items, hash)) |i| {
+                switch (try self.encodeKey(event, insp_ev)) {
+                    .write => |req| self.keyboard.sequence_queued.append(self.alloc, req) catch |err| {
+                        req.deinit();
+                        return err;
+                    },
+                    .none, .apprt => {},
+                }
+                _ = pressed.swapRemove(i);
+                return .consumed;
+            }
+
+            // The program never received this key's press.
+            if (std.mem.indexOfScalar(u64, self.keyboard.sequence_dropped.items, hash) != null) {
+                return .consumed;
+            }
+
             return null;
         },
 
-        // A new key-down of the bound key is reported unless a binding
-        // consumes it too, so its release is reported again. Then carry on
-        // processing.
-        .press, .repeat => if (self.keyboard.last_trigger) |last| {
-            if (last == lastTriggerHash(event)) self.keyboard.last_trigger = null;
+        // A new key-down of a bound, ignored or dropped key is reported
+        // unless a binding takes it too, so its release is reported again.
+        // Then carry on processing.
+        .press, .repeat => {
+            const hash = lastTriggerHash(event);
+            if (self.keyboard.last_trigger) |last| {
+                if (last == hash) self.keyboard.last_trigger = null;
+            }
+            if (self.keyboard.last_ignored) |last| {
+                if (last == hash) self.keyboard.last_ignored = null;
+            }
+            const dropped = &self.keyboard.sequence_dropped;
+            if (std.mem.indexOfScalar(u64, dropped.items, hash)) |i| _ = dropped.swapRemove(i);
         },
     }
 
@@ -3310,6 +3371,7 @@ fn maybeHandleBinding(
             // invalid sequence handling to ignore it.
             if (self.catchAllIsIgnore()) {
                 self.endKeySequence(.drop, .retain);
+                self.keyboard.last_ignored = lastTriggerHash(event);
                 return .ignored;
             }
 
@@ -3356,9 +3418,18 @@ fn maybeHandleBinding(
             // nothing, and the Win32 apprt queues its own encoding of this
             // event with queueKeySequenceInput.
             switch (try self.encodeKey(event, insp_ev)) {
-                .write => |req| self.keyboard.sequence_queued.append(self.alloc, req) catch |err| {
-                    req.deinit();
-                    return err;
+                .write => |req| {
+                    errdefer req.deinit();
+                    // Room to hold this key's release with its press, and
+                    // to drop both.
+                    const pressed = &self.keyboard.sequence_pressed;
+                    try pressed.ensureUnusedCapacity(self.alloc, 1);
+                    try self.keyboard.sequence_dropped.ensureUnusedCapacity(
+                        self.alloc,
+                        pressed.items.len + 1,
+                    );
+                    try self.keyboard.sequence_queued.append(self.alloc, req);
+                    pressed.appendAssumeCapacity(lastTriggerHash(event));
                 },
                 .none, .apprt => {},
             }
@@ -3421,12 +3492,14 @@ fn maybeHandleBinding(
         for (closing_sequence.items) |req| req.deinit();
         closing_sequence.deinit(alloc);
     }
+    var closing_dropped: usize = 0;
     if (closing) {
         std.mem.swap(
             std.ArrayList(termio.Message.WriteReq),
             &closing_sequence,
             &self.keyboard.sequence_queued,
         );
+        closing_dropped = self.keyboard.sequence_dropped.items.len;
         self.endKeySequence(.drop, .retain);
     }
 
@@ -3480,17 +3553,25 @@ fn maybeHandleBinding(
             // If we're in a sequence, clear it.
             self.endKeySequence(.drop, .retain);
 
+            self.keyboard.last_ignored = lastTriggerHash(event);
             return .ignored;
         };
     }
 
     // A closing binding that was not performed leaves the surface open and
-    // its sequence's keys to the handling below.
-    if (closing and !performed) std.mem.swap(
-        std.ArrayList(termio.Message.WriteReq),
-        &closing_sequence,
-        &self.keyboard.sequence_queued,
-    );
+    // its sequence's keys, including the keys still down, to the handling
+    // below.
+    if (closing and !performed) {
+        std.mem.swap(
+            std.ArrayList(termio.Message.WriteReq),
+            &closing_sequence,
+            &self.keyboard.sequence_queued,
+        );
+        const dropped = &self.keyboard.sequence_dropped;
+        const start = @min(closing_dropped, dropped.items.len);
+        try self.keyboard.sequence_pressed.appendSlice(self.alloc, dropped.items[start..]);
+        dropped.shrinkRetainingCapacity(start);
+    }
 
     // If we have the performable flag and the action was not performed,
     // then we act as though a binding didn't exist.
@@ -3651,6 +3732,17 @@ fn endKeySequence(
     // No matter what we clear our current sequence set. This restores
     // the set we look at to the root set.
     self.keyboard.sequence_set = null;
+
+    // The keys still down whose press the sequence held. After a flush the
+    // program has their presses, so their releases are reported as usual.
+    // After a drop it never will, so their releases are dropped as well.
+    if (action == .drop) self.keyboard.sequence_dropped.appendSliceAssumeCapacity(
+        self.keyboard.sequence_pressed.items,
+    );
+    switch (mem) {
+        .free => self.keyboard.sequence_pressed.clearAndFree(self.alloc),
+        .retain => self.keyboard.sequence_pressed.clearRetainingCapacity(),
+    }
 
     // If we have no queued data, there is nothing else to do.
     if (self.keyboard.sequence_queued.items.len == 0) return;
@@ -5501,7 +5593,18 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
         .reset => {
             self.renderer_state.mutex.lockUncancelable(global.io());
             defer self.renderer_state.mutex.unlock(global.io());
-            self.renderer_state.terminal.fullReset();
+            const t = self.renderer_state.terminal;
+            // On Windows, ConPTY requests Win32 Input Mode and focus
+            // reporting once, when its session starts, and again after a
+            // reset that the program sends through it. It never sees this
+            // reset, so keep them as they are.
+            const win32_input = t.modes.get(.win32_input);
+            const focus_event = t.modes.get(.focus_event);
+            t.fullReset();
+            if (comptime builtin.os.tag == .windows) {
+                t.modes.set(.win32_input, win32_input);
+                t.modes.set(.focus_event, focus_event);
+            }
         },
 
         .start_search => {
