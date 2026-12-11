@@ -2936,6 +2936,14 @@ fn handleKeyEventWithNative(
     // The modifier set actually encoded into the key event. AltGr handling
     // below may clear ctrl+alt on this copy without disturbing `mods`.
     var event_mods = mods;
+    // Whether this key-down typed a dead key.
+    var typed_dead_key = false;
+
+    // Settle a key sequence that ended outside a keyCallback, as a config
+    // reload drops it, before ToUnicode composes this key with a dead key
+    // that the discarded sequence held. The sequence may have begun in Win32
+    // Input Mode, before the mode was turned off.
+    self.settleKeySequence(native);
 
     if ((actual_action == .press or actual_action == .repeat) and !isModifierVk(vk)) {
         // App.run skips TranslateMessage for surface keyboard messages, so
@@ -2943,6 +2951,18 @@ fn handleKeyEventWithNative(
         // means composed text (including composition with a previously
         // pending dead key); result<0 means VK is itself a dead key and
         // ToUnicode just stored it for the next call.
+        //
+        // The text is needed before keyCallback, for the bindings and the
+        // encoder, so a key that translates (a letter, Space, Enter) uses
+        // up a pending dead key here even when a binding then consumes or
+        // drops it. In Win32 Input Mode such a key leaves the dead key for
+        // the next key instead, as an accelerator does in other Windows
+        // programs (see countDroppedKeyText). Matching that here would mean
+        // translating without changing the state first and committing the
+        // translation only once the key reaches the program, but
+        // keyCallback's effect does not tell a binding that consumed the key
+        // from the core encoding it. Sequence leaders use up the dead key on
+        // both paths.
         var keyboard_state: [256]u8 = undefined;
         if (native.GetKeyboardState(&keyboard_state) != 0) {
             // The scan code is masked to 8 bits: bit 24 of lparam is the
@@ -2958,6 +2978,7 @@ fn handleKeyEventWithNative(
                 0,
             );
             self.recordKeyTranslation(result);
+            typed_dead_key = result < 0;
             if (result > 0) {
                 const utf16_slice = utf16_buf[0..@min(@as(usize, @intCast(result)), utf16_buf.len)];
                 // Skip Ctrl-induced control chars (0x01-0x1A): the core
@@ -3007,7 +3028,16 @@ fn handleKeyEventWithNative(
         if (index < @TypeOf(self.program_keys).bit_length) self.program_keys.unset(index);
     }
 
-    _ = self.deliverKeyEvent(event);
+    const effect = self.deliverKeyEvent(event) orelse return;
+    // A closing binding ended the key event in the core.
+    if (effect == .closed) return;
+    // A key sequence can end in this keyCallback too.
+    self.settleKeySequence(native);
+    // A dead key typed as a key of a pending sequence waits with it, and is
+    // drained if a binding discards the sequence, as in Win32 Input Mode.
+    if (typed_dead_key and effect == .consumed and self.core_surface.keySequencePending()) {
+        self.dead_key_held = true;
+    }
 }
 
 /// Handle WM_CHAR — character input after translation.
@@ -4321,7 +4351,8 @@ const to_unicode_keep_state: u32 = 1 << 2;
 /// Count the WM_CHAR copies of a Win32 Input Mode key-down that a binding
 /// consumed or dropped, so handleCharEvent drops them (see key_text_units).
 /// The key sends no text, and the keyboard state is left alone, so a dead
-/// key still applies to the next key.
+/// key still applies to the next key. Outside this mode the key has used up
+/// the dead key already (see handleKeyEventWithNative).
 fn countDroppedKeyText(self: *Surface, vk: u16, lparam: isize, comptime native: type) void {
     var keyboard_state: [256]u8 = undefined;
     if (native.GetKeyboardState(&keyboard_state) == 0) return;
@@ -7104,6 +7135,7 @@ const KeyBindingTest = struct {
     const enter: Key = .{ .vk = w32.VK_RETURN, .scancode = 0x1C };
     const escape: Key = .{ .vk = w32.VK_ESCAPE, .scancode = 0x01 };
     const backquote: Key = .{ .vk = w32.VK_OEM_3, .scancode = 0x29 };
+    const f1: Key = .{ .vk = w32.VK_F1, .scancode = 0x3B };
     const Event = struct { Key, input.Action };
 
     /// Control key states in input records.
@@ -7590,6 +7622,57 @@ test "Win32 Input Mode clears a dead key typed as a leader when a binding discar
         try std.testing.expectEqual(case.dead_key, K.Keyboard.dead_key);
         t.send(&.{ .{ K.e, .press }, .{ K.e, .release } });
         try t.expectInput(case.typed);
+    }
+}
+
+test "the legacy key path drains a dead key that a dropped key sequence held" {
+    const testing = std.testing;
+    const K = KeyBindingTest;
+    // F1 completes the sequence. ToUnicode does not translate it, so the
+    // dead key typed as the leader is still pending afterwards.
+    for ([_]bool{ true, false }) |leader_win32_input| {
+        errdefer std.debug.print("failing leader_win32_input: {}\n", .{leader_win32_input});
+        var t: K = undefined;
+        try t.init(&.{"backquote>f1=text:F"});
+        defer t.deinit();
+        K.Keyboard.dead_grave = true;
+        const term = &t.surface.core_surface.io.terminal;
+
+        // The leader is typed in Win32 Input Mode, or outside it. Then the
+        // mode is off, as after a program turned it off.
+        term.modes.set(.win32_input, leader_win32_input);
+        t.send(&.{ .{ K.backquote, .press }, .{ K.backquote, .release } });
+        term.modes.set(.win32_input, false);
+        t.send(&.{ .{ K.f1, .press }, .{ K.f1, .release } });
+        try t.expectInput("F");
+
+        // The binding discarded the dead key with the sequence, so e is not
+        // accented.
+        try testing.expect(!K.Keyboard.dead_key);
+        t.send(&.{ .{ K.e, .press }, .{ K.e, .release } });
+        try t.expectInput("e");
+    }
+
+    // A config reload discards the sequence outside any key event. The dead
+    // key is drained before the next key is translated.
+    for ([_]bool{ true, false }) |leader_win32_input| {
+        errdefer std.debug.print("failing reload with leader_win32_input: {}\n", .{leader_win32_input});
+        var t: K = undefined;
+        try t.init(&.{"backquote>f1=text:F"});
+        defer t.deinit();
+        K.Keyboard.dead_grave = true;
+        const core_surface = &t.surface.core_surface;
+        core_surface.io.terminal.modes.set(.win32_input, leader_win32_input);
+        t.send(&.{ .{ K.backquote, .press }, .{ K.backquote, .release } });
+        core_surface.io.terminal.modes.set(.win32_input, false);
+        // As Surface.updateConfig does through endKeySequence(.drop, .free).
+        const keyboard = &core_surface.keyboard;
+        keyboard.sequence_set = null;
+        for (keyboard.sequence_queued.items) |req| req.deinit();
+        keyboard.sequence_queued.clearRetainingCapacity();
+        keyboard.sequence_pressed.clearRetainingCapacity();
+        t.send(&.{ .{ K.e, .press }, .{ K.e, .release } });
+        try t.expectInput("e");
     }
 }
 
