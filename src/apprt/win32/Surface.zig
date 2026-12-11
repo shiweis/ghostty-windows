@@ -137,6 +137,11 @@ ime_composing: bool = false,
 /// key event clears the count.
 key_text_units: u8 = 0,
 
+/// The last key event was the key-down of a Unicode packet, whose character
+/// follows as WM_CHAR, or as WM_SYSCHAR while Alt is held (see
+/// handleSysCharEvent). The next key or character event clears it.
+packet_char_pending: bool = false,
+
 /// Whether the user is actively dragging a window border/titlebar.
 /// During live resize, handleResize blocks until the renderer draws
 /// one frame at the new size (or a timeout expires), eliminating the
@@ -2721,8 +2726,9 @@ pub fn handleDpiChange(self: *Surface) void {
 }
 
 /// Pass a key event to the core surface. Returns its effect, or null when
-/// the caller must stop handling the event: keyCallback failed, or this
-/// pane is gone or closing, so `self` may be invalid.
+/// the caller must stop handling the event: this pane is gone or closing,
+/// so `self` may be invalid. A key that keyCallback failed to handle is
+/// dropped, as `.ignored`.
 ///
 /// A binding can open a modal loop, like the unsafe paste confirmation,
 /// that dispatches the messages closing this pane, for instance when its
@@ -2732,15 +2738,16 @@ fn deliverKeyEvent(self: *Surface, event: input.KeyEvent) ?CoreSurface.InputEffe
     const core_app = self.app.core_app;
     const id = self.core_surface.id;
     self.input_event_depth += 1;
+    var failed = false;
     const effect = self.core_surface.keyCallback(event) catch |err| effect: {
-        log.err("key callback error: {}", .{err});
-        break :effect null;
+        log.warn("key callback error, key dropped: {}", .{err});
+        failed = true;
+        break :effect .ignored;
     };
     // Closing bindings and every other close wait for this event (see
     // deferClose). Should a pane be released during it anyway, no surface
     // has its ID any more.
-    const closed = if (effect) |e| e == .closed else true;
-    if (closed and core_app.findSurfaceByID(id) == null) return null;
+    if ((failed or effect == .closed) and core_app.findSurfaceByID(id) == null) return null;
     return if (self.endInputEvent()) effect else null;
 }
 
@@ -2774,13 +2781,18 @@ fn handleKeyEventWithNative(
     // emoji panel, voice typing, on-screen keyboards, and Unicode
     // injection). The message loop translates it (see
     // App.translatesMessage) and the character follows as WM_CHAR.
-    if (vk == w32.VK_PACKET) return;
+    if (vk == w32.VK_PACKET) {
+        if (action != .release) self.packet_char_pending = true;
+        return;
+    }
+    self.packet_char_pending = false;
 
     // Determine left/right for modifier keys using the extended key flag
-    // (bit 24 of lparam) and specific left/right VK codes.
+    // (bit 24 of lparam), the scan code and specific left/right VK codes.
     const extended = (lparam & (1 << 24)) != 0;
+    const scancode: u8 = @intCast((lparam >> 16) & 0xFF);
 
-    const key = mapVirtualKey(vk, extended);
+    const key = mapVirtualKey(vk, scancode, extended);
 
     // Build modifier state
     const mods = getModifiers(native);
@@ -2879,10 +2891,9 @@ fn handleKeyEventWithNative(
         // ToUnicode just stored it for the next call.
         var keyboard_state: [256]u8 = undefined;
         if (native.GetKeyboardState(&keyboard_state) != 0) {
-            // Mask to 8 bits — bit 24 of lparam is the extended-key flag,
-            // not part of the scancode. Including it broke ToUnicode for
-            // AltGr layouts (German, Polish) and arrow/numpad keys.
-            const scancode: u32 = @intCast((lparam >> 16) & 0xFF);
+            // The scan code is masked to 8 bits: bit 24 of lparam is the
+            // extended-key flag. Including it broke ToUnicode for AltGr
+            // layouts (German, Polish) and arrow/numpad keys.
             var utf16_buf: [4]u16 = undefined;
             const result = native.ToUnicode(
                 @intCast(vk),
@@ -2942,6 +2953,7 @@ fn handleKeyEventWithNative(
 /// containing a UTF-16 surrogate pair (high then low). See sendText.
 pub fn handleCharEvent(self: *Surface, wparam: usize) void {
     if (!self.core_surface_ready) return;
+    self.packet_char_pending = false;
 
     // A message loop that is not App.run (window move/size) passes every
     // key to TranslateMessage. Its WM_CHAR messages repeat text the key
@@ -2973,6 +2985,15 @@ pub fn handleCharEvent(self: *Surface, wparam: usize) void {
     }
     self.high_surrogate = 0; // Reset any stale high surrogate.
     _ = self.sendText(&.{char_code});
+}
+
+/// Handle WM_SYSCHAR. App.run skips TranslateMessage for ordinary keys on
+/// terminal surface windows (see App.translatesMessage), so it holds the
+/// character of a Unicode packet injected while Alt is held, which is
+/// typed. Other WM_SYSCHAR messages come from PostMessage, or from another
+/// message loop that translated a key the pane already handled.
+pub fn handleSysCharEvent(self: *Surface, wparam: usize) void {
+    if (self.packet_char_pending) self.handleCharEvent(wparam);
 }
 
 /// Release pointer capture when recovering from an interrupted mouse session.
@@ -3434,7 +3455,7 @@ fn updateImePreedit(self: *Surface, comptime native: type) void {
 /// that ConPTY can reconstruct codepoints above U+FFFF.
 ///
 /// Returns false when the caller must not use the pane any more, as for a
-/// null from deliverKeyEvent: the text closed or freed it, or it failed.
+/// null from deliverKeyEvent: the text closed or freed it.
 fn sendText(self: *Surface, utf16: []const u16) bool {
     // UTF-8 takes at most 3 bytes per UTF-16 code unit. The stack buffer
     // covers long CJK phrases.
@@ -4142,7 +4163,7 @@ fn isModifierVk(vk: u16) bool {
 }
 
 /// Map a Win32 virtual key code to a Ghostty input.Key.
-fn mapVirtualKey(vk: u16, extended: bool) input.Key {
+fn mapVirtualKey(vk: u16, scancode: u8, extended: bool) input.Key {
     return switch (vk) {
         // Letter keys (A-Z: 0x41-0x5A)
         0x41 => .key_a,
@@ -4236,7 +4257,9 @@ fn mapVirtualKey(vk: u16, extended: bool) input.Key {
         w32.VK_RMENU => .alt_right,
         w32.VK_LWIN => .meta_left,
         w32.VK_RWIN => .meta_right,
-        w32.VK_SHIFT => if (extended) .shift_right else .shift_left,
+        // Windows sets the extended-key flag for neither Shift key. Right
+        // Shift has its own scan code on every layout.
+        w32.VK_SHIFT => if (scancode == 0x36) .shift_right else .shift_left,
         w32.VK_CONTROL => if (extended) .control_right else .control_left,
         w32.VK_MENU => if (extended) .alt_right else .alt_left,
 
@@ -4554,7 +4577,7 @@ test "Win32 Input Mode drops keys bound to ignore and their releases" {
         core_surface.rt_surface = surface;
         core_surface.mouse = .{};
         core_surface.keyboard = .{};
-        defer core_surface.keyboard.sequence_queued.deinit(testing.allocator);
+        defer core_surface.keyboard.deinit(testing.allocator);
         core_surface.pressed_key = null;
         core_surface.inspector = null;
         core_surface.child_exited = false;
@@ -4977,11 +5000,12 @@ test "an IME commit that closes its pane ends the composition handling" {
     const testing = std.testing;
     const wide = std.unicode.utf8ToUtf16LeStringLiteral;
 
-    // The IME for this test commits "x" while it starts composing "y", and
-    // counts what the handler asks of it afterwards.
+    // The IME for this test commits `result` while it starts composing "y",
+    // and counts what the handler asks of it afterwards.
     const Ime = struct {
         extern "user32" fn GetCursor() callconv(.winapi) ?w32.HCURSOR;
 
+        var result: []const u16 = wide("x");
         var composition_reads: usize = 0;
         var placements: usize = 0;
 
@@ -4995,7 +5019,7 @@ test "an IME commit that closes its pane ends the composition handling" {
 
         fn ImmGetCompositionStringW(_: w32.HIMC, index: u32, buf: ?[*]u16, len: u32) i32 {
             const text: []const u16 = switch (index) {
-                w32.GCS_RESULTSTR => wide("x"),
+                w32.GCS_RESULTSTR => result,
                 w32.GCS_COMPSTR => blk: {
                     composition_reads += 1;
                     break :blk wide("y");
@@ -5044,7 +5068,7 @@ test "an IME commit that closes its pane ends the composition handling" {
     core_surface.rt_surface = surface;
     core_surface.mouse = .{};
     core_surface.keyboard = .{};
-    defer core_surface.keyboard.sequence_queued.deinit(testing.allocator);
+    defer core_surface.keyboard.deinit(testing.allocator);
     core_surface.pressed_key = null;
     core_surface.inspector = null;
     core_surface.readonly = false;
@@ -5099,6 +5123,38 @@ test "an IME commit that closes its pane ends the composition handling" {
     try testing.expect(written == null);
     try testing.expect(w32.PeekMessageW(&queued, hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_REMOVE) != 0);
     try testing.expectEqual(w32.WM_CLOSE, queued.message);
+    if (w32.PeekMessageW(&queued, hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_NOREMOVE) != 0)
+        try testing.expect(queued.message != w32.WM_CLOSE);
+
+    // The same holds for a commit longer than the handler's stack buffer.
+    // The test keeps the pane its close would free.
+    surface.close_requested = false;
+    Ime.composition_reads = 0;
+    Ime.placements = 0;
+    const result_65: [65]u16 = @splat('x');
+    Ime.result = &result_65;
+    try testing.expect(surface.handleImeCompositionWithNative(w32.GCS_RESULTSTR | w32.GCS_COMPSTR, Ime));
+    try testing.expectEqual(@as(usize, 0), Ime.composition_reads);
+    try testing.expectEqual(@as(usize, 0), Ime.placements);
+    try testing.expect(w32.PeekMessageW(&queued, hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_REMOVE) != 0);
+    try testing.expectEqual(w32.WM_CLOSE, queued.message);
+    surface.close_requested = false;
+
+    // A commit that fails in the core leaves the pane open, so the handler
+    // goes on. Outside Win32 Input Mode, encoding this commit allocates.
+    core_surface.child_exited = false;
+    core_surface.io.terminal.modes.set(.win32_input, false);
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 0 });
+    core_surface.alloc = failing.allocator();
+    defer core_surface.alloc = testing.allocator;
+    Ime.composition_reads = 0;
+    Ime.placements = 0;
+    const result_40: [40]u16 = @splat('x');
+    Ime.result = &result_40;
+    try testing.expect(surface.handleImeCompositionWithNative(w32.GCS_RESULTSTR | w32.GCS_COMPSTR, Ime));
+    try testing.expect(failing.has_induced_failure);
+    try testing.expect(Ime.composition_reads > 0);
+    try testing.expectEqual(@as(usize, 1), Ime.placements);
     if (w32.PeekMessageW(&queued, hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_NOREMOVE) != 0)
         try testing.expect(queued.message != w32.WM_CLOSE);
 }
@@ -5214,7 +5270,7 @@ test "text typed in Win32 Input Mode hides the mouse as it does outside it" {
             core_surface.rt_surface = surface;
             core_surface.mouse = .{};
             core_surface.keyboard = .{};
-            defer core_surface.keyboard.sequence_queued.deinit(testing.allocator);
+            defer core_surface.keyboard.deinit(testing.allocator);
             core_surface.pressed_key = null;
             core_surface.inspector = null;
             core_surface.child_exited = false;
@@ -5473,7 +5529,7 @@ test "Win32 Input Mode replays key sequence leaders unless a binding consumes th
     core_surface.rt_surface = surface;
     core_surface.mouse = .{};
     core_surface.keyboard = .{};
-    defer core_surface.keyboard.sequence_queued.deinit(testing.allocator);
+    defer core_surface.keyboard.deinit(testing.allocator);
     core_surface.pressed_key = null;
     core_surface.inspector = null;
     core_surface.child_exited = false;
@@ -5716,7 +5772,7 @@ test "a pane whose program exits during the unsafe paste prompt closes after the
         cs.rt_surface = surface;
         cs.mouse = .{};
         cs.keyboard = .{};
-        defer cs.keyboard.sequence_queued.deinit(testing.allocator);
+        defer cs.keyboard.deinit(testing.allocator);
         cs.pressed_key = null;
         cs.inspector = null;
         cs.child_exited = false;
@@ -5957,6 +6013,48 @@ test "a key sequence that ends in a closing binding ends while its pane stays op
         try t.keys.expectInput(K.record(K.ctrl, 0, .press, K.left_ctrl) ++ K.record(K.ctrl, 0, .release, 0) ++
             K.record(K.a, 1, .press, K.left_ctrl) ++ K.record(K.a, 0, .release, K.left_ctrl) ++
             K.record(K.k, 'k', .press, 0) ++ K.record(K.k, 0, .release, 0));
+    }
+}
+
+test "Win32 Input Mode writes lock keys without treating them as typing" {
+    const testing = std.testing;
+    const K = KeyBindingTest;
+    const caps_lock: K.Key = .{ .vk = w32.VK_CAPITAL, .scancode = 0x3A };
+    const num_lock: K.Key = .{ .vk = w32.VK_NUMLOCK, .scancode = 0x45 };
+    const scroll_lock: K.Key = .{ .vk = w32.VK_SCROLL, .scancode = 0x46 };
+    // Typing clears the selection, and closes a pane whose program exited
+    // (wait-after-command keeps it open). Lock keys type nothing, and the
+    // legacy encoding writes nothing for them.
+    for ([_]bool{ false, true }) |child_exited| {
+        errdefer std.debug.print("failing child_exited: {}\n", .{child_exited});
+        var t: WindowKeyTest = undefined;
+        try t.init(&.{}, 1);
+        defer t.deinit();
+        const cs = &t.keys.surface.core_surface;
+        cs.config.selection_clear_on_typing = true;
+        cs.child_exited = child_exited;
+        const screen = cs.io.terminal.screens.active;
+        try screen.select(terminal.Selection.init(
+            screen.pages.pin(.{ .active = .{ .x = 0, .y = 0 } }).?,
+            screen.pages.pin(.{ .active = .{ .x = 3, .y = 0 } }).?,
+            false,
+        ));
+
+        t.send(&.{
+            .{ caps_lock, .press },   .{ caps_lock, .release },
+            .{ num_lock, .press },    .{ num_lock, .release },
+            .{ scroll_lock, .press }, .{ scroll_lock, .release },
+        });
+        // The program still receives them.
+        try t.keys.expectInput(K.record(caps_lock, 0, .press, 0) ++ K.record(caps_lock, 0, .release, 0) ++
+            K.record(num_lock, 0, .press, 0) ++ K.record(num_lock, 0, .release, 0) ++
+            K.record(scroll_lock, 0, .press, 0) ++ K.record(scroll_lock, 0, .release, 0));
+        try testing.expect(screen.selection != null);
+        // A WM_QUIT left pending would match any filter; leave it queued.
+        var queued: w32.MSG = undefined;
+        if (w32.PeekMessageW(&queued, t.hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_NOREMOVE) != 0)
+            try testing.expect(queued.message != w32.WM_CLOSE);
+        try testing.expectEqual(@as(usize, 1), t.keys.window.tab_count);
     }
 }
 
@@ -6360,9 +6458,7 @@ const KeyBindingTest = struct {
         core_surface.io.mailbox.deinit(alloc);
         core_surface.renderer_thread.wakeup.deinit();
         core_surface.io.terminal.deinit(alloc);
-        for (core_surface.keyboard.sequence_queued.items) |req| req.deinit();
-        core_surface.keyboard.sequence_queued.deinit(alloc);
-        core_surface.keyboard.table_stack.deinit(alloc);
+        core_surface.keyboard.deinit(alloc);
         core_surface.config.deinit();
         self.surface.pane_status.deinit(alloc);
         alloc.destroy(self.surface);
@@ -6401,6 +6497,70 @@ const KeyBindingTest = struct {
         try std.testing.expectEqualStrings(expected, actual.items);
     }
 };
+
+test "the right Shift key is reported as itself" {
+    const K = KeyBindingTest;
+    var t: K = undefined;
+    try t.init(&.{});
+    defer t.deinit();
+    // Outside Win32 Input Mode, the kitty keyboard protocol can report
+    // modifier keys.
+    const term = &t.surface.core_surface.io.terminal;
+    term.modes.set(.win32_input, false);
+    term.screens.active.kitty_keyboard.push(.{ .disambiguate = true, .report_all = true });
+    // Windows sets the extended-key flag for neither Shift key. Their scan
+    // codes tell them apart.
+    const right_shift: K.Key = .{ .vk = w32.VK_SHIFT, .scancode = 0x36 };
+    t.send(&.{ .{ K.shift, .press }, .{ K.shift, .release }, .{ right_shift, .press }, .{ right_shift, .release } });
+    try t.expectInput("\x1b[57441;2u\x1b[57447;2u");
+}
+
+test "a Unicode packet injected while Alt is held is typed" {
+    const K = KeyBindingTest;
+    var t: WindowKeyTest = undefined;
+    try t.init(&.{}, 1);
+    defer t.deinit();
+    // While Alt is held, TranslateMessage turns the packet's key-down into
+    // WM_SYSCHAR instead of WM_CHAR.
+    _ = w32.SendMessageW(t.hwnd, w32.WM_SYSKEYDOWN, w32.VK_PACKET, 1);
+    _ = w32.SendMessageW(t.hwnd, w32.WM_SYSCHAR, 0xE9, 1);
+    _ = w32.SendMessageW(t.hwnd, w32.WM_SYSKEYUP, w32.VK_PACKET, 1);
+    try t.keys.expectInput(K.unit(0xE9));
+
+    // Other WM_SYSCHAR messages come from another message loop that
+    // translated a key the pane already handled, or from PostMessage.
+    _ = w32.SendMessageW(t.hwnd, w32.WM_SYSCHAR, 'e', 1);
+    try t.keys.expectInput("");
+}
+
+test "Reset Terminal keeps the modes ConPTY requested for its session" {
+    const testing = std.testing;
+    const K = KeyBindingTest;
+    var t: K = undefined;
+    try t.init(&.{});
+    defer t.deinit();
+    const term = &t.surface.core_surface.io.terminal;
+    // ConPTY requests Win32 Input Mode and focus reporting once, when its
+    // session starts. It never sees a reset made in the terminal, so it
+    // does not request them again.
+    for ([_]bool{ true, false }) |requested| {
+        errdefer std.debug.print("failing requested: {}\n", .{requested});
+        term.modes.set(.win32_input, requested);
+        term.modes.set(.focus_event, requested);
+        // The reset clears the modes the program set.
+        term.modes.set(.origin, true);
+        try testing.expect(try t.surface.core_surface.performBindingAction(.reset));
+        try testing.expectEqual(requested, term.modes.get(.win32_input));
+        try testing.expectEqual(requested, term.modes.get(.focus_event));
+        try testing.expect(!term.modes.get(.origin));
+    }
+
+    // Keys are written as input records again.
+    term.modes.set(.win32_input, true);
+    try testing.expect(try t.surface.core_surface.performBindingAction(.reset));
+    t.send(&.{ .{ K.x, .press }, .{ K.x, .release } });
+    try t.expectInput(K.record(K.x, 'x', .press, 0) ++ K.record(K.x, 0, .release, 0));
+}
 
 test "Win32 Input Mode holds a leader's key-up after the same key completed a binding" {
     const K = KeyBindingTest;
@@ -6653,10 +6813,10 @@ test "the core reports a key's release as it reported the key's press after a bi
     term.modes.set(.win32_input, false);
     term.screens.active.kitty_keyboard.push(.{ .disambiguate = true, .report_events = true });
 
-    // The binding consumes K. Typed again, K reaches the program, and so
-    // does its release.
+    // The binding consumes the sequence, including the leader's release.
+    // Typed again, K reaches the program, and so does its release.
     t.send(&.{ .{ K.ctrl, .press }, .{ K.a, .press }, .{ K.a, .release }, .{ K.ctrl, .release }, .{ K.k, .press }, .{ K.k, .release } });
-    while (t.surface.core_surface.io.mailbox.spsc.queue.pop(global.io())) |msg| msg.deinit();
+    try t.expectInput("K");
     t.send(&.{ .{ K.k, .press }, .{ K.k, .release } });
     try t.expectInput("k\x1b[107;1:3u");
 
@@ -6667,6 +6827,72 @@ test "the core reports a key's release as it reported the key's press after a bi
         .{ K.ctrl, .release }, .{ K.shift, .release }, .{ K.v, .release },
     });
     try t.expectInput("V");
+}
+
+test "the core reports a key's release only when the program received its press" {
+    const K = KeyBindingTest;
+    // Ctrl+A, the leader. A sequence that keeps it held writes its press,
+    // then its release, as "\x1b[97;5u\x1b[97;5:3u".
+    const leader = [_]K.Event{ .{ K.ctrl, .press }, .{ K.a, .press }, .{ K.a, .release }, .{ K.ctrl, .release } };
+    const Case = struct { keybinds: []const []const u8, events: []const K.Event, expected: []const u8 };
+    for ([_]Case{
+        // A key outside the sequence writes the leader first, as if
+        // unbound: its press, then its release.
+        .{
+            .keybinds = &.{"ctrl+a>k=text:K"},
+            .events = &(leader ++ [_]K.Event{ .{ K.x, .press }, .{ K.x, .release } }),
+            .expected = "\x1b[97;5u\x1b[97;5:3ux\x1b[120;1:3u",
+        },
+        // A leader still held is released after the press was written.
+        .{
+            .keybinds = &.{"ctrl+a>k=text:K"},
+            .events = &[_]K.Event{
+                .{ K.ctrl, .press }, .{ K.a, .press },   .{ K.ctrl, .release },
+                .{ K.x, .press },    .{ K.a, .release }, .{ K.x, .release },
+            },
+            .expected = "\x1b[97;5ux\x1b[97;1:3u\x1b[120;1:3u",
+        },
+        // A binding that completes the sequence consumes the leader's
+        // release, even when the leader is released afterwards.
+        .{
+            .keybinds = &.{"ctrl+a>k=text:K"},
+            .events = &[_]K.Event{
+                .{ K.ctrl, .press }, .{ K.a, .press },   .{ K.ctrl, .release },
+                .{ K.k, .press },    .{ K.a, .release }, .{ K.k, .release },
+            },
+            .expected = "K",
+        },
+        // An ignored key's release is ignored as well.
+        .{
+            .keybinds = &.{"ctrl+b=ignore"},
+            .events = &[_]K.Event{ .{ K.ctrl, .press }, .{ K.b, .press }, .{ K.b, .release }, .{ K.ctrl, .release } },
+            .expected = "",
+        },
+        // So is the release of a sequence that ends in ignore.
+        .{
+            .keybinds = &.{"ctrl+a>n=ignore"},
+            .events = &(leader ++ [_]K.Event{ .{ K.n, .press }, .{ K.n, .release } }),
+            .expected = "",
+        },
+        // A catch-all ignore drops a sequence and the key that left it.
+        .{
+            .keybinds = &.{ "ctrl+a>k=text:K", "catch_all=ignore" },
+            .events = &(leader ++ [_]K.Event{ .{ K.x, .press }, .{ K.x, .release } }),
+            .expected = "",
+        },
+    }, 0..) |case, index| {
+        errdefer std.debug.print("failing case: {d}\n", .{index});
+        var t: K = undefined;
+        try t.init(case.keybinds);
+        defer t.deinit();
+        // Outside Win32 Input Mode the core encodes keys, and with the kitty
+        // keyboard protocol it reports releases.
+        const term = &t.surface.core_surface.io.terminal;
+        term.modes.set(.win32_input, false);
+        term.screens.active.kitty_keyboard.push(.{ .disambiguate = true, .report_events = true });
+        t.send(case.events);
+        try t.expectInput(case.expected);
+    }
 }
 
 test "a key is reported once while Win32 Input Mode changes under it" {
