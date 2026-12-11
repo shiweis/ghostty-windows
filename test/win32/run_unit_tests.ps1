@@ -15,6 +15,16 @@ This script copies all of them into a new directory under %TEMP%, runs the
 tests there, and then removes the directory, even when the tests fail. Pass
 -Keep to leave the directory for inspection; remove it yourself afterwards.
 
+Pass -TimeoutSeconds to bound a run that may hang. At the limit the script
+ends the test executable and every process it started, removes the
+directory and exits with status 124. Do not bound the run with an outer
+`timeout` instead: that ends PowerShell but not the tests, which keep
+running, and their directory stays behind. Stopping the script with Ctrl+C
+also ends the tests before the directory is removed.
+
+Each run first removes ghostty-unit-* directories in %TEMP% that are more
+than a day old, such as those of runs that were killed or kept.
+
 Arguments that are not parameters of this script go to the test executable.
 For example, --shard=0/4 runs every fourth test, starting with the first.
 
@@ -22,6 +32,11 @@ For example, --shard=0/4 runs every fourth test, starting with the first.
 From WSL, after building the application and then the test executable:
 
     powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(wslpath -w test/win32/run_unit_tests.ps1)"
+
+.EXAMPLE
+Stop a run that has not finished after 15 minutes:
+
+    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(wslpath -w test/win32/run_unit_tests.ps1)" -TimeoutSeconds 900
 #>
 [CmdletBinding(PositionalBinding = $false)]
 param(
@@ -33,6 +48,10 @@ param(
     # The checkout that holds the reference fixtures; defaults to this one.
     [string]$RepoDir,
     [switch]$Keep,
+    # Ends the tests and exits with 124 after this many seconds. 0 waits
+    # until they finish.
+    [ValidateRange(0, [int]::MaxValue)]
+    [int]$TimeoutSeconds = 0,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$TestArgs = @()
 )
@@ -59,10 +78,55 @@ foreach ($name in $runtimeFiles) {
     }
 }
 
-$stage = Join-Path ([System.IO.Path]::GetTempPath()) ('ghostty-unit-' + [guid]::NewGuid().ToString('N'))
+# Quote an argument for the command line of the test executable.
+function ConvertTo-CommandLineArgument([string]$value) {
+    if ($value.Length -gt 0 -and $value -notmatch '[\s"]') { return $value }
+    # Double the backslashes that precede a quote or the closing quote.
+    $value = [regex]::Replace($value, '(\\*)"', '$1$1\"')
+    $value = [regex]::Replace($value, '(\\+)$', '$1$1')
+    return '"' + $value + '"'
+}
+
+# End the test executable and the processes it started, if it still runs.
+function Stop-TestProcess {
+    if ($null -eq $process -or $process.HasExited) { return }
+    $taskkill = New-Object System.Diagnostics.ProcessStartInfo
+    $taskkill.FileName = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+    $taskkill.Arguments = '/PID ' + $process.Id + ' /T /F'
+    $taskkill.UseShellExecute = $false
+    $taskkill.CreateNoWindow = $true
+    $taskkill.RedirectStandardOutput = $true
+    $taskkill.RedirectStandardError = $true
+    try {
+        $killer = [System.Diagnostics.Process]::Start($taskkill)
+        $null = $killer.StandardOutput.ReadToEnd() + $killer.StandardError.ReadToEnd()
+        $killer.WaitForExit()
+    } catch {
+        Write-Warning "taskkill failed: $($_.Exception.Message)"
+    }
+    if (-not $process.WaitForExit(5000)) {
+        try { $process.Kill() } catch { }
+        Write-Warning "The test process $($process.Id) may still be running."
+    }
+}
+
+$tempDir = [System.IO.Path]::GetTempPath()
+# Remove the directories of runs that were killed or kept. A day is long
+# enough that no concurrent run still uses one.
+$staleBefore = [DateTime]::UtcNow.AddDays(-1)
+try {
+    Get-ChildItem -LiteralPath $tempDir -Directory -Filter 'ghostty-unit-*' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^ghostty-unit-[0-9a-f]{32}$' -and $_.LastWriteTimeUtc -lt $staleBefore } |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+} catch {
+    Write-Warning "Could not remove old staging directories: $($_.Exception.Message)"
+}
+
+$stage = Join-Path $tempDir ('ghostty-unit-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $stage | Out-Null
 Write-Host "Staging directory: $stage"
 $exitCode = 1
+$process = $null
 try {
     # The staged name keeps the extension, so a test can substitute a batch file.
     $stagedExe = Join-Path $stage ('ghostty-unit' + [System.IO.Path]::GetExtension($TestExe))
@@ -81,14 +145,31 @@ try {
         Copy-Item -LiteralPath (Join-Path $RepoDir $fixture) -Destination $destination -Recurse
     }
 
-    Push-Location -LiteralPath $stage
-    try {
-        & $stagedExe @TestArgs
-        $exitCode = $LASTEXITCODE
-    } finally {
-        Pop-Location
+    # Start the tests directly, sharing this console, so that the script
+    # keeps a handle with which it can end them.
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = $stagedExe
+    $start.Arguments = (@($TestArgs | ForEach-Object { ConvertTo-CommandLineArgument $_ }) -join ' ')
+    $start.WorkingDirectory = $stage
+    $start.UseShellExecute = $false
+    $process = [System.Diagnostics.Process]::Start($start)
+    $deadline = if ($TimeoutSeconds -gt 0) { [DateTime]::UtcNow.AddSeconds($TimeoutSeconds) } else { [DateTime]::MaxValue }
+    # Wait in short steps so that Ctrl+C can interrupt the script.
+    while (-not $process.WaitForExit(200)) {
+        if ([DateTime]::UtcNow -ge $deadline) { break }
+    }
+    if ($process.HasExited) {
+        $process.WaitForExit()
+        $exitCode = $process.ExitCode
+    } else {
+        [Console]::Error.WriteLine("The tests did not finish within $TimeoutSeconds seconds. Stopping them.")
+        Stop-TestProcess
+        $exitCode = 124
     }
 } finally {
+    # An interrupted script, for example by Ctrl+C, gets here while the
+    # tests still run.
+    Stop-TestProcess
     if ($Keep) {
         Write-Host "Kept the staging directory: $stage"
     } else {
