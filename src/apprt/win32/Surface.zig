@@ -131,6 +131,13 @@ mouse_button_mask: u3 = 0,
 /// where it happened, not where the pointer is now. Null before the first.
 cursor_pos: ?apprt.CursorPos = null,
 
+/// Client position last passed to the core's cursorPosCallback. Windows also
+/// sends WM_MOUSEMOVE when the pointer has not moved, for example when a
+/// window is shown, hidden, moved or resized under it. One at this position
+/// is not passed on, or the core would show a pointer that
+/// mouse-hide-while-typing hid.
+core_cursor_pos: ?apprt.CursorPos = null,
+
 /// Whether an IME composition session is active. When true, handleKeyEvent
 /// skips VK_PROCESSKEY events (the IME is intercepting keys), and composed
 /// text is extracted from WM_IME_COMPOSITION instead.
@@ -3086,6 +3093,7 @@ fn handleMouseButtonWithNative(
     }
 
     // Update cursor position first
+    self.core_cursor_pos = pos;
     self.core_surface.cursorPosCallback(pos, mods) catch |err| {
         log.err("cursor pos callback error: {}", .{err});
     };
@@ -3207,6 +3215,11 @@ fn handleMouseMoveWithNative(self: *Surface, lparam: isize, comptime native: typ
     if (!self.core_surface_ready) return;
     const pos = mouseMessagePos(lparam);
     self.cursor_pos = pos;
+
+    // A move that does not move the pointer (see core_cursor_pos), as the
+    // GTK and embedded runtimes skip too.
+    if (self.core_cursor_pos) |last| if (last.x == pos.x and last.y == pos.y) return;
+    self.core_cursor_pos = pos;
 
     // Pass modifiers so the core can detect Ctrl+hover for link highlighting.
     const mods = getModifiers(native);
@@ -3520,6 +3533,40 @@ test "mouse buttons and the wheel are reported where their messages put the poin
 
     surface.handleMouseMoveWithNative((7 << 16) | 33, Native);
     try testing.expectEqual(apprt.CursorPos{ .x = 33, .y = 7 }, try surface.getCursorPos());
+}
+
+test "a mouse move that does not move the pointer leaves it hidden while typing" {
+    const testing = std.testing;
+    const Native = MouseTestPane.Native;
+    const User32 = struct {
+        extern "user32" fn GetCursor() callconv(.winapi) ?w32.HCURSOR;
+    };
+    // Hiding the mouse sets the native cursor.
+    const saved_cursor = User32.GetCursor();
+    defer _ = w32.SetCursor(saved_cursor);
+
+    const pane = try testing.allocator.create(MouseTestPane);
+    defer testing.allocator.destroy(pane);
+    try pane.init();
+    defer pane.deinit();
+    const surface = &pane.surface;
+    const cs = &surface.core_surface;
+    cs.config.mouse_hide_while_typing = true;
+    surface.handleMouseMoveWithNative((5 << 16) | 25, Native);
+
+    surface.handleCharEvent('a');
+    try testing.expect(cs.mouse.hidden);
+    try testing.expect(!surface.mouse_visible);
+
+    // Windows sends such a move when a window is shown, hidden, moved or
+    // resized under the pointer.
+    surface.handleMouseMoveWithNative((5 << 16) | 25, Native);
+    try testing.expect(cs.mouse.hidden);
+    try testing.expect(!surface.mouse_visible);
+
+    surface.handleMouseMoveWithNative((5 << 16) | 26, Native);
+    try testing.expect(!cs.mouse.hidden);
+    try testing.expect(surface.mouse_visible);
 }
 
 /// Handle WM_IME_STARTCOMPOSITION — an IME composition session has begun.
