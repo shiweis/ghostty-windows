@@ -39,6 +39,63 @@ test "normalize Windows clipboard newlines" {
     try std.testing.expectEqualStrings("one\ntwo\n\nthree\rfour\n", normalized);
 }
 
+/// Encode text for CF_UNICODETEXT: UTF-16 with a terminator, each line
+/// ending in CRLF. Windows derives CF_TEXT and CF_OEMTEXT from it. Terminal
+/// text ends rows with LF, which classic Edit controls and tools that split
+/// on CRLF do not take as a line break. Expand each lone LF and keep CRLF
+/// pairs and lone CRs, so that reading back text without CRLF pairs through
+/// normalizeWindowsClipboardNewlines returns what was written.
+fn encodeWindowsClipboardText(arena: Allocator, text: []const u8) ![]const u8 {
+    var lone_lf: usize = 0;
+    for (text, 0..) |byte, i| {
+        if (byte == '\n' and (i == 0 or text[i - 1] != '\r')) lone_lf += 1;
+    }
+    const crlf = try arena.alloc(u8, text.len + lone_lf);
+    var len: usize = 0;
+    for (text, 0..) |byte, i| {
+        if (byte == '\n' and (i == 0 or text[i - 1] != '\r')) {
+            crlf[len] = '\r';
+            len += 1;
+        }
+        crlf[len] = byte;
+        len += 1;
+    }
+    const wide = try std.unicode.utf8ToUtf16LeAllocZ(arena, crlf);
+    return std.mem.sliceAsBytes(wide[0 .. wide.len + 1]);
+}
+
+test "Windows clipboard text ends each line with CRLF" {
+    const utf16 = std.unicode.utf8ToUtf16LeStringLiteral;
+    var pool: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer pool.deinit();
+    const Case = struct { text: []const u8, native: [:0]const u16 };
+    for ([_]Case{
+        .{ .text = "", .native = utf16("") },
+        .{ .text = "\n", .native = utf16("\r\n") },
+        .{ .text = "one\ntwo", .native = utf16("one\r\ntwo") },
+        .{ .text = "trailing\n", .native = utf16("trailing\r\n") },
+        .{ .text = "\n\nblank\n\n", .native = utf16("\r\n\r\nblank\r\n\r\n") },
+        // CRLF rows, such as those copy_to_clipboard:vt produces, stay as
+        // they are, and so does a lone CR.
+        .{ .text = "vt\r\nrows\r\n", .native = utf16("vt\r\nrows\r\n") },
+        .{ .text = "mixed\r\nlf\nlone\rcr\r", .native = utf16("mixed\r\nlf\r\nlone\rcr\r") },
+        .{ .text = "cr\r\r\nlf", .native = utf16("cr\r\r\nlf") },
+        // UTF-8 never encodes LF inside a multi-byte sequence, so text on
+        // either side of a break, surrogate pairs included, is unchanged.
+        .{ .text = "\u{4e2d}\n\u{1f600}\n\u{1f600}", .native = utf16("\u{4e2d}\r\n\u{1f600}\r\n\u{1f600}") },
+    }, 0..) |case, index| {
+        errdefer std.debug.print("failing CRLF case: {d}\n", .{index});
+        const encoded = try encodeWindowsClipboardText(pool.allocator(), case.text);
+        try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(case.native.ptr[0 .. case.native.len + 1]), encoded);
+        // Reading the block back gives the text whenever it held no CRLF.
+        if (std.mem.indexOf(u8, case.text, "\r\n") == null) {
+            const wide = boundedWindowsClipboardText(@alignCast(encoded)) orelse return error.TestUnexpectedResult;
+            const utf8 = try std.unicode.utf16LeToUtf8Alloc(pool.allocator(), wide);
+            try std.testing.expectEqualStrings(case.text, normalizeWindowsClipboardNewlines(utf8));
+        }
+    }
+}
+
 /// CF_UNICODETEXT is supplied by another process. A malformed producer may
 /// omit the terminator or leave a stray byte after it; only inspect complete
 /// UTF-16 units within GlobalSize.
@@ -249,10 +306,7 @@ pub fn write(alloc: Allocator, contents: []const apprt.ClipboardContent) !void {
         if (seen.contains(format)) continue;
         seen.insert(format);
         const data: []const u8 = switch (format) {
-            .text => text: {
-                const wide = try std.unicode.utf8ToUtf16LeAllocZ(arena, c.data);
-                break :text std.mem.sliceAsBytes(wide[0 .. wide.len + 1]);
-            },
+            .text => try encodeWindowsClipboardText(arena, c.data),
             .html => try encodeHtml(arena, c.data),
             .png => c.data,
         };
@@ -384,7 +438,7 @@ pub fn read(arena: Allocator, owner: ?w32.HWND, state: apprt.ClipboardRequest, c
                 else => format == .text,
             };
             if (!wanted) continue;
-            const data = try readData(arena, format, state != .kitty_read, remaining, paths) orelse continue;
+            const data = try readData(arena, format, remaining, paths) orelse continue;
             if (data.len > remaining) return error.ClipboardDataTooLarge;
             remaining -= data.len;
             try result.contents.append(arena, .{ .mime = format.mime(), .data = data });
@@ -457,7 +511,7 @@ pub fn read(arena: Allocator, owner: ?w32.HWND, state: apprt.ClipboardRequest, c
     return result;
 }
 
-fn readData(arena: Allocator, format: Format, normalize: bool, budget: usize, comptime paths: anytype) !?[]const u8 {
+fn readData(arena: Allocator, format: Format, budget: usize, comptime paths: anytype) !?[]const u8 {
     if (format == .text) {
         if (w32.GetClipboardData(w32.CF_HDROP)) |drop| {
             if (try paths(arena, @as(w32.HDROP, @ptrCast(drop)))) |data| return data;
@@ -487,7 +541,9 @@ fn readData(arena: Allocator, format: Format, normalize: bool, budget: usize, co
         .text => text: {
             const wide = boundedWindowsClipboardText(@alignCast(data)) orelse return null;
             const utf8 = std.unicode.utf16LeToUtf8Alloc(arena, wide) catch return null;
-            break :text if (normalize) normalizeWindowsClipboardNewlines(utf8) else utf8;
+            // Kitty clipboard reads too: a program that wrote LF text
+            // reads back LF, not the CRLF that write put on the clipboard.
+            break :text normalizeWindowsClipboardNewlines(utf8);
         },
         .html => try arena.dupe(u8, htmlFragment(data) orelse return null),
         .png => try arena.dupe(u8, pngBytes(data) orelse return null),
@@ -979,13 +1035,45 @@ test "Windows clipboard private station ordinary paste yields exactly the copied
     // Text copied by Ghostty itself with the default mixed format. The
     // HTML representation must not leak into an ordinary paste.
     const copied = "copied \u{4e2d}\u{6587} \u{1f600}\nsecond line\n\n  indented";
+    const html = "<pre>copied\n<b>\u{4e2d}\u{6587}</b></pre>";
     try write(t.allocator, &.{
         .{ .mime = "text/plain", .data = copied },
-        .{ .mime = "text/html", .data = "<pre>copied <b>\u{4e2d}\u{6587}</b></pre>" },
+        .{ .mime = "text/html", .data = html },
     });
-    const own = try read(a, null, paste, noPaths.read);
-    try t.expectEqual(@as(usize, 1), own.contents.items.len);
-    try t.expectEqualStrings("text/plain", own.contents.items[0].mime);
-    try t.expectEqualStrings(copied, own.contents.items[0].data);
+    {
+        // Other applications read CRLF line endings from CF_UNICODETEXT and
+        // from the CF_TEXT that Windows derives from it.
+        try t.expect(w32.OpenClipboard(null) != 0);
+        defer _ = w32.CloseClipboard();
+        const raw = w32.GetClipboardData(w32.CF_UNICODETEXT) orelse return error.TestUnexpectedResult;
+        const bytes = w32.GlobalLock(raw) orelse return error.TestUnexpectedResult;
+        defer _ = w32.GlobalUnlock(raw);
+        const wide = boundedWindowsClipboardText(@alignCast(bytes[0..w32.GlobalSize(raw)])) orelse
+            return error.TestUnexpectedResult;
+        try t.expectEqualSlices(u16, utf16("copied \u{4e2d}\u{6587} \u{1f600}\r\nsecond line\r\n\r\n  indented"), wide);
+        // The code page decides how the CJK text and emoji convert, but
+        // every ANSI code page keeps ASCII as it is.
+        const ansi = w32.GetClipboardData(1) orelse return error.TestUnexpectedResult; // CF_TEXT
+        const ansi_bytes = w32.GlobalLock(ansi) orelse return error.TestUnexpectedResult;
+        defer _ = w32.GlobalUnlock(ansi);
+        const ansi_text = ansi_bytes[0 .. std.mem.indexOfScalar(u8, ansi_bytes[0..w32.GlobalSize(ansi)], 0) orelse
+            return error.TestUnexpectedResult];
+        try t.expect(std.mem.startsWith(u8, ansi_text, "copied "));
+        try t.expect(std.mem.endsWith(u8, ansi_text, "\r\nsecond line\r\n\r\n  indented"));
+    }
+    for ([_]apprt.ClipboardRequest{ paste, .{ .osc_52_read = .standard } }) |request| {
+        const own = try read(a, null, request, noPaths.read);
+        try t.expectEqual(@as(usize, 1), own.contents.items.len);
+        try t.expectEqualStrings("text/plain", own.contents.items[0].mime);
+        try t.expectEqualStrings(copied, own.contents.items[0].data);
+    }
+    // A Kitty clipboard program reads back the LF text it wrote, and the
+    // HTML as it was.
+    var kitty: apprt.ClipboardRequest.KittyRead = undefined;
+    kitty.mimes = &.{ "text/plain", "text/html" };
+    const own_kitty = try read(a, null, .{ .kitty_read = &kitty }, noPaths.read);
+    try t.expectEqual(@as(usize, 2), own_kitty.contents.items.len);
+    try t.expectEqualStrings(copied, own_kitty.contents.items[0].data);
+    try t.expectEqualStrings(html, own_kitty.contents.items[1].data);
     std.debug.print("Ordinary paste returned exactly the native and Ghostty-copied text.\n", .{});
 }
