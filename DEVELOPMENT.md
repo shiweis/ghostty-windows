@@ -49,6 +49,15 @@ Cross-compiling is not the same as running the native tests: use
 `test-build` to compile them, then run from a local Windows directory with their
 fixtures as described under [Testing](#testing).
 
+The first application build in a new build cache downloads the pinned
+Microsoft ConPTY package from nuget.org and checks its SHA-256. It uses an
+`http://` proxy named by `https_proxy`, `HTTPS_PROXY`, `all_proxy` or
+`ALL_PROXY`; SOCKS and `https://` proxies are not supported, and the download
+then connects directly. Without network access, download the package URL
+printed by a failed build yourself and set `GHOSTTY_CONPTY_NUPKG` to the
+absolute path of the `.nupkg`. The build checks the file against the same
+SHA-256.
+
 ### Keep the desktop development build current
 
 For local development from WSL, use this command after changing the code:
@@ -228,6 +237,13 @@ runs every fourth test, starting with the first. Pass `-Keep` to leave the
 directory for inspection, and `-TestExe`, `-RuntimeDir`, or `-RepoDir` to stage
 another build or checkout.
 
+To bound a run that may hang, pass `-TimeoutSeconds <n>`: at the limit the
+script ends the test and its child processes, removes the directory and exits
+with status 124. Do not wrap the script in an outer WSL `timeout`, which ends
+only PowerShell and leaves the test running. Each run also removes
+`ghostty-unit-*` directories that earlier interrupted or `-Keep` runs left in
+`%TEMP%` more than a day ago.
+
 The local working directory matters: file-loading security tests reject UNC
 paths. Snapshot and font reference tests also need the fixtures above. Do not
 weaken security checks or assume a test is broken because its launch directory
@@ -265,7 +281,13 @@ carry the character that real `SendInput` stores, so this test does not cover
 text typed with the emoji panel, voice typing, or a touch keyboard.
 These tests use no desktop-global keyboard/mouse injection. The harness stages the
 app under Windows `%TEMP%`. The `resize` and `window_properties` cases also
-avoid global input.
+avoid global input. Each test removes its working directory under `%TEMP%`
+after a passing run; a failing run keeps it and prints
+`Kept for diagnostics: <path>`. While the workstation is locked,
+`test_window_lifecycle.ps1` and `test_clipboard.ps1` exit with status 77, which
+the harness reports as a skip, instead of failing on focus or clipboard access.
+`bash test/win32/ghostty_test.sh list` prints the available cases without a
+build.
 
 The standalone tab-strip regression test runs directly under PowerShell 7:
 
@@ -327,6 +349,7 @@ with exact binary lengths, Kitty paste events, and the permission dialog’s
 three responses. It also checks one-time and persistent read grants and
 cross-window selection pastes with the system clipboard held separately.
 The normal test suite skips the private-station case on the working desktop.
+Windows CI builds the same focused executable and runs this harness.
 
 The PowerShell integration regression test captures VT output in memory and
 needs neither a GUI nor the app binary. Run from the repository root in Windows:
@@ -340,7 +363,7 @@ Windows CI runs it under both Windows PowerShell 5.1 and PowerShell 7.
 
 ### Global-input tests: isolated desktop only
 
-The full GUI suite and the tab, split, and IME scripts inject desktop-global
+The full GUI suite and the tab and split scripts inject desktop-global
 input. They refuse to run unless `GHOSTTY_TEST_ISOLATED_DESKTOP=1` is explicitly
 set for a dedicated, isolated desktop. Never enable this on the desktop where
 you are working: Windows focus requests can fail or race. From WSL, the flag

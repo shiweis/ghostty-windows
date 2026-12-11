@@ -3,6 +3,90 @@
 All notable changes to the Ghostty Windows fork. Each release line includes
 the underlying upstream commit when known.
 
+## Unreleased
+
+### Windows Fixes
+
+- Paste dropped files as a paste instead of typing them, so their paths
+  reach ConPTY sessions, use bracketed paste when the program asked for it
+  and go through paste protection.
+- Release every file drop handle, including drops that arrive before a pane
+  is ready, drops queued for a closing pane and drops still queued when the
+  last window closes. A pending quit is kept.
+- Paste Unicode clipboard text whose allocation ends in a stray byte.
+- In ConPTY sessions, which use Win32 Input Mode:
+  - Send an abandoned key-sequence leader ahead of the key that ended the
+    sequence.
+  - Deliver text injected by the emoji panel, voice typing, on-screen and
+    touch keyboards and automation tools.
+  - Keep keys bound to `ignore` out of the program.
+  - Clear the selection when typing, and close a pane whose program has
+    exited on the next key. Caps Lock, Num Lock and Scroll Lock do neither.
+    (#26)
+  - Keep key-ups, text and dead keys in step with key sequences.
+  - Honor `mouse-hide-while-typing`.
+  - Keep Win32 Input Mode and focus reporting after Reset Terminal. (#43)
+  - Report Right Shift as the right Shift key, and type Unicode text that is
+    injected while Alt is held.
+  - Perform bindings on modifier keys, such as `shift+left_shift`. A
+    `catch_all` binding now matches modifier presses too, as on other
+    platforms. (#44)
+  - Send key-ups for the keys still held when a pane loses focus. (#44)
+  - Encode a key once when the program turns Win32 Input Mode on or off while
+    the key is handled. (#44)
+  - Hold key and text messages that a binding's dialog dispatches until the
+    binding has finished. (#44)
+- Count `goto_tab:N` from 1, so Alt+1 selects the first tab, and select the
+  last tab for a number past it. (#49)
+- Settle key sequences, and release a dead key used as a sequence leader,
+  outside Win32 Input Mode too. (#44)
+- Copy text to the Windows clipboard with CRLF line endings, so classic edit
+  controls and CRLF-splitting tools keep its line breaks. Kitty clipboard reads
+  still return the text with LF. (#41)
+- Resolve clicks, selections and scrolling at the position of their mouse
+  message, not where the pointer is when Ghostty handles them. (#28)
+- Keep the pointer hidden while typing when Windows sends a mouse move without
+  movement, for example when a window appears or resizes under it. (#40)
+- Release a mouse button whose button-up a paste confirmation took, so the
+  selection and drag reports stop following the pointer. (#39)
+- Report a key release under the kitty keyboard protocol only when the
+  program received the key's press, including the keys of a key sequence and
+  keys that an `ignore` binding drops. (#42)
+- Keep a pane, tab or window open until the key, click or IME commit
+  delivered to it has been handled. A close requested by a binding, or by a
+  program that exits while a dialog such as the unsafe-paste confirmation is
+  open, no longer uses freed panes. (#22, #24, #25, #27, #37, #38)
+
+### Testing and Development
+
+- Keep pruned Zig cache entries within 6 GiB (`GHOSTTY_ZIG_CACHE_LIMIT_MIB`).
+  `install-dev.ps1` keeps the three most recent builds, and
+  `test/win32/run_unit_tests.ps1` stages unit-test runs in `%TEMP%` and
+  removes them afterwards.
+- Skip the inspector test without OpenGL 3 and the bell test without an audio
+  device, so Windows CI passes on hosted runners again.
+- Retake composition captures when the foreground changes, read scrollback
+  exports only after Ghostty closes them, publish visibility-test requests
+  with an atomic rename, and bypass the execution policy for the opacity
+  test script.
+- Test ordinary clipboard pastes, including producers that offer only
+  `CF_TEXT`.
+- Download the pinned ConPTY package through an `http://` proxy, which always
+  failed with HTTP 400, or take a local copy named by `GHOSTTY_CONPTY_NUPKG`.
+  Both are checked against the pinned SHA-256. (#29)
+- Run the private-station clipboard tests in Windows CI, and test pasting
+  copied files and releasing queued drops while a quit is pending. (#33)
+- Remove the `%TEMP%` directories of passing app tests; a failing test keeps
+  its directory and prints its path. (#30)
+- Bound unit-test runs with `run_unit_tests.ps1 -TimeoutSeconds`, end a test
+  that is still running when the script stops, and remove stages older than a
+  day. (#32)
+- Skip the focus and clipboard tests at the lock screen, check for held
+  modifiers before the tab-overview test posts its keys, and remove
+  `test_ime.ps1`, which could not reach the terminal. (#45)
+- Format with `zig fmt --exclude zig-pkg`, so fetched package sources stay
+  untouched, and list the harness cases without a build. (#35)
+
 ## win-v1.4.0 — 2026-11-24
 
 Ghostty for Windows 1.4.0 ships as a portable x64 ZIP. It is based on

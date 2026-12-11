@@ -169,6 +169,10 @@ jobs:
           zig test src/build/cache_prune.zig
           python3 test/win32/test_cache_maintenance.py
 
+      - name: Test ConPTY download helper
+        working-directory: pkg/conpty
+        run: zig build test
+
       # Fetched package sources in zig-pkg/ are not ours to format.
       - name: zig fmt
         run: zig fmt --check --exclude zig-pkg .
