@@ -22,6 +22,54 @@ case "${1:-all}" in
         ;;
 esac
 
+list_tests() {
+    echo "Available tests:"
+    echo "  launch_and_close    — Launch ghostty, verify window, close it"
+    echo "  window_properties   — Check window dimensions and visibility"
+    echo "  keyboard_input      — Send keystrokes, screenshot output"
+    echo "  resize              — Window resize behavior (not yet implemented)"
+    echo "  multiple_windows    — Multiple window lifecycle"
+    echo "  clipboard           — Copy/paste functionality"
+    echo "  config_file         — Config file loading with custom settings"
+    echo "  scrollbar           — Auto-hide overlay scrollbar fade-in/out lifecycle"
+    echo "  close_confirmation  — Close blocked by confirmation dialog"
+    echo "  url_detection       — URL displayed in terminal for Ctrl+click"
+    echo "  auto_update_settings — Automatic update modes and forced manual checks"
+    echo "  program_window_resize — Opt-in CSI 8 t resize and zero dimensions"
+    echo "  tab_overview       — Search, switch, close, and exit with owned HWNDs"
+    echo "  reply_feedback     — Echoed replies stop after an SSH-style disconnect (WSL)"
+    echo "  mouse_reporting    — Stale SGR tracking resets at the WSL zsh prompt"
+    echo "  visibility         — Hidden windows, zoom, minimize, and quick-terminal reports"
+    echo "  window_lifecycle   — Window navigation, directory inheritance, and application quit"
+    echo "  scrollback_compression — Compare history memory, search, and rendered colors with compression on and off"
+    echo "  injected_text      — Unicode packet (VK_PACKET) and posted characters reach the program once"
+    echo "  notifications      — Desktop notification via OSC 9"
+    echo "  window_size_config — Custom window size from config"
+    echo "  search             — Search bar open/close/input"
+    echo "  config_reload      — Live config reload changes background"
+    echo "  new_tab            — Ctrl+Shift+T opens tab in same window"
+    echo "  tab_switch         — Switch between tabs without crash"
+    echo "  tab_close          — Close tab, verify window survives"
+    echo "  toggle_opacity     — Window launches with background opacity"
+    echo "  command_palette    — Command palette open/close/filter"
+    echo "  tab_drag           — Tab drag reorder (partial, needs manual)"
+    echo "  tab_rename         — Inline tab rename (partial, needs manual)"
+    echo "  splits             — Split panes create/close lifecycle"
+    echo "  font_size          — Font zoom in/out/reset"
+    echo "  fullscreen         — Fullscreen toggle via Ctrl+Enter"
+    echo "  open_config        — Open config file in editor"
+    echo "  window_title_actions — Set and prompt for a native window title"
+    echo "  move_tab_to_new_window — Detach a live tab into a new window"
+    echo "  open_config_new_window — Open config in a new editor window"
+    echo "  quick_terminal     — Quick terminal toggle with keybinding"
+}
+
+# Listing needs neither a build nor a staging directory.
+if [ "${1:-all}" = list ]; then
+    list_tests
+    exit 0
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 HARNESS_PS1="$(wslpath -w "$SCRIPT_DIR/test_harness.ps1")"
@@ -1752,48 +1800,6 @@ CFGEOF
 
 # ── Main ─────────────────────────────────────────────────────────────────────
 
-list_tests() {
-    echo "Available tests:"
-    echo "  launch_and_close    — Launch ghostty, verify window, close it"
-    echo "  window_properties   — Check window dimensions and visibility"
-    echo "  keyboard_input      — Send keystrokes, screenshot output"
-    echo "  resize              — Window resize behavior (not yet implemented)"
-    echo "  multiple_windows    — Multiple window lifecycle"
-    echo "  clipboard           — Copy/paste functionality"
-    echo "  config_file         — Config file loading with custom settings"
-    echo "  scrollbar           — Auto-hide overlay scrollbar fade-in/out lifecycle"
-    echo "  close_confirmation  — Close blocked by confirmation dialog"
-    echo "  url_detection       — URL displayed in terminal for Ctrl+click"
-    echo "  auto_update_settings — Automatic update modes and forced manual checks"
-    echo "  program_window_resize — Opt-in CSI 8 t resize and zero dimensions"
-    echo "  tab_overview       — Search, switch, close, and exit with owned HWNDs"
-    echo "  reply_feedback     — Echoed replies stop after an SSH-style disconnect (WSL)"
-    echo "  mouse_reporting    — Stale SGR tracking resets at the WSL zsh prompt"
-    echo "  visibility         — Hidden windows, zoom, minimize, and quick-terminal reports"
-    echo "  window_lifecycle   — Window navigation, directory inheritance, and application quit"
-    echo "  scrollback_compression — Compare history memory, search, and rendered colors with compression on and off"
-    echo "  injected_text      — Unicode packet (VK_PACKET) and posted characters reach the program once"
-    echo "  notifications      — Desktop notification via OSC 9"
-    echo "  window_size_config — Custom window size from config"
-    echo "  search             — Search bar open/close/input"
-    echo "  config_reload      — Live config reload changes background"
-    echo "  new_tab            — Ctrl+Shift+T opens tab in same window"
-    echo "  tab_switch         — Switch between tabs without crash"
-    echo "  tab_close          — Close tab, verify window survives"
-    echo "  toggle_opacity     — Window launches with background opacity"
-    echo "  command_palette    — Command palette open/close/filter"
-    echo "  tab_drag           — Tab drag reorder (partial, needs manual)"
-    echo "  tab_rename         — Inline tab rename (partial, needs manual)"
-    echo "  splits             — Split panes create/close lifecycle"
-    echo "  font_size          — Font zoom in/out/reset"
-    echo "  fullscreen         — Fullscreen toggle via Ctrl+Enter"
-    echo "  open_config        — Open config file in editor"
-    echo "  window_title_actions — Set and prompt for a native window title"
-    echo "  move_tab_to_new_window — Detach a live tab into a new window"
-    echo "  open_config_new_window — Open config in a new editor window"
-    echo "  quick_terminal     — Quick terminal toggle with keybinding"
-}
-
 run_test() {
     case "$1" in
         launch_and_close)    test_launch_and_close ;;
@@ -1839,9 +1845,6 @@ run_test() {
 trap cleanup EXIT
 
 case "${1:-all}" in
-    list)
-        list_tests
-        ;;
     all)
         echo "Running all Ghostty Win32 tests..."
         echo "Exe: $GHOSTTY_EXE"
