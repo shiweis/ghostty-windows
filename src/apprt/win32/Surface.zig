@@ -5428,6 +5428,121 @@ test "dropped file paths are pasted into a Win32 Input Mode terminal and honor p
     }
 }
 
+test "Windows clipboard private station pastes copied files as quoted paths and leaves them on the clipboard" {
+    if (!Clipboard.privateTestStation()) return error.SkipZigTest;
+    const testing = std.testing;
+    const Dialog = struct {
+        extern "kernel32" fn GlobalFlags(hMem: *anyopaque) callconv(.winapi) u32;
+        const GMEM_INVALID_HANDLE: u32 = 0x8000;
+        var decision: Clipboard.Decision = .{};
+        var pastes: usize = 0;
+        var others: usize = 0;
+
+        /// Stands in for the modal paste confirmation.
+        fn answer(state: apprt.ClipboardRequest) Clipboard.Decision {
+            if (state == .paste) pastes += 1 else others += 1;
+            return decision;
+        }
+    };
+    Clipboard.test_answer = &Dialog.answer;
+    defer Clipboard.test_answer = null;
+
+    var core_app: @import("../../App.zig") = undefined;
+    core_app.alloc = testing.allocator;
+    core_app.surfaces = .empty;
+    defer core_app.surfaces.deinit(testing.allocator);
+    var app: App = undefined;
+    app.core_app = &core_app;
+    var window: Window = undefined;
+    window.hwnd = @ptrFromInt(0x1000);
+    const surface = try testing.allocator.create(Surface);
+    defer testing.allocator.destroy(surface);
+    surface.* = .{ .app = &app, .parent_window = &window, .core_surface_ready = true };
+    try core_app.surfaces.append(testing.allocator, surface);
+    const core_surface = &surface.core_surface;
+    core_surface.id = 1;
+    core_surface.alloc = testing.allocator;
+    core_surface.rt_surface = surface;
+    core_surface.mouse = .{};
+    core_surface.keyboard = .{};
+    core_surface.pressed_key = null;
+    core_surface.inspector = null;
+    core_surface.config = try .init(testing.allocator, &.{});
+    defer core_surface.config.deinit();
+    core_surface.readonly = false;
+    core_surface.io.terminal = try terminal.Terminal.init(global.io(), testing.allocator, .{ .cols = 8, .rows = 2 });
+    defer core_surface.io.terminal.deinit(testing.allocator);
+    var mutex: std.Io.Mutex = .init;
+    core_surface.renderer_state.mutex = &mutex;
+    core_surface.renderer_thread.wakeup = try global.xev.Async.init();
+    defer core_surface.renderer_thread.wakeup.deinit();
+    core_surface.io.mailbox = try termio.Mailbox.initSPSC(testing.allocator);
+    defer core_surface.io.mailbox.deinit(testing.allocator);
+    defer while (core_surface.io.mailbox.spsc.queue.pop(global.io())) |msg| msg.deinit();
+
+    // Files copied in Explorer reach the clipboard as CF_HDROP, a DROPFILES
+    // block like the one a drop carries. A paste reads the same quoted paths.
+    const broken: []const []const u8 = &.{"C:\\drop\\a\nb.txt"};
+    const Case = struct {
+        paths: []const []const u8,
+        quoted: []const u8,
+        decision: Clipboard.Decision = .{},
+        asked: usize = 0,
+        expected: []const u8,
+    };
+    for ([_]Case{
+        .{
+            .paths = &.{ "C:\\drop\\a b.txt", "C:\\drop\\\u{4e2d}.png" },
+            .quoted = "\"C:\\drop\\a b.txt\" \"C:\\drop\\\u{4e2d}.png\"",
+            .expected = "\"C:\\drop\\a b.txt\" \"C:\\drop\\\u{4e2d}.png\"",
+        },
+        // A name holding a line break waits for the paste confirmation, as
+        // it does when the file is dropped.
+        .{ .paths = broken, .quoted = "\"C:\\drop\\a\nb.txt\"", .decision = .{ .button = .deny }, .asked = 1, .expected = "" },
+        .{ .paths = broken, .quoted = "\"C:\\drop\\a\nb.txt\"", .decision = .{ .button = .allow }, .asked = 1, .expected = "\"C:\\drop\\a\rb.txt\"" },
+    }, 0..) |case, index| {
+        errdefer std.debug.print("failing copied files case: {d}\n", .{index});
+        {
+            if (w32.OpenClipboard(null) == 0) return error.ClipboardUnavailable;
+            defer _ = w32.CloseClipboard();
+            if (w32.EmptyClipboard() == 0) return error.ClipboardWriteFailed;
+            const handle: *anyopaque = @ptrFromInt(try testDropHandle(case.paths));
+            if (w32.SetClipboardData(w32.CF_HDROP, handle) == null) {
+                _ = w32.GlobalFree(handle);
+                return error.ClipboardWriteFailed;
+            }
+        }
+        Dialog.decision = case.decision;
+        Dialog.pastes = 0;
+        try testing.expectEqual(apprt.ClipboardReadResult.started, try surface.clipboardRequest(.standard, .{ .paste = .standard }));
+
+        var written: std.ArrayList(u8) = .empty;
+        defer written.deinit(testing.allocator);
+        while (core_surface.io.mailbox.spsc.queue.pop(global.io())) |msg| {
+            defer msg.deinit();
+            switch (msg) {
+                .write_small => |write| try written.appendSlice(testing.allocator, write.data[0..write.len]),
+                .write_alloc => |write| try written.appendSlice(testing.allocator, write.data),
+                else => return error.UnexpectedInput,
+            }
+        }
+        try testing.expectEqualStrings(case.expected, written.items);
+        try testing.expectEqual(case.asked, Dialog.pastes);
+
+        // Unlike a drop handle, the clipboard owns this one. The paste must
+        // not release it: other applications and the next paste read it too.
+        try testing.expect(w32.OpenClipboard(null) != 0);
+        defer _ = w32.CloseClipboard();
+        const drop = w32.GetClipboardData(w32.CF_HDROP) orelse return error.TestUnexpectedResult;
+        try testing.expect(Dialog.GlobalFlags(drop) != Dialog.GMEM_INVALID_HANDLE);
+        try testing.expectEqual(case.paths.len, w32.DragQueryFileW(@ptrCast(drop), 0xFFFFFFFF, null, 0));
+        const again = try hdropPathsToUtf8(testing.allocator, @ptrCast(drop)) orelse return error.TestUnexpectedResult;
+        defer testing.allocator.free(again);
+        try testing.expectEqualStrings(case.quoted, again);
+    }
+    try testing.expectEqual(@as(usize, 0), Dialog.others);
+}
+
 test "a file drop before the surface is ready still releases the drop handle" {
     const testing = std.testing;
     const Native = struct {
