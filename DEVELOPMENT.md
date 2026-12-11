@@ -1,0 +1,427 @@
+# Developing Ghostty for Windows
+
+How to build, test, package and maintain the native Windows port of
+[Ghostty](https://github.com/ghostty-org/ghostty). For installing and using
+the terminal, see the [README](README.md).
+
+- [Building](#building)
+- [Architecture](#architecture)
+- [Testing](#testing)
+- [Syncing with upstream](#syncing-with-upstream)
+
+## Building
+
+Requires [Zig](https://ziglang.org/download/) 0.17.1.
+
+### Native build on Windows (recommended)
+
+```powershell
+.\dist\windows\build.ps1 -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu
+```
+
+The executable is at `zig-out/bin/ghostty.exe`. Building with the native
+Windows Zig toolchain is the most reliable path and is also the
+authoritative compile check.
+
+The `-Dtarget=x86_64-windows-gnu` flag matters even on Windows: with the
+GNU ABI Zig provides its own bundled libc (MinGW), whereas omitting the
+target selects the MSVC ABI, which requires an installed Visual Studio /
+Windows SDK and otherwise fails every C dependency with
+`error: failed to find libc installation: WindowsSdkNotFound`.
+
+To replace a `ghostty.exe` that is currently running, rename the old file
+aside first — Windows write-locks a running executable against overwrite
+but still allows it to be renamed.
+
+### Cross-compile from Linux/WSL2
+
+Use `bash dist/windows/build.sh -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu`
+from Linux with the GNU ABI target
+(`x86_64-windows-gnu` — the plain `x86_64-windows` target selects the MSVC
+ABI, which cannot cross-compile from Linux because it lacks the MSVC
+headers).
+
+The wrapper excludes unreadable Windows `PATH` entries from Zig's compiler
+probes while leaving the calling shell's `PATH` unchanged, so `powershell.exe`,
+`cmd.exe`, and other Windows test tools remain available. It prefers the pinned
+Zig version under `~/.local/zig-versions`; set `ZIG` to select another compiler.
+Cross-compiling is not the same as running the native tests: use
+`test-build` to compile them, then run from a local Windows directory with their
+fixtures as described under [Testing](#testing).
+
+### Keep the desktop development build current
+
+For local development from WSL, use this command after changing the code:
+
+```bash
+bash dist/windows/build-desktop.sh
+```
+
+It builds the current working tree in release mode and, only after a successful
+build, refreshes **Ghostty Dev** on the Windows desktop. Use that shortcut for
+development instead of manually copied executables. Set `ZIG=/path/to/zig` if
+Zig 0.17.1 is not on your `PATH` or under `~/.local/zig-versions`. Pass `debug`,
+`safe`, or `small` as the optional argument to select another optimization mode.
+
+The executable, console host, themes, and shell integration are installed together under
+`%LOCALAPPDATA%\ghostty-dev\builds`. Each distinct build gets its own directory,
+including resource-only changes. Existing terminal windows keep running from
+their own build; launch the shortcut again to use the new build. Each publish
+keeps the three most recent builds and any older build that is still running,
+and removes the rest, along with staging directories left by interrupted
+publishes. Pass `-KeepBuilds <count>` to `install-dev.ps1` to keep a different
+number. This follows local builds, without pulling remote changes or
+downloading releases.
+
+To publish an existing `zig-out` build from Windows PowerShell instead:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File dist/windows/install-dev.ps1
+```
+
+### Build cache
+
+The desktop and packaging scripts automatically prune stale cache entries
+before building. For other builds and tests, use `bash dist/windows/build.sh`
+on Linux/WSL or `.\dist\windows\build.ps1` on Windows, followed by the usual
+`zig build` arguments (for example, `test-build -Dtest-filter=Screen`).
+
+Pruning retains entries accessed or modified within 30 days, the newest producer
+of each artifact name, and all cache entries referenced by those roots. It
+understands both object and build-configuration manifest outputs, so retained
+metadata cannot refer to deleted artifacts. Downloaded packages, compiler IR
+caches, temporary files, and installed development builds stay available.
+
+Pruning also keeps the pruned entries within 6 GiB in total. Above that size it
+removes the least recently used entries first, even within the 30-day window.
+It always keeps the newest producer of each artifact name and the entries that
+it references, so the latest build of each output can exceed the limit. Set
+`GHOSTTY_ZIG_CACHE_LIMIT_MIB` to a whole number of MiB to change the limit; an
+invalid value skips pruning, and the build still runs.
+
+The wrapper holds `.zig-cache.lock` through pruning and the complete build.
+Other wrappers wait for that lock. A wrapped `run` holds it until the launched
+app exits; use the desktop shortcut for sessions that stay open during later
+builds. Pruning is deferred when another Zig process
+is running or metadata cannot be interpreted. Use the wrappers for concurrent
+development; direct Zig invocations do not participate in this lock. Custom
+cache directories selected with `--cache-dir` or `ZIG_LOCAL_CACHE_DIR` are
+measured but left untouched because they may be shared with other projects.
+
+Regular `zig build` commands also run a native size check, including cached
+builds, and warn above 20 GiB. That check measures the whole cache directory,
+including what pruning leaves alone, and direct builds do not prune. Prefer
+a consistent Zig version and optimization mode and use `-Dtest-filter` for
+focused tests to limit compiled variants.
+
+### Release build
+
+```bash
+bash dist/windows/build.sh -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu -Doptimize=fast
+```
+
+To debug a release build with stderr visible, add `-Dwindows-console=true`
+— it links against `/SUBSYSTEM:CONSOLE` instead of the default Windows
+GUI subsystem so the process gets a console attached.
+
+### Portable packaging
+
+From WSL with Zig 0.17.1 and Windows interop available:
+
+```bash
+bash dist/windows/package.sh
+```
+
+To build a local release candidate from the working tree, pass an explicit
+Semantic Versioning prerelease such as `bash dist/windows/package.sh --candidate 1.4.0-rc.1`.
+The script appends the short Git commit to the build metadata. The executable
+and ZIP use `1.4.0-rc.1+<commit>`, and Explorer reports `1.4.0.0`.
+
+Once the parity gate is satisfied, check out the clean annotated release tag and run
+`bash dist/windows/package.sh --release`. Release packaging checks the exact tag,
+executable version, and numeric/string PE versions. Both development and release
+packaging reject incomplete resources and validate the portable layout.
+
+The ZIP is written to `dist/windows/ghostty-windows-x64-<version>.zip`.
+Extract it anywhere, keeping `ghostty.exe`, `conpty.dll`, and `OpenConsole.exe`
+together beside the bundled `share/` tree. The pinned Microsoft ConPTY backend
+is downloaded automatically when building the Windows app; its MIT license is
+included under `share/licenses/conpty/`.
+`share/terminfo/ghostty.terminfo` is the resource-directory sentinel; themes
+and automatic shell integration depend on that layout. Packaging does not
+install files under `%LOCALAPPDATA%`; that directory is used for configuration.
+Publishing a release uses an annotated `win-vX.Y.Z` tag; see
+[the release workflow](AGENTS.md#windows-resources-and-packaging).
+
+## Architecture
+
+The Windows port adds a `win32` application runtime (`src/apprt/win32/`) alongside the existing GTK (Linux) and AppKit (macOS) runtimes. It reuses Ghostty's cross-platform core:
+
+- **Terminal emulation**: Shared VT parser, screen, scrollback (`src/terminal/`)
+- **Rendering**: OpenGL 4.3+ with WGL context management and hardware DirectComposition presentation (`src/renderer/`)
+- **Fonts**: FreeType rasterization + HarfBuzz shaping + DirectWrite discovery (`src/font/`)
+- **PTY**: Windows ConPTY via `CreatePseudoConsole` (`src/pty.zig`)
+- **I/O**: libxev with IOCP backend (`src/termio/`)
+
+### Key files
+
+```
+src/apprt/win32/
+  App.zig             — Win32 message loop, window classes, action dispatch
+  Window.zig          — Top-level container HWND, tab bar, splits, tab lifecycle
+  Surface.zig         — WS_CHILD HWND, WGL context, input, clipboard, search, command palette
+  QuickTerminal.zig   — Quick terminal popup with slide animation
+  UntrustedUrl.zig    — Terminal-supplied URL validation and confirmation policy
+  win32.zig           — Win32 API type definitions and extern declarations
+
+src/renderer/opengl/
+  WGLDevice.zig       — Windows adapter for the shared renderer device API
+
+src/shell-integration/powershell/
+  ghostty-shell-integration.ps1  — PowerShell prompt marking, CWD, title
+```
+
+## Testing
+
+The November 24, 2026 upstream audit used Zig 0.17.1. On Linux, the
+libghostty-vt suite passed 7,259 tests and skipped 74. Both debug and
+stripped fast Windows application builds passed. The Windows
+integration checks passed for program-requested resize, tab overview,
+terminal reply handling, mouse reporting and visibility. The tab-strip suite
+passed 69 checks across 31 test runs. Shell integration,
+portable payload validation and development installation passed under
+Windows PowerShell 5.1 and PowerShell 7.
+
+### Zig unit tests
+
+From a local Windows checkout:
+
+```powershell
+.\dist\windows\build.ps1 test -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu
+# Prefer a filter for focused changes:
+.\dist\windows\build.ps1 test -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu -Dtest-filter="program resize"
+```
+
+From WSL, compile without executing the Windows test runner:
+
+```bash
+bash dist/windows/build.sh test-build -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu -Demit-test-exe=true
+```
+
+Add `-Dtest-filter="program resize"` or `-Dtest-filter="tab overview"` to compile
+a focused test executable.
+The installed test binary is `zig-out/bin/ghostty-test.exe`.
+
+To run that binary from a WSL checkout, build the application first so
+`zig-out\bin` also holds the matching console runtime, then run:
+
+```bash
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(wslpath -w test/win32/run_unit_tests.ps1)"
+```
+
+The script copies the test binary and its program database, `conpty.dll`,
+`OpenConsole.exe`, and the snapshot and font reference fixtures into a new
+directory under `%TEMP%`. It runs the tests there, removes the directory
+afterwards even when tests fail, and exits with the test status. Arguments that
+are not its own parameters go to the test binary; for example, `--shard=0/4`
+runs every fourth test, starting with the first. Pass `-Keep` to leave the
+directory for inspection, and `-TestExe`, `-RuntimeDir`, or `-RepoDir` to stage
+another build or checkout.
+
+The local working directory matters: file-loading security tests reject UNC
+paths. Snapshot and font reference tests also need the fixtures above. Do not
+weaken security checks or assume a test is broken because its launch directory
+or reference files are wrong.
+
+### Tests without desktop input
+
+After building the app, the WSL harness can run these focused GUI tests:
+
+```bash
+bash test/win32/ghostty_test.sh program_window_resize
+bash test/win32/ghostty_test.sh tab_overview
+bash test/win32/ghostty_test.sh reply_feedback
+bash test/win32/ghostty_test.sh mouse_reporting
+bash test/win32/ghostty_test.sh visibility
+bash test/win32/ghostty_test.sh injected_text
+```
+
+The resize test uses a file handshake. The overview test sends messages only
+to window handles validated against its own process; it covers Unicode
+filtering, switching, close confirmation, split-tab closing, and child exits.
+The reply-feedback test uses a WSL Python 3 child to echo terminal responses,
+simulating an SSH disconnect without sleeping the desktop or using a server.
+It covers device attributes, keyboard flags, glyph support/coverage/clearing,
+and clipboard status replies; clipboard access is denied for the test.
+The mouse-reporting test uses WSL Python 3 and zsh to check reporting before a
+disconnect, prompt cleanup, and re-enabling reports for the next application.
+The visibility test uses controlled WSL children and test-owned HWNDs to verify
+mode 2033 across hiding, hidden resizes, tab changes, split zoom,
+minimize/restore, and quick-terminal animation.
+The injected-text test posts Unicode packets (`VK_PACKET` with `WM_CHAR`) and
+bare characters to a test-owned terminal and checks that a stand-in program
+receives each one once, and none in read-only mode. Posted messages cannot
+carry the character that real `SendInput` stores, so this test does not cover
+text typed with the emoji panel, voice typing, or a touch keyboard.
+These tests use no desktop-global keyboard/mouse injection. The harness stages the
+app under Windows `%TEMP%`. The `resize` and `window_properties` cases also
+avoid global input.
+
+The standalone tab-strip regression test runs directly under PowerShell 7:
+
+```powershell
+pwsh.exe -NoProfile -ExecutionPolicy Bypass -File test/win32/test_tab_bar.ps1 `
+  -ExePath "$PWD/zig-out/bin/ghostty.exe" `
+  -ResourcesPath "$PWD/zig-out/share" `
+  -OutputDirectory "$env:TEMP/ghostty-tab-bar-proof" -Case all
+```
+
+It validates every target HWND against its own app process before sending
+messages, without global input injection or foreground requests. Dark opaque,
+dark translucent, and light fixtures exercise tab creation, keyboard and mouse
+selection, independent PTY input, right-side closing, and inline title editing.
+Use `-Case native-settings` to check scrollbar reload, wheel and keyboard
+scrolling, tab font rendering, divider color, and split focus. On a shared
+desktop the focus check uses whichever window Windows already put in front.
+JSON results, app logs, and native window captures are saved in the output
+directory. Blur is disabled in these fixtures; this is not a compositing test.
+The native composition regression uses PowerShell 7 and an idle interactive
+desktop. It sends input messages only to validated test-owned HWNDs, without
+global keyboard/mouse injection or foreground requests. Its non-activating
+backdrop and app windows form an owned capture scene; screenshots are actual
+desktop-composited pixels, not PrintWindow output.
+
+```powershell
+pwsh.exe -NoProfile -File test/win32/test_composition.ps1 `
+  -ExePath "$PWD/zig-out/bin/ghostty.exe" `
+  -ResourcesPath "$PWD/zig-out/share/ghostty" `
+  -OutputDirectory "$env:TEMP/ghostty-composition-proof" -Case all
+```
+
+Use `-Case opacity`, `blur`, `chrome`, `creation`, or `lifecycle` for focused checks.
+The harness `toggle_opacity` case invokes the same native opacity regression.
+The fixtures disable resize overlays and update notifications, preserve the
+personal configuration, and reject obscured captures. A capture during which
+the foreground window changes is taken again, up to three attempts in all.
+The `chrome` case checks translucent tab backgrounds, opaque labels and title
+editing, dark/light reloads, and live tab-strip blur. Creation traces cover the
+incoming frame's actual reveal, with terminal-edge, interior, stable tab-chrome,
+and independent-session input assertions.
+PNG/JSON evidence and app logs are saved in the output directory.
+
+The clipboard regression tests run against a private Windows window station.
+Build a focused test executable and stage it together with the ConPTY runtime
+files in a local Windows directory as described above. From the repository
+root, run the harness with the path to that staged executable.
+
+```bash
+bash dist/windows/build.sh test-build -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu -Demit-test-exe=true '-Dtest-filter=Windows clipboard'
+```
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_clipboard.ps1 -TestExe (Join-Path $testDir 'ghostty-unit.exe')
+```
+
+The harness checks native text, HTML and bitmap formats, MIME-named formats
+with exact binary lengths, Kitty paste events, and the permission dialog’s
+three responses. It also checks one-time and persistent read grants and
+cross-window selection pastes with the system clipboard held separately.
+The normal test suite skips the private-station case on the working desktop.
+
+The PowerShell integration regression test captures VT output in memory and
+needs neither a GUI nor the app binary. Run from the repository root in Windows:
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_shell_integration.ps1
+pwsh.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_shell_integration.ps1
+```
+
+Windows CI runs it under both Windows PowerShell 5.1 and PowerShell 7.
+
+### Global-input tests: isolated desktop only
+
+The full GUI suite and the tab, split, and IME scripts inject desktop-global
+input. They refuse to run unless `GHOSTTY_TEST_ISOLATED_DESKTOP=1` is explicitly
+set for a dedicated, isolated desktop. Never enable this on the desktop where
+you are working: Windows focus requests can fail or race. From WSL, the flag
+must be set in its environment and listed in `WSLENV` so Windows children also
+receive it.
+
+Only on that isolated desktop:
+
+```bash
+bash test/win32/ghostty_test.sh all
+```
+
+The standalone tab and split scripts have the same guard. Run from Windows
+PowerShell with an app executable on a local Windows path:
+
+```powershell
+powershell.exe -ExecutionPolicy Bypass -File test/win32/test_tabs.ps1 -ExePath path\to\ghostty.exe
+powershell.exe -ExecutionPolicy Bypass -File test/win32/test_splits.ps1 -ExePath path\to\ghostty.exe
+```
+
+## Syncing with upstream
+
+This fork tracks `ghostty-org/ghostty` main branch.
+
+The latest merged upstream commit is `167acf0c4` (November 24, 2026 UTC).
+The 456 commits since `v1.4.0` include DEC column and index operations,
+scrollback and snapshot fixes, faster text rendering, SSH terminfo setup
+updates, and independent versioning of libghostty-vt. The app build and
+Windows CI use Zig 0.17.1. See the [libghostty-vt packaging guide](PACKAGING-LIBGHOSTTY.md)
+for the library’s separate version and build instructions.
+
+Configure the `upstream` remote once if it is missing:
+
+```bash
+git remote add upstream https://github.com/ghostty-org/ghostty.git
+```
+
+Start from an up-to-date, clean `main`, and merge on a review branch:
+
+```bash
+git fetch upstream
+git switch -c sync/upstream-YYYY-MM-DD main
+git merge upstream/main
+```
+
+For a versioned release, merge its exact upstream tag (as for `v1.4.0`) to keep
+the release baseline separate from subsequent development on upstream main.
+
+Optionally enable reusable conflict resolutions in your checkout with
+`git config rerere.enabled true`. Always review reused resolutions too.
+
+Do not resolve shared files by blindly taking upstream. Windows-specific
+adaptations live outside `src/apprt/win32/`, `dist/windows/`, and `test/win32/`
+as well. Preserve and re-audit these contracts:
+
+- `.win32` switch arms, Windows config defaults, font discovery, and ConPTY
+  handle types in shared code.
+- WGL device selection and render-thread GPU resource ownership, context
+  recovery, and bounded shutdown in `src/renderer/` and `src/Surface.zig`.
+- Synchronous ConPTY resize outside the renderer-state lock in
+  `src/termio/Termio.zig`, plus PowerShell command construction and integration.
+- Windows-targeted C translations, system libraries, resources, GNU ABI,
+  and SEH unwind tables in stripped releases in `src/build/` and `build.zig`.
+- Deferred URL opening outside core locks, untrusted-target checks, and
+  shutdown cleanup of queued requests.
+- Fork CI/toolchain pins, shared-desktop input guards, and packaging layout.
+  Do not reactivate upstream publishing workflows as a merge side effect.
+
+Before merging, run targeted native tests, both debug and stripped release
+builds, the no-input integration checks, and formatting checks. Use an isolated
+desktop for any global-input suite; compilation alone does not establish UI
+feature parity.
+
+Files most likely to conflict on upstream merges:
+- `src/Surface.zig`, `src/config/Config.zig`, `src/font/discovery.zig`,
+  `src/font/DeferredFace.zig`, `src/font/backend.zig`
+- Switch-arm files: `src/apprt/runtime.zig`, `src/apprt.zig`,
+  `src/datastruct/split_tree.zig`, `src/input/Binding.zig`,
+  `src/font/face.zig`, `src/terminal/mouse.zig`
+- Renderer and build files: `src/renderer/OpenGL.zig`, `src/renderer/Thread.zig`,
+  `src/renderer/generic.zig`, `src/termio/Termio.zig`, `src/termio/Exec.zig`,
+  `src/termio/shell_integration.zig`, `src/build/GhosttyExe.zig`,
+  `src/build/SharedDeps.zig`, and `.github/workflows/windows-ci.yml`
+
