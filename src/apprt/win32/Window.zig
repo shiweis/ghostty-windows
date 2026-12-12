@@ -1725,8 +1725,11 @@ fn buildMergedTabTree(
         owns_merged = true;
     }
 
+    // Each tab was split off the anchor at 0.5, so give every pane an equal share.
+    const equalized = try merged.equalize(alloc);
+    merged.deinit();
     owns_merged = false;
-    return merged;
+    return equalized;
 }
 
 /// Merge selected tabs while preserving their existing split trees.
