@@ -145,6 +145,26 @@ jobs:
           python test/win32/test_cache_maintenance.py
           if ($LASTEXITCODE -ne 0) { throw 'Cache maintenance integration tests failed' }
 
+      # The clipboard tests that use a real clipboard skip in the `Test` step.
+      # They run only in the private window station and desktop that
+      # test/win32/test_clipboard.ps1 creates; that station has a clipboard
+      # of its own. Running it on hosted runners is unverified. The harness
+      # fails rather than skips: it throws when it cannot create the station
+      # or desktop, when the tests fail, and when they skip, because then the
+      # three permission dialogs it answers never open. A failure at the
+      # first clipboard call means Windows refused the clipboard in that
+      # station, as it does while the workstation is at the lock screen.
+      # !cancelled() runs this step even after an earlier step fails, so one
+      # failure cannot hide the other. The test executable is installed under
+      # its own prefix, outside the zig-out payload.
+      - name: Test clipboard in a private window station
+        if: ${{ !cancelled() }}
+        run: |
+          .\dist\windows\build.ps1 test-build -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu -Demit-test-exe=true "-Dtest-filter=Windows clipboard" --prefix zig-out-clipboard
+          if ($LASTEXITCODE -ne 0) { throw 'Building the clipboard tests failed' }
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_clipboard.ps1 -TestExe zig-out-clipboard\bin\ghostty-test.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Private-station clipboard tests failed' }
+
   fmt:
     name: zig fmt
     runs-on: ubuntu-latest
@@ -164,8 +184,13 @@ jobs:
           zig test src/build/cache_prune.zig
           python3 test/win32/test_cache_maintenance.py
 
+      - name: Test ConPTY download helper
+        working-directory: pkg/conpty
+        run: zig build test
+
+      # Fetched package sources in zig-pkg/ are not ours to format.
       - name: zig fmt
-        run: zig fmt --check .
+        run: zig fmt --check --exclude zig-pkg .
 
       - name: Test Windows packaging
         run: python3 test/win32/test_package.py

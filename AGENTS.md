@@ -12,7 +12,10 @@ A file for [guiding coding agents](https://agents.md/).
   - Prefer to run targeted tests with `-Dtest-filter` because the full
     test suite is slow to run.
 - **Test filter (Zig)**: `zig build test -Dtest-filter=<test name>`
-- **Formatting (Zig)**: `zig fmt .`
+- **Formatting (Zig)**: `zig fmt --exclude zig-pkg .`
+  - Check without rewriting: `zig fmt --check --exclude zig-pkg .`
+  - `zig-pkg/` holds the fetched, git-ignored package sources; plain
+    `zig fmt .` would rewrite them.
 - **Formatting (Swift)**: `swiftlint lint --strict --fix`
 - **Formatting (other)**: `prettier -w .`
 
@@ -74,15 +77,17 @@ A file for [guiding coding agents](https://agents.md/).
   manual verification.
 - Global-input tests require a dedicated, isolated desktop. Never set
   `GHOSTTY_TEST_ISOLATED_DESKTOP=1` on a shared working desktop. The `all`
-  suite and standalone tab/split/IME scripts are for that isolated desktop only.
+  suite and standalone tab and split scripts are for that isolated desktop only.
 - Launch automated tests from a local Windows path such as `%TEMP%`, not a
   WSL UNC path. The test harness handles this for the main executable.
 - Run standalone Zig test binaries with `test/win32/run_unit_tests.ps1`
   through `powershell.exe`. It stages the binary with the console runtime and
   snapshot/font fixtures in a local `%TEMP%` directory and removes that
   directory afterwards. Pass `-Keep` only when you will inspect and then delete
-  the directory yourself. `test/win32/test_unit_stage.ps1` tests the script;
-  run it under both PowerShell engines.
+  the directory yourself. Bound a run that may hang with `-TimeoutSeconds <n>`
+  (exit status 124), not with an outer WSL `timeout`, which leaves the test
+  running. `test/win32/test_unit_stage.ps1` tests the script; run it under
+  both PowerShell engines.
 - Test PowerShell integration without GUI/input using
   `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_shell_integration.ps1`;
   repeat with `pwsh.exe`. Keep the integration script compatible with Windows

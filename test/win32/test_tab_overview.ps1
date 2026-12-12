@@ -6,6 +6,7 @@ param(
 # No SendKeys, SendInput, or foreground/focus requests. Every message target
 # is checked against the PID started below, including modal-dialog buttons.
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'support.ps1')
 Add-Type -ReferencedAssemblies System.Drawing @'
 using System;
 using System.Collections.Generic;
@@ -27,6 +28,9 @@ public class OverviewTest {
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int left, top, right, bottom; }
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT rect);
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, System.Text.StringBuilder text, int length);
     public static IntPtr Check(IntPtr h) {
         uint pid;
         if (h == IntPtr.Zero || GetWindowThreadProcessId(h, out pid) == 0 || pid != ProcessId)
@@ -73,6 +77,34 @@ public class OverviewTest {
             var length = Message(h, item < 0 ? 0x000Du : 0x0189u, item < 0 ? 1024 : item, buffer);
             return length < 0 ? "" : Marshal.PtrToStringUni(buffer, (int)length);
         } finally { Marshal.FreeHGlobal(buffer); }
+    }
+    // Modifier keys held anywhere on the desktop, as "Shift+Ctrl" or "".
+    public static string HeldModifiers() {
+        int[] keys = { 0x10, 0x11, 0x12, 0x5B, 0x5C };
+        string[] names = { "Shift", "Ctrl", "Alt", "LWin", "RWin" };
+        var held = new List<string>();
+        for (int i = 0; i < keys.Length; i++) if ((GetAsyncKeyState(keys[i]) & 0x8000) != 0) held.Add(names[i]);
+        return string.Join("+", held.ToArray());
+    }
+    static string Describe(IntPtr h) {
+        uint pid; GetWindowThreadProcessId(h, out pid);
+        var name = new System.Text.StringBuilder(128); GetClassName(h, name, 128);
+        // Leave out the titles of other applications' windows.
+        var title = new System.Text.StringBuilder(256); if (pid == ProcessId) GetWindowText(h, title, 256);
+        return "0x" + h.ToString("X") + " pid " + pid + " " + name + (IsWindowVisible(h) ? " visible" : " hidden") + " \"" + title + "\"";
+    }
+    // The test process's windows and their descendants, and the foreground window.
+    public static string[] Windows() {
+        var result = new List<string>();
+        result.Add("foreground " + Describe(GetForegroundWindow()));
+        EnumProc child = delegate(IntPtr h, IntPtr data) { result.Add("    " + Describe(h)); return true; };
+        EnumProc top = delegate(IntPtr h, IntPtr data) {
+            uint pid; GetWindowThreadProcessId(h, out pid);
+            if (pid == ProcessId) { result.Add(Describe(h)); EnumChildWindows(h, child, IntPtr.Zero); }
+            return true;
+        };
+        EnumWindows(top, IntPtr.Zero);
+        return result.ToArray();
     }
     public static void Screenshot(IntPtr h, string path) {
         RECT rect;
@@ -129,10 +161,12 @@ $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childScr
 $arguments = '--config-default-files=false --auto-update=off --shell-integration=none' +
     ' --keybind=f9=new_tab --keybind=f10=toggle_tab_overview --keybind=f8=new_split:right' +
     ' --command="powershell.exe -NoLogo -NoProfile -EncodedCommand ' + $encoded + '"'
-$proc = Start-Process -FilePath $ExePath -ArgumentList $arguments -PassThru -RedirectStandardError (Join-Path $taskDir 'stderr.log')
-$procHandle = $proc.Handle
-[OverviewTest]::ProcessId = $proc.Id
+$proc = $null
+$passed = $false
 try {
+    $proc = Start-Process -FilePath $ExePath -ArgumentList $arguments -PassThru -RedirectStandardError (Join-Path $taskDir 'stderr.log')
+    $procHandle = $proc.Handle
+    [OverviewTest]::ProcessId = $proc.Id
     $script:window = [IntPtr]::Zero
     Wait-For {
         $found = [OverviewTest]::Find('GhosttyWindow', [IntPtr]::Zero, $true)
@@ -149,9 +183,41 @@ try {
         } 'one visible unsplit surface after presentation'
         return $script:activeSurface
     }
-    function Open-Overview {
-        [OverviewTest]::Key((Active-Surface), 0x79) # F10, test-only binding
-        Wait-For { @([OverviewTest]::Find('GhosttyTabOverview', [IntPtr]::Zero, $true)).Count -eq 1 } 'overview open'
+    # Ghostty matches a posted key against the live modifier state, so a
+    # modifier held anywhere on the shared desktop would turn a test-only
+    # binding into an unbound key.
+    function Send-Binding($target, $key) {
+        Wait-For { -not [OverviewTest]::HeldModifiers() } 'no modifier key held on the desktop'
+        [OverviewTest]::Key($target, $key)
+    }
+    # A toggle that runs creates the overview or clears its search box. Mark
+    # the box first, so that a toggle that never ran can be told apart from
+    # an overview that opened and then hid itself, as it does when another
+    # window is activated. Only the former is retried: a second F10 would
+    # close an overview that opened slowly.
+    function Open-Overview([IntPtr]$surface = [IntPtr]::Zero) {
+        $existing = @([OverviewTest]::Find('GhosttyTabOverview', [IntPtr]::Zero, $false))
+        $untouched = 'toggle-not-run'
+        if ($existing.Count -eq 1) { [OverviewTest]::SetText([OverviewTest]::Control($existing[0], 1001), $untouched) }
+        for ($attempt = 1; ; $attempt++) {
+            $target = if ($surface -ne [IntPtr]::Zero) { $surface } else { Active-Surface }
+            Send-Binding $target 0x79 # F10, test-only binding
+            try {
+                Wait-For { @([OverviewTest]::Find('GhosttyTabOverview', [IntPtr]::Zero, $true)).Count -eq 1 } 'overview open'
+                break
+            } catch {
+                $failure = $_
+                try {
+                    $ran = if ($existing.Count -eq 1) {
+                        [OverviewTest]::Text([OverviewTest]::Control($existing[0], 1001), -1) -ne $untouched
+                    } else {
+                        @([OverviewTest]::Find('GhosttyTabOverview', [IntPtr]::Zero, $false)).Count -gt 0
+                    }
+                } catch { $ran = $true }
+                if ($attempt -ge 2 -or $ran -or $proc.HasExited) { throw $failure }
+                Write-Output 'RETRY=the first F10 never toggled the overview'
+            }
+        }
         $script:overview = [OverviewTest]::Find('GhosttyTabOverview', [IntPtr]::Zero, $true)[0]
         $script:edit = [OverviewTest]::Control($overview, 1001)
         $script:list = [OverviewTest]::Control($overview, 1002)
@@ -172,7 +238,7 @@ try {
     [OverviewTest]::Key($edit, 0x1B)
     Wait-For { -not [OverviewTest]::Visible($overview) } 'Escape closes overview'
     foreach ($expected in @(2, 3)) {
-        [OverviewTest]::Key((Active-Surface), 0x78) # F9
+        Send-Binding (Active-Surface) 0x78 # F9
         Wait-For { @(Surfaces).Count -eq $expected } "create tab $expected"
         Wait-For { @(Get-ChildItem $taskDir -Filter 'child-*').Count -eq $expected } "controlled child $expected"
     }
@@ -200,12 +266,10 @@ try {
 
     # Split the selected tab, then close it from the overview. Both PTYs
     # must close after one confirmation, not just the focused split.
-    [OverviewTest]::Key((Active-Surface), 0x77) # F8
+    Send-Binding (Active-Surface) 0x77 # F8
     Wait-For { @(Surfaces).Count -eq 4 } 'create split in selected tab'
     Wait-For { @(Get-ChildItem $taskDir -Filter 'child-*').Count -eq 4 } 'split controlled child'
-    $active = [OverviewTest]::Find('GhosttyTerminal', $window, $true)[0]
-    [OverviewTest]::Key($active, 0x79)
-    Wait-For { [OverviewTest]::Visible($overview) } 'overview opens for split tab'
+    Open-Overview ([OverviewTest]::Find('GhosttyTerminal', $window, $true)[0])
     Close-Selected $true
     Wait-For { @(Surfaces).Count -eq 2 } 'whole split tab closes'
     Assert-True (@(Surfaces).Count -eq 2) 'one confirmation closes every split in the selected tab'
@@ -224,10 +288,27 @@ try {
     Assert-True ($proc.ExitCode -eq 0) 'clean app exit'
     $diagnostics = [IO.File]::ReadAllText((Join-Path $taskDir 'stderr.log'))
     Assert-True (-not $diagnostics.Contains('surface thread wedged') -and -not $diagnostics.Contains('panic:')) 'sessions shut down without the thread-leak fallback'
-} finally {
-    Write-Output "ARTIFACTS=$taskDir"
-    $proc.Refresh()
-    if (-not $proc.HasExited) {
-        & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null
+    $passed = $true
+} catch {
+    $failure = $_
+    # Record the windows while the test process still runs. The kept task
+    # directory holds this list and stderr.log.
+    try {
+        $windows = @([OverviewTest]::Windows())
+        $windows = @('held modifiers: ' + [OverviewTest]::HeldModifiers()) + $windows
+        [IO.File]::WriteAllLines((Join-Path $taskDir 'windows.txt'), [string[]]$windows)
+        Write-Output 'WINDOWS='
+        foreach ($line in $windows) { Write-Output "  $line" }
+    } catch {
+        Write-Output "WINDOWS=unavailable: $($_.Exception.Message)"
     }
+    throw $failure
+} finally {
+    if ($proc) {
+        $proc.Refresh()
+        if (-not $proc.HasExited) {
+            & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null
+        }
+    }
+    Complete-TestArtifacts $taskDir $passed
 }

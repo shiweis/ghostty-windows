@@ -14,7 +14,6 @@ zig-cache/
 zig-pkg/
 zig-out/
 /zig-out-composition*/
-zig-pkg/
 build-cmake/
 CMakeCache.txt
 CMakeFiles/

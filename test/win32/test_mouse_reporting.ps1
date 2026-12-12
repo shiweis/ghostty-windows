@@ -3,6 +3,7 @@ param([Parameter(Mandatory=$true)][string]$ExePath)
 # Requires WSL with Python 3 and zsh. All mouse messages target a validated
 # child HWND belonging to this test; no global input or focus APIs are used.
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'support.ps1')
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -57,7 +58,6 @@ public class MouseReportingTest {
 '@
 
 $taskDir = Join-Path $env:TEMP ('ghostty-mouse-reporting-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $taskDir | Out-Null
 $linuxTaskDir = & wsl.exe --exec wslpath -u $taskDir
 if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the test directory in WSL.' }
 $resultPath = Join-Path $taskDir 'result.json'
@@ -154,14 +154,6 @@ $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($childScript
 $bootstrap = "exec(__import__('base64').b64decode('$encoded'))"
 $arguments = '--config-default-files=false --auto-update=off --shell-integration=none --mouse-shift-capture=always' +
     ' --command="wsl.exe --exec python3 -c ' + $bootstrap + '"'
-# Select the staged bundle instead of an older parent terminal's resources.
-$inheritedResources = $env:GHOSTTY_RESOURCES_DIR
-try {
-    Remove-Item Env:GHOSTTY_RESOURCES_DIR -ErrorAction SilentlyContinue
-    $proc = Start-Process -FilePath $ExePath -ArgumentList $arguments -PassThru
-} finally {
-    $env:GHOSTTY_RESOURCES_DIR = $inheritedResources
-}
 function Wait-For($condition, $description) {
     $deadline = (Get-Date).AddSeconds(30)
     while (-not (& $condition)) {
@@ -177,7 +169,18 @@ function Wait-For($condition, $description) {
         Start-Sleep -Milliseconds 100
     }
 }
+New-Item -ItemType Directory -Path $taskDir | Out-Null
+$proc = $null
+$passed = $false
 try {
+    # Select the staged bundle instead of an older parent terminal's resources.
+    $inheritedResources = $env:GHOSTTY_RESOURCES_DIR
+    try {
+        Remove-Item Env:GHOSTTY_RESOURCES_DIR -ErrorAction SilentlyContinue
+        $proc = Start-Process -FilePath $ExePath -ArgumentList $arguments -PassThru
+    } finally {
+        $env:GHOSTTY_RESOURCES_DIR = $inheritedResources
+    }
     [MouseReportingTest]::ProcessId = $proc.Id
     Wait-For { $proc.Refresh(); $proc.MainWindowHandle -ne [IntPtr]::Zero } 'test window'
     $window = [MouseReportingTest]::Check($proc.MainWindowHandle)
@@ -192,17 +195,25 @@ try {
     $report = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
     foreach ($check in $report.checks) { Write-Output "PASS=$check" }
     if ($report.status -ne 'pass') { throw $report.error }
+    $passed = $true
 } finally {
-    $proc.Refresh()
-    if (-not $proc.HasExited) {
-        # The test child can exit between Refresh and taskkill.
-        $cleanup = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\taskkill.exe') `
-            -ArgumentList @('/PID', $proc.Id, '/T', '/F') -NoNewWindow -Wait -PassThru `
-            -RedirectStandardOutput (Join-Path $taskDir 'cleanup.stdout.log') `
-            -RedirectStandardError (Join-Path $taskDir 'cleanup.stderr.log')
-        if ($cleanup.ExitCode -ne 0) {
-            $proc.Refresh()
-            if (-not $proc.HasExited) { throw "Could not stop test process $($proc.Id). Diagnostics: $taskDir" }
+    try {
+        if ($proc) { $proc.Refresh() }
+        if ($proc -and -not $proc.HasExited) {
+            # The test child can exit between Refresh and taskkill.
+            $cleanup = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\taskkill.exe') `
+                -ArgumentList @('/PID', $proc.Id, '/T', '/F') -NoNewWindow -Wait -PassThru `
+                -RedirectStandardOutput (Join-Path $taskDir 'cleanup.stdout.log') `
+                -RedirectStandardError (Join-Path $taskDir 'cleanup.stderr.log')
+            if ($cleanup.ExitCode -ne 0) {
+                $proc.Refresh()
+                if (-not $proc.HasExited) {
+                    $passed = $false
+                    throw "Could not stop test process $($proc.Id). Diagnostics: $taskDir"
+                }
+            }
         }
+    } finally {
+        Complete-TestArtifacts $taskDir $passed
     }
 }
