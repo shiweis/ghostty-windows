@@ -1905,22 +1905,39 @@ pub fn toggleSplitZoom(self: *Window) void {
 /// Navigate to a tab by GotoTab target (previous, next, last, or index).
 pub fn selectTab(self: *Window, target: apprt.action.GotoTab) bool {
     if (self.tab_count <= 1) return false;
-    const idx: usize = switch (target) {
-        .previous => if (self.active_tab > 0) self.active_tab - 1 else self.tab_count - 1,
-        .next => if (self.active_tab + 1 < self.tab_count) self.active_tab + 1 else 0,
-        .last => self.tab_count - 1,
-        _ => blk: {
-            // GotoTab carries a c_int; clamp non-negative before casting
-            // so a negative sentinel doesn't panic the @intCast.
-            const raw = @backingInt(target);
-            if (raw < 0) return false;
-            const n: usize = @intCast(raw);
-            break :blk if (n < self.tab_count) n else return false;
-        },
-    };
+    const idx = gotoTabIndex(target, self.active_tab, self.tab_count) orelse return false;
     self.selectTabIndex(idx);
     self.invalidateTabBar();
     return true;
+}
+
+/// The tab index a GotoTab target selects, or null if it selects none.
+/// Numbers are 1-based like `goto_tab:N`; a number past the last tab
+/// selects the last tab and 0 selects nothing, matching GTK.
+fn gotoTabIndex(target: apprt.action.GotoTab, active: usize, count: usize) ?usize {
+    if (count == 0) return null;
+    return switch (target) {
+        .previous => if (active > 0) active - 1 else count - 1,
+        .next => if (active + 1 < count) active + 1 else 0,
+        .last => count - 1,
+        _ => blk: {
+            // GotoTab carries a c_int; reject 0 and unknown negative values
+            // before casting so the @intCast cannot panic.
+            const raw = @backingInt(target);
+            if (raw <= 0) break :blk null;
+            const n: usize = @intCast(raw);
+            break :blk @min(n - 1, count - 1);
+        },
+    };
+}
+
+test "gotoTabIndex treats goto_tab numbers as 1-based" {
+    const testing = std.testing;
+    // Three tabs with the last one active, as in issue #49.
+    try testing.expectEqual(@as(?usize, 0), gotoTabIndex(@fromBackingInt(1), 2, 3));
+    try testing.expectEqual(@as(?usize, 2), gotoTabIndex(@fromBackingInt(3), 0, 3));
+    try testing.expectEqual(@as(?usize, 2), gotoTabIndex(@fromBackingInt(9), 0, 3));
+    try testing.expectEqual(@as(?usize, null), gotoTabIndex(@fromBackingInt(0), 2, 3));
 }
 
 /// Move the active tab by a relative offset, wrapping cyclically.
