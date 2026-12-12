@@ -1,72 +1,95 @@
-<!-- LOGO -->
-<h1>
 <p align="center">
-  <img src="https://github.com/user-attachments/assets/fe853809-ba8b-400b-83ab-a9a0da25be8a" alt="Logo" width="128">
-  <br>Ghostty for Windows
-</h1>
-  <p align="center">
-    Native Windows port of the Ghostty terminal emulator.
-    <br />
-    <a href="#status">Status</a>
-    ·
-    <a href="#building">Building</a>
-    ·
-    <a href="#keyboard-shortcuts">Shortcuts</a>
-    ·
-    <a href="#configuration">Configuration</a>
-    ·
-    <a href="https://ghostty.org/docs">Upstream Docs</a>
-  </p>
+  <img src="https://github.com/user-attachments/assets/fe853809-ba8b-400b-83ab-a9a0da25be8a" alt="Ghostty for Windows logo" width="128">
+</p>
+
+<h1 align="center">Ghostty for Windows</h1>
+
+<p align="center">
+  <strong>A fast, native, GPU-accelerated terminal emulator for Windows 10 and Windows 11.</strong>
+  <br>
+  A Win32 port of <a href="https://github.com/ghostty-org/ghostty">Ghostty</a>. No WSL, Cygwin or compatibility layer required.
+</p>
+
+<p align="center">
+  <a href="https://github.com/shiweis/ghostty-windows/releases/latest"><img src="https://img.shields.io/github/v/release/shiweis/ghostty-windows?label=release" alt="Latest release"></a>
+  <a href="https://github.com/shiweis/ghostty-windows/releases"><img src="https://img.shields.io/github/downloads/shiweis/ghostty-windows/total" alt="Downloads"></a>
+  <a href="https://github.com/shiweis/ghostty-windows/actions/workflows/windows-ci.yml"><img src="https://github.com/shiweis/ghostty-windows/actions/workflows/windows-ci.yml/badge.svg?branch=main" alt="Windows CI"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6" alt="Platform: Windows 10 and 11">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/shiweis/ghostty-windows" alt="MIT license"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/shiweis/ghostty-windows/releases/latest"><strong>Download</strong></a>
+  ·
+  <a href="#features">Features</a>
+  ·
+  <a href="#keyboard-shortcuts">Shortcuts</a>
+  ·
+  <a href="#configuration">Configuration</a>
+  ·
+  <a href="#faq">FAQ</a>
+  ·
+  <a href="DEVELOPMENT.md">Build from source</a>
 </p>
 
 ## About
 
-This is a fork of [Ghostty](https://github.com/ghostty-org/ghostty) that adds **native Windows support** via a Win32 application runtime. It runs as a standalone `.exe` — no WSL, no Cygwin, no compatibility layers.
+Ghostty for Windows brings [Ghostty](https://ghostty.org), the fast and
+feature-rich GPU-accelerated terminal emulator, to Windows as a native
+`ghostty.exe`. It adds a Win32 application runtime alongside upstream's macOS
+and Linux (GTK) apps and shares their terminal emulation, renderer and font
+system. You get Ghostty's behavior and configuration with Windows-native tabs
+and split panes, a drop-down quick terminal, IME input, acrylic blur, and
+PowerShell, cmd.exe and WSL shells through ConPTY.
 
-The goal is to track the upstream main branch while maintaining a native Windows port that leverages Ghostty's cross-platform core (terminal emulation, renderer, font system).
+> [!NOTE]
+> This is an independent community fork, not an official Ghostty release.
+> Upstream Ghostty supports macOS and Linux; this fork regularly merges
+> upstream `main`. Please report Windows-specific problems in
+> [this repository's issues](https://github.com/shiweis/ghostty-windows/issues),
+> not to the upstream project.
 
-> **Upstream Ghostty** supports Linux (GTK) and macOS natively. This fork adds a `win32` application runtime alongside those existing backends. See the [upstream repository](https://github.com/ghostty-org/ghostty) for the original project.
+## Download and install
 
-## Status
+1. Download `ghostty-windows-x64-<version>.zip` from the
+   [latest release](https://github.com/shiweis/ghostty-windows/releases/latest).
+2. Extract the ZIP to any folder, for example `%LOCALAPPDATA%\Programs\Ghostty`.
+3. Run `ghostty.exe`.
 
-Native Windows runtime using the shared upstream terminal core. Platform-specific
-behavior is implemented separately; handling an action is not a guarantee of
-macOS/GTK feature parity.
+Keep `ghostty.exe`, `conpty.dll`, `OpenConsole.exe` and the `share\` folder
+together. Ghostty loads its console host, color themes and shell integration
+from beside the executable.
 
-### Ghostty 1.4 compatibility
+**Requirements:** 64-bit (x64) Windows 10 or Windows 11 and a graphics driver
+that supports OpenGL 4.3 or later.
 
-Ghostty for Windows 1.4.0 is available as a portable x64 ZIP.
-It is based on upstream `v1.4.0` (`83fb95624`, October 27, 2026)
-and includes 456 subsequent upstream commits through `167acf0c4` in
-the `1.4.1-dev` series.
-[Windows 1.4.0 release and download](https://github.com/shiweis/ghostty-windows/releases/tag/win-v1.4.0),
-[Candidate verification](ROADMAP.md#candidate-verification) and
-[upstream 1.4.0 release notes](https://ghostty.org/docs/install/release-notes/1-4-0)
+The portable ZIP is the only distribution for now; MSI/MSIX installers are
+planned. Ghostty checks GitHub for a newer release at most once an hour and
+only shows a notification. It never downloads or installs updates itself.
 
-| Area | Windows status |
-|------|----------------|
-| Terminal parsing, reset, checksums, snapshots, and security fixes | Integrated from 1.4.0; focused core and Windows tests cover the shared behavior. ConPTY can consume some sequences before they reach Ghostty. |
-| Kitty graphics animation and relative placements | With the bundled ConPTY host, WGL capture tests verified frame selection, automatic animation, and a child image following its parent placement. |
-| Scrollback compression and memory reclamation | Native Windows tests verified pruning, search and rendering. With a 4 MiB history limit and 12,000 Git subjects, nine cold pages compressed from 3.41 MiB to 0.59 MiB. |
-| `ghostty +ssh` | Windows OpenSSH installed a usable `xterm-ghostty` entry on a live loopback server, retried a failed install, and reused the cached result. |
-| Kitty clipboard (OSC 5522) | Reads and writes multiple MIME representations together, including JSON, JPEG and custom binary formats. Plain text, HTML and PNG also interoperate with native Windows text, rich-text and bitmap consumers. Mode 5522 lists clipboard targets and authorizes one follow-up read. Permission dialogs preview the content and can remember a client’s grant. |
-| Splits | Create, resize, zoom or equalize panes. Drag a pane by its grip to another pane, tab or window while its child keeps running. `split-preserve-zoom=navigation` moves zoom to the destination pane. |
-| Window navigation and state indicators | `goto_window:next` and `goto_window:previous` restore each window’s selected pane. `focus-follows-mouse` switches panes within the foreground window. A click-through status control shows active key sequences, key tables and read-only state. |
-| Window sizing and scrolling | Normal windows honor the configured grid, maximize, and fullscreen at launch. Opening another tab or split preserves the window bounds. `scrollbar=system` follows Windows accessibility settings. `scrollbar=never` releases the gutter and keeps keyboard and wheel scrolling available. |
-| Bell and inactive-pane appearance | Inactive panes honor the configured fill and opacity on opaque and transparent windows. `bell-features` controls the system alert, custom audio and volume, taskbar attention, title and pane border. |
-| PowerShell shell features | Prompt marks, directory/title reports, cursor features, `ssh-env`, `ssh-terminfo`, and `path` work in Windows PowerShell 5.1 and PowerShell 7. Interactive OpenSSH keeps the calling console. |
-| Window theme | The `set_window_theme` action accepts `light`, `dark`, `system`, or `config`. Use `config` to restore the configured `window-theme`. |
-| Tab overview and colors | The native overview lists searchable titles. Right-click a tab to set or clear its color. The color follows the tab when reordered or moved to a new window. Live thumbnails remain planned. |
-| Inspector and session undo/redo | The native WGL inspector shows shared terminal state, input and PTY events. Windows session undo/redo remains on the roadmap. |
-| Distribution | Portable x64 ZIP; MSI/MSIX installers are unavailable. |
+## Highlights
 
-The Windows audit also covers clipboard ownership and malformed text,
-surface destruction during close confirmation, canceled graphics commands,
-PowerShell prompt injection, and hidden-window visibility. See the
-[roadmap](ROADMAP.md) for the remaining product work and
-[testing instructions](#testing) for the checks behind these claims.
+- **Native Win32 app**: one portable `ghostty.exe`, with no WSL, Cygwin,
+  MSYS2 or Electron.
+- **GPU-accelerated rendering** with OpenGL and DirectComposition, including
+  translucent windows with acrylic-style background blur.
+- **Tabs and split panes**: drag tabs and panes between windows, rename and
+  color tabs, and zoom or equalize splits.
+- **Quick terminal**: a Quake-style drop-down terminal on a global hotkey.
+- **Any shell**: PowerShell 7, Windows PowerShell 5.1, cmd.exe, WSL
+  distributions and SSH through ConPTY, with shell integration for PowerShell
+  and WSL zsh.
+- **Modern terminal protocols**: Kitty graphics, Kitty clipboard (OSC 5522),
+  OSC 52 clipboard, desktop notifications (OSC 9 and OSC 777) and taskbar
+  progress (OSC 9;4).
+- **International input**: inline IME composition for Japanese, Chinese and
+  Korean, and correct AltGr keyboard layouts.
+- **Fonts and themes**: HarfBuzz text shaping, Windows system font discovery
+  and hundreds of bundled color themes.
+- **Same configuration as Ghostty on macOS and Linux**: the familiar
+  `config.ghostty` format, hot reload, command palette and keybindings.
 
-### Features
+## Features
 
 **Terminal**
 - Shared upstream terminal emulation with OpenGL 4.3+ rendering (WGL)
@@ -146,10 +169,42 @@ PowerShell prompt injection, and hidden-window visibility. See the
   page in your browser
 - Horizontal scroll wheels / trackpad gestures (`WM_MOUSEHWHEEL`)
 
-### Platform-Specific Notes
+### Ghostty 1.4 compatibility
+
+Ghostty for Windows 1.4.0 is available as a portable x64 ZIP.
+It is based on upstream `v1.4.0` (`83fb95624`, October 27, 2026)
+and includes 456 subsequent upstream commits through `167acf0c4` in
+the `1.4.1-dev` series.
+[Windows 1.4.0 release and download](https://github.com/shiweis/ghostty-windows/releases/tag/win-v1.4.0),
+[Candidate verification](ROADMAP.md#candidate-verification) and
+[upstream 1.4.0 release notes](https://ghostty.org/docs/install/release-notes/1-4-0)
+
+| Area | Windows status |
+|------|----------------|
+| Terminal parsing, reset, checksums, snapshots, and security fixes | Integrated from 1.4.0; focused core and Windows tests cover the shared behavior. ConPTY can consume some sequences before they reach Ghostty. |
+| Kitty graphics animation and relative placements | With the bundled ConPTY host, WGL capture tests verified frame selection, automatic animation, and a child image following its parent placement. |
+| Scrollback compression and memory reclamation | Native Windows tests verified pruning, search and rendering. With a 4 MiB history limit and 12,000 Git subjects, nine cold pages compressed from 3.41 MiB to 0.59 MiB. |
+| `ghostty +ssh` | Windows OpenSSH installed a usable `xterm-ghostty` entry on a live loopback server, retried a failed install, and reused the cached result. |
+| Kitty clipboard (OSC 5522) | Reads and writes multiple MIME representations together, including JSON, JPEG and custom binary formats. Plain text, HTML and PNG also interoperate with native Windows text, rich-text and bitmap consumers. Mode 5522 lists clipboard targets and authorizes one follow-up read. Permission dialogs preview the content and can remember a client’s grant. |
+| Splits | Create, resize, zoom or equalize panes. Drag a pane by its grip to another pane, tab or window while its child keeps running. `split-preserve-zoom=navigation` moves zoom to the destination pane. |
+| Window navigation and state indicators | `goto_window:next` and `goto_window:previous` restore each window’s selected pane. `focus-follows-mouse` switches panes within the foreground window. A click-through status control shows active key sequences, key tables and read-only state. |
+| Window sizing and scrolling | Normal windows honor the configured grid, maximize, and fullscreen at launch. Opening another tab or split preserves the window bounds. `scrollbar=system` follows Windows accessibility settings. `scrollbar=never` releases the gutter and keeps keyboard and wheel scrolling available. |
+| Bell and inactive-pane appearance | Inactive panes honor the configured fill and opacity on opaque and transparent windows. `bell-features` controls the system alert, custom audio and volume, taskbar attention, title and pane border. |
+| PowerShell shell features | Prompt marks, directory/title reports, cursor features, `ssh-env`, `ssh-terminfo`, and `path` work in Windows PowerShell 5.1 and PowerShell 7. Interactive OpenSSH keeps the calling console. |
+| Window theme | The `set_window_theme` action accepts `light`, `dark`, `system`, or `config`. Use `config` to restore the configured `window-theme`. |
+| Tab overview and colors | The native overview lists searchable titles. Right-click a tab to set or clear its color. The color follows the tab when reordered or moved to a new window. Live thumbnails remain planned. |
+| Inspector and session undo/redo | The native WGL inspector shows shared terminal state, input and PTY events. Windows session undo/redo remains on the roadmap. |
+| Distribution | Portable x64 ZIP; MSI/MSIX installers are unavailable. |
+
+The Windows audit also covers clipboard ownership and malformed text,
+surface destruction during close confirmation, canceled graphics commands,
+PowerShell prompt injection, and hidden-window visibility. See the
+[roadmap](ROADMAP.md) for the remaining product work and the
+[testing guide](DEVELOPMENT.md#testing) for the checks behind these claims.
+
+### Platform-specific notes
 
 - Planned Windows work and completion criteria are tracked in the [roadmap](ROADMAP.md).
-- Inspector (debug overlay) — acknowledged but no Win32 UI yet
 - `undo`/`redo` — not implemented on Windows; a custom bounded undo stack is planned
 - `secure_input` — macOS EnableSecureEventInput only
 - Tab overview uses a searchable title list; live thumbnails are not implemented
@@ -162,139 +217,6 @@ PowerShell prompt injection, and hidden-window visibility. See the
   Zero dimensions are preserved and oversized requests are clamped to the monitor.
   ConPTY versions can consume subsequent or zero-valued resize requests before
   forwarding them, so Windows cannot guarantee that every CSI 8 t reaches Ghostty.
-
-## Building
-
-Requires [Zig](https://ziglang.org/download/) 0.17.1.
-
-### Native build on Windows (recommended)
-
-```powershell
-.\dist\windows\build.ps1 -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu
-```
-
-The executable is at `zig-out/bin/ghostty.exe`. Building with the native
-Windows Zig toolchain is the most reliable path and is also the
-authoritative compile check.
-
-The `-Dtarget=x86_64-windows-gnu` flag matters even on Windows: with the
-GNU ABI Zig provides its own bundled libc (MinGW), whereas omitting the
-target selects the MSVC ABI, which requires an installed Visual Studio /
-Windows SDK and otherwise fails every C dependency with
-`error: failed to find libc installation: WindowsSdkNotFound`.
-
-To replace a `ghostty.exe` that is currently running, rename the old file
-aside first — Windows write-locks a running executable against overwrite
-but still allows it to be renamed.
-
-### Cross-compile from Linux/WSL2
-
-Use `bash dist/windows/build.sh -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu`
-from Linux with the GNU ABI target
-(`x86_64-windows-gnu` — the plain `x86_64-windows` target selects the MSVC
-ABI, which cannot cross-compile from Linux because it lacks the MSVC
-headers).
-
-The wrapper excludes unreadable Windows `PATH` entries from Zig's compiler
-probes while leaving the calling shell's `PATH` unchanged, so `powershell.exe`,
-`cmd.exe`, and other Windows test tools remain available. It prefers the pinned
-Zig version under `~/.local/zig-versions`; set `ZIG` to select another compiler.
-Cross-compiling is not the same as running the native tests: use
-`test-build` to compile them, then run from a local Windows directory with their
-fixtures as described under [Testing](#testing).
-
-### Keep the desktop development build current
-
-For local development from WSL, use this command after changing the code:
-
-```bash
-bash dist/windows/build-desktop.sh
-```
-
-It builds the current working tree in release mode and, only after a successful
-build, refreshes **Ghostty Dev** on the Windows desktop. Use that shortcut for
-development instead of manually copied executables. Set `ZIG=/path/to/zig` if
-Zig 0.17.1 is not on your `PATH` or under `~/.local/zig-versions`. Pass `debug`,
-`safe`, or `small` as the optional argument to select another optimization mode.
-
-The executable, console host, themes, and shell integration are installed together under
-`%LOCALAPPDATA%\ghostty-dev\builds`. Each distinct build gets its own directory,
-including resource-only changes. Previous builds stay available so existing
-terminal windows keep working; launch the shortcut again to use the new build.
-This follows local builds, without pulling remote changes or downloading releases.
-
-To publish an existing `zig-out` build from Windows PowerShell instead:
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File dist/windows/install-dev.ps1
-```
-
-### Build cache
-
-The desktop and packaging scripts automatically prune stale cache entries
-before building. For other builds and tests, use `bash dist/windows/build.sh`
-on Linux/WSL or `.\dist\windows\build.ps1` on Windows, followed by the usual
-`zig build` arguments (for example, `test-build -Dtest-filter=Screen`).
-
-Pruning retains entries accessed or modified within 30 days, the newest producer
-of each artifact name, and all cache entries referenced by those roots. It
-understands both object and build-configuration manifest outputs, so retained
-metadata cannot refer to deleted artifacts. Downloaded packages, compiler IR
-caches, temporary files, and installed development builds stay available.
-
-The wrapper holds `.zig-cache.lock` through pruning and the complete build.
-Other wrappers wait for that lock. A wrapped `run` holds it until the launched
-app exits; use the desktop shortcut for sessions that stay open during later
-builds. Pruning is deferred when another Zig process
-is running or metadata cannot be interpreted. Use the wrappers for concurrent
-development; direct Zig invocations do not participate in this lock. Custom
-cache directories selected with `--cache-dir` or `ZIG_LOCAL_CACHE_DIR` are
-measured but left untouched because they may be shared with other projects.
-
-Regular `zig build` commands also run a native size check, including cached
-builds, and warn above 20 GiB. This is a warning threshold rather than a hard cap:
-recent and referenced artifacts are retained even above the threshold. Prefer
-a consistent Zig version and optimization mode and use `-Dtest-filter` for
-focused tests to limit compiled variants.
-
-### Release build
-
-```bash
-bash dist/windows/build.sh -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu -Doptimize=fast
-```
-
-To debug a release build with stderr visible, add `-Dwindows-console=true`
-— it links against `/SUBSYSTEM:CONSOLE` instead of the default Windows
-GUI subsystem so the process gets a console attached.
-
-### Portable packaging
-
-From WSL with Zig 0.17.1 and Windows interop available:
-
-```bash
-bash dist/windows/package.sh
-```
-
-To build a local release candidate from the working tree, pass an explicit
-Semantic Versioning prerelease such as `bash dist/windows/package.sh --candidate 1.4.0-rc.1`.
-The script appends the short Git commit to the build metadata. The executable
-and ZIP use `1.4.0-rc.1+<commit>`, and Explorer reports `1.4.0.0`.
-
-Once the parity gate is satisfied, check out the clean annotated release tag and run
-`bash dist/windows/package.sh --release`. Release packaging checks the exact tag,
-executable version, and numeric/string PE versions. Both development and release
-packaging reject incomplete resources and validate the portable layout.
-
-The ZIP is written to `dist/windows/ghostty-windows-x64-<version>.zip`.
-Extract it anywhere, keeping `ghostty.exe`, `conpty.dll`, and `OpenConsole.exe`
-together beside the bundled `share/` tree. The pinned Microsoft ConPTY backend
-is downloaded automatically when building the Windows app; its MIT license is
-included under `share/licenses/conpty/`.
-`share/terminfo/ghostty.terminfo` is the resource-directory sentinel; themes
-and automatic shell integration depend on that layout. Packaging does not
-install files under `%LOCALAPPDATA%`; that directory is used for configuration.
-Publishing a release uses an annotated `win-vX.Y.Z` tag; see
-[the release workflow](AGENTS.md#windows-resources-and-packaging).
 
 ## Keyboard Shortcuts
 
@@ -510,282 +432,77 @@ Windows controls the blur radius, and accessibility or power policy can
 suppress the effect. Unavailable blur APIs produce a warning rather than a
 software substitute.
 
-## Architecture
+## FAQ
 
-The Windows port adds a `win32` application runtime (`src/apprt/win32/`) alongside the existing GTK (Linux) and AppKit (macOS) runtimes. It reuses Ghostty's cross-platform core:
+### Is this the official Ghostty for Windows?
 
-- **Terminal emulation**: Shared VT parser, screen, scrollback (`src/terminal/`)
-- **Rendering**: OpenGL 4.3+ with WGL context management and hardware DirectComposition presentation (`src/renderer/`)
-- **Fonts**: FreeType rasterization + HarfBuzz shaping + DirectWrite discovery (`src/font/`)
-- **PTY**: Windows ConPTY via `CreatePseudoConsole` (`src/pty.zig`)
-- **I/O**: libxev with IOCP backend (`src/termio/`)
+No. Upstream Ghostty officially supports macOS and Linux. Ghostty for Windows
+is a community-maintained fork that adds a native Windows application runtime
+and regularly merges upstream changes. It uses the same terminal core, so
+terminal behavior and configuration match upstream Ghostty wherever Windows
+allows.
 
-### Key files
+### Does it need WSL?
+
+No. Ghostty for Windows is a native Windows program. It runs cmd.exe,
+PowerShell, Git Bash and other console programs directly through ConPTY. WSL
+is optional; see the next question to open a WSL shell by default.
+
+### How do I change the default shell?
+
+Ghostty starts the program named by the `SHELL` environment variable, or
+`cmd.exe` when it is unset. Set `command` in your config to use another shell.
+Double-quote paths that contain spaces:
 
 ```
-src/apprt/win32/
-  App.zig             — Win32 message loop, window classes, action dispatch
-  Window.zig          — Top-level container HWND, tab bar, splits, tab lifecycle
-  Surface.zig         — WS_CHILD HWND, WGL context, input, clipboard, search, command palette
-  QuickTerminal.zig   — Quick terminal popup with slide animation
-  UntrustedUrl.zig    — Terminal-supplied URL validation and confirmation policy
-  win32.zig           — Win32 API type definitions and extern declarations
+# PowerShell 7
+command = pwsh.exe -NoLogo
 
-src/renderer/opengl/
-  WGLDevice.zig       — Windows adapter for the shared renderer device API
+# WSL, starting in the Linux home directory
+command = wsl.exe ~
 
-src/shell-integration/powershell/
-  ghostty-shell-integration.ps1  — PowerShell prompt marking, CWD, title
+# Git Bash
+command = "C:\Program Files\Git\bin\bash.exe" -i -l
 ```
 
-## Testing
+### Where is the configuration file?
 
-The November 24, 2026 upstream audit used Zig 0.17.1. On Linux, the
-libghostty-vt suite passed 7,259 tests and skipped 74. Both debug and
-stripped fast Windows application builds passed. The Windows
-integration checks passed for program-requested resize, tab overview,
-terminal reply handling, mouse reporting and visibility. The tab-strip suite
-passed 69 checks across 31 test runs. Shell integration,
-portable payload validation and development installation passed under
-Windows PowerShell 5.1 and PowerShell 7.
+`%LOCALAPPDATA%\ghostty\config.ghostty`. Press `Ctrl+,` or run
+`ghostty +edit-config` to open it, and `Ctrl+Shift+,` to reload it. See
+[Configuration](#configuration) for details.
 
-### Zig unit tests
+### Can I reuse my Ghostty config from macOS or Linux?
 
-From a local Windows checkout:
+Yes. Ghostty for Windows reads the same configuration format and options.
+Options that only apply to GTK or macOS have no effect on Windows.
+
+### Ghostty does not start in a virtual machine or remote session. Why?
+
+Ghostty renders with OpenGL 4.3 or later. Virtual machines and remote
+sessions without GPU acceleration often provide only OpenGL 1.1, which is not
+enough. Enable GPU acceleration or install the vendor graphics driver.
+
+## Building from source
+
+Ghostty for Windows builds with [Zig](https://ziglang.org/download/) 0.17.1,
+natively on Windows or cross-compiled from Linux or WSL:
 
 ```powershell
-.\dist\windows\build.ps1 test -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu
-# Prefer a filter for focused changes:
-.\dist\windows\build.ps1 test -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu -Dtest-filter="program resize"
+.\dist\windows\build.ps1 -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu
 ```
 
-From WSL, compile without executing the Windows test runner:
+The executable is written to `zig-out\bin\ghostty.exe`. See
+[DEVELOPMENT.md](DEVELOPMENT.md) for cross-compiling, release builds,
+packaging, the architecture, the test suites and merging upstream changes.
 
-```bash
-bash dist/windows/build.sh test-build -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu -Demit-test-exe=true
-```
+## Contributing
 
-Add `-Dtest-filter="program resize"` or `-Dtest-filter="tab overview"` to compile
-a focused test executable.
-The installed test binary is `zig-out/bin/ghostty-test.exe`.
-
-To run that binary from a WSL checkout, open PowerShell at the repository root
-and stage it with the reference fixtures in a fresh local Windows directory.
-Build the application first to populate the matching console runtime files:
-
-```powershell
-$repo = (Get-Location).Path
-$testDir = Join-Path $env:TEMP ("ghostty-unit-" + [guid]::NewGuid().ToString("N"))
-New-Item -ItemType Directory -Path $testDir | Out-Null
-Copy-Item (Join-Path $repo 'zig-out\bin\ghostty-test.exe') (Join-Path $testDir 'ghostty-unit.exe')
-foreach ($runtime in @('conpty.dll', 'OpenConsole.exe')) {
-    Copy-Item (Join-Path $repo "zig-out\bin\$runtime") (Join-Path $testDir $runtime)
-}
-foreach ($fixture in @('src\terminal\snapshot\testdata', 'src\font\sprite\testdata', 'src\font\testdata')) {
-    $destination = Join-Path $testDir $fixture
-    New-Item -ItemType Directory -Path (Split-Path $destination) -Force | Out-Null
-    Copy-Item (Join-Path $repo $fixture) $destination -Recurse
-}
-Push-Location $testDir
-try {
-    & .\ghostty-unit.exe
-    if ($LASTEXITCODE -ne 0) { throw "Tests failed: $LASTEXITCODE" }
-} finally {
-    Pop-Location
-}
-```
-
-The local working directory matters: file-loading security tests reject UNC
-paths. Snapshot and font reference tests also need the fixtures above. Do not
-weaken security checks or assume a test is broken because its launch directory
-or reference files are wrong. The staging directory is left in `%TEMP%` for
-inspection.
-
-### Tests without desktop input
-
-After building the app, the WSL harness can run these focused GUI tests:
-
-```bash
-bash test/win32/ghostty_test.sh program_window_resize
-bash test/win32/ghostty_test.sh tab_overview
-bash test/win32/ghostty_test.sh reply_feedback
-bash test/win32/ghostty_test.sh mouse_reporting
-bash test/win32/ghostty_test.sh visibility
-```
-
-The resize test uses a file handshake. The overview test sends messages only
-to window handles validated against its own process; it covers Unicode
-filtering, switching, close confirmation, split-tab closing, and child exits.
-The reply-feedback test uses a WSL Python 3 child to echo terminal responses,
-simulating an SSH disconnect without sleeping the desktop or using a server.
-It covers device attributes, keyboard flags, glyph support/coverage/clearing,
-and clipboard status replies; clipboard access is denied for the test.
-The mouse-reporting test uses WSL Python 3 and zsh to check reporting before a
-disconnect, prompt cleanup, and re-enabling reports for the next application.
-The visibility test uses controlled WSL children and test-owned HWNDs to verify
-mode 2033 across hiding, hidden resizes, tab changes, split zoom,
-minimize/restore, and quick-terminal animation.
-These tests use no desktop-global keyboard/mouse injection. The harness stages the
-app under Windows `%TEMP%`. The `resize` and `window_properties` cases also
-avoid global input.
-
-The standalone tab-strip regression test runs directly under PowerShell 7:
-
-```powershell
-pwsh.exe -NoProfile -ExecutionPolicy Bypass -File test/win32/test_tab_bar.ps1 `
-  -ExePath "$PWD/zig-out/bin/ghostty.exe" `
-  -ResourcesPath "$PWD/zig-out/share" `
-  -OutputDirectory "$env:TEMP/ghostty-tab-bar-proof" -Case all
-```
-
-It validates every target HWND against its own app process before sending
-messages, without global input injection or foreground requests. Dark opaque,
-dark translucent, and light fixtures exercise tab creation, keyboard and mouse
-selection, independent PTY input, right-side closing, and inline title editing.
-Use `-Case native-settings` to check scrollbar reload, wheel and keyboard
-scrolling, tab font rendering, divider color, and split focus. On a shared
-desktop the focus check uses whichever window Windows already put in front.
-JSON results, app logs, and native window captures are saved in the output
-directory. Blur is disabled in these fixtures; this is not a compositing test.
-The native composition regression uses PowerShell 7 and an idle interactive
-desktop. It sends input messages only to validated test-owned HWNDs, without
-global keyboard/mouse injection or foreground requests. Its non-activating
-backdrop and app windows form an owned capture scene; screenshots are actual
-desktop-composited pixels, not PrintWindow output.
-
-```powershell
-pwsh.exe -NoProfile -File test/win32/test_composition.ps1 `
-  -ExePath "$PWD/zig-out/bin/ghostty.exe" `
-  -ResourcesPath "$PWD/zig-out/share/ghostty" `
-  -OutputDirectory "$env:TEMP/ghostty-composition-proof" -Case all
-```
-
-Use `-Case opacity`, `blur`, `chrome`, `creation`, or `lifecycle` for focused checks.
-The harness `toggle_opacity` case invokes the same native opacity regression.
-The fixtures disable resize overlays and update notifications, preserve the
-personal configuration, and reject obscured or focus-changing captures.
-The `chrome` case checks translucent tab backgrounds, opaque labels and title
-editing, dark/light reloads, and live tab-strip blur. Creation traces cover the
-incoming frame's actual reveal, with terminal-edge, interior, stable tab-chrome,
-and independent-session input assertions.
-PNG/JSON evidence and app logs are saved in the output directory.
-
-The clipboard regression tests run against a private Windows window station.
-Build a focused test executable and stage it together with the ConPTY runtime
-files in a local Windows directory as described above. From the repository
-root, run the harness with the path to that staged executable.
-
-```bash
-bash dist/windows/build.sh test-build -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu -Demit-test-exe=true '-Dtest-filter=Windows clipboard'
-```
-
-```powershell
-powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_clipboard.ps1 -TestExe (Join-Path $testDir 'ghostty-unit.exe')
-```
-
-The harness checks native text, HTML and bitmap formats, MIME-named formats
-with exact binary lengths, Kitty paste events, and the permission dialog’s
-three responses. It also checks one-time and persistent read grants and
-cross-window selection pastes with the system clipboard held separately.
-The normal test suite skips the private-station case on the working desktop.
-
-The PowerShell integration regression test captures VT output in memory and
-needs neither a GUI nor the app binary. Run from the repository root in Windows:
-
-```powershell
-powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_shell_integration.ps1
-pwsh.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_shell_integration.ps1
-```
-
-Windows CI runs it under both Windows PowerShell 5.1 and PowerShell 7.
-
-### Global-input tests: isolated desktop only
-
-The full GUI suite and the tab, split, and IME scripts inject desktop-global
-input. They refuse to run unless `GHOSTTY_TEST_ISOLATED_DESKTOP=1` is explicitly
-set for a dedicated, isolated desktop. Never enable this on the desktop where
-you are working: Windows focus requests can fail or race. From WSL, the flag
-must be set in its environment and listed in `WSLENV` so Windows children also
-receive it.
-
-Only on that isolated desktop:
-
-```bash
-bash test/win32/ghostty_test.sh all
-```
-
-The standalone tab and split scripts have the same guard. Run from Windows
-PowerShell with an app executable on a local Windows path:
-
-```powershell
-powershell.exe -ExecutionPolicy Bypass -File test/win32/test_tabs.ps1 -ExePath path\to\ghostty.exe
-powershell.exe -ExecutionPolicy Bypass -File test/win32/test_splits.ps1 -ExePath path\to\ghostty.exe
-```
-
-## Syncing with Upstream
-
-This fork tracks `ghostty-org/ghostty` main branch.
-
-The latest merged upstream commit is `167acf0c4` (November 24, 2026 UTC).
-The 456 commits since `v1.4.0` include DEC column and index operations,
-scrollback and snapshot fixes, faster text rendering, SSH terminfo setup
-updates, and independent versioning of libghostty-vt. The app build and
-Windows CI use Zig 0.17.1. See the [libghostty-vt packaging guide](PACKAGING-LIBGHOSTTY.md)
-for the library’s separate version and build instructions.
-
-Configure the `upstream` remote once if it is missing:
-
-```bash
-git remote add upstream https://github.com/ghostty-org/ghostty.git
-```
-
-Start from an up-to-date, clean `main`, and merge on a review branch:
-
-```bash
-git fetch upstream
-git switch -c sync/upstream-YYYY-MM-DD main
-git merge upstream/main
-```
-
-For a versioned release, merge its exact upstream tag (as for `v1.4.0`) to keep
-the release baseline separate from subsequent development on upstream main.
-
-Optionally enable reusable conflict resolutions in your checkout with
-`git config rerere.enabled true`. Always review reused resolutions too.
-
-Do not resolve shared files by blindly taking upstream. Windows-specific
-adaptations live outside `src/apprt/win32/`, `dist/windows/`, and `test/win32/`
-as well. Preserve and re-audit these contracts:
-
-- `.win32` switch arms, Windows config defaults, font discovery, and ConPTY
-  handle types in shared code.
-- WGL device selection and render-thread GPU resource ownership, context
-  recovery, and bounded shutdown in `src/renderer/` and `src/Surface.zig`.
-- Synchronous ConPTY resize outside the renderer-state lock in
-  `src/termio/Termio.zig`, plus PowerShell command construction and integration.
-- Windows-targeted C translations, system libraries, resources, GNU ABI,
-  and SEH unwind tables in stripped releases in `src/build/` and `build.zig`.
-- Deferred URL opening outside core locks, untrusted-target checks, and
-  shutdown cleanup of queued requests.
-- Fork CI/toolchain pins, shared-desktop input guards, and packaging layout.
-  Do not reactivate upstream publishing workflows as a merge side effect.
-
-Before merging, run targeted native tests, both debug and stripped release
-builds, the no-input integration checks, and formatting checks. Use an isolated
-desktop for any global-input suite; compilation alone does not establish UI
-feature parity.
-
-Files most likely to conflict on upstream merges:
-- `src/Surface.zig`, `src/config/Config.zig`, `src/font/discovery.zig`,
-  `src/font/DeferredFace.zig`, `src/font/backend.zig`
-- Switch-arm files: `src/apprt/runtime.zig`, `src/apprt.zig`,
-  `src/datastruct/split_tree.zig`, `src/input/Binding.zig`,
-  `src/font/face.zig`, `src/terminal/mouse.zig`
-- Renderer and build files: `src/renderer/OpenGL.zig`, `src/renderer/Thread.zig`,
-  `src/renderer/generic.zig`, `src/termio/Termio.zig`, `src/termio/Exec.zig`,
-  `src/termio/shell_integration.zig`, `src/build/GhosttyExe.zig`,
-  `src/build/SharedDeps.zig`, and `.github/workflows/windows-ci.yml`
+Bug reports and pull requests are welcome. Search the
+[existing issues](https://github.com/shiweis/ghostty-windows/issues) first,
+and include your Windows version, Ghostty version and steps to reproduce.
+Keep pull requests focused and add a test for behavioral changes when
+practical.
 
 ## License
 
-Same as upstream Ghostty — see [LICENSE](LICENSE).
+MIT, the same as upstream Ghostty. See [LICENSE](LICENSE).

@@ -48,7 +48,8 @@ A file for [guiding coding agents](https://agents.md/).
 - Run development builds and Zig test commands through
   `bash dist/windows/build.sh` on Linux/WSL or `dist/windows/build.ps1` on
   Windows, followed by the usual `zig build` arguments. These wrappers prune
-  stale cache entries before compiling and hold the cache guard through the
+  stale cache entries before compiling, keep the pruned entries within 6 GiB
+  (`GHOSTTY_ZIG_CACHE_LIMIT_MIB`), and hold the cache guard through the
   build. The desktop and packaging helpers use them automatically. Direct
   `zig build` still checks cache size but does not prune during compilation.
 - Agents must automatically refresh the **Ghostty Dev** desktop shortcut after
@@ -60,7 +61,9 @@ A file for [guiding coding agents](https://agents.md/).
   to the matching install prefix when it differs from `zig-out`. Complete this
   step as part of the build workflow without asking the user to run it. Keep
   existing terminal sessions running; the updated build takes effect on the
-  next launch.
+  next launch. Each publish keeps the three most recent builds and any older
+  build that is still running and removes the rest, so do not delete builds
+  by hand.
 - Run the Windows compile and Zig tests with
   `zig build test -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu`.
 - From WSL, compile without running with `zig build test-build` and the same
@@ -74,8 +77,12 @@ A file for [guiding coding agents](https://agents.md/).
   suite and standalone tab/split/IME scripts are for that isolated desktop only.
 - Launch automated tests from a local Windows path such as `%TEMP%`, not a
   WSL UNC path. The test harness handles this for the main executable.
-- Standalone Zig test binaries also need a local Windows working directory
-  and snapshot/font fixtures. See `README.md` for the staging procedure.
+- Run standalone Zig test binaries with `test/win32/run_unit_tests.ps1`
+  through `powershell.exe`. It stages the binary with the console runtime and
+  snapshot/font fixtures in a local `%TEMP%` directory and removes that
+  directory afterwards. Pass `-Keep` only when you will inspect and then delete
+  the directory yourself. `test/win32/test_unit_stage.ps1` tests the script;
+  run it under both PowerShell engines.
 - Test PowerShell integration without GUI/input using
   `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_shell_integration.ps1`;
   repeat with `pwsh.exe`. Keep the integration script compatible with Windows

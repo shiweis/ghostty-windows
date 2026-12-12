@@ -222,7 +222,7 @@ pub const App = struct {
 
         return switch (effect) {
             .closed => true,
-            .ignored => false,
+            .ignored, .unencoded => false,
             .consumed => true,
         };
     }

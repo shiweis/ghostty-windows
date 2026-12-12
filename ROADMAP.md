@@ -283,4 +283,4 @@ compatibility table before declaring release parity.
 A phase is complete when its behavior is implemented, focused regression
 tests pass, Windows debug and stripped release builds pass, and the README
 and changelog describe its actual limits. Never run desktop-global input
-tests on a shared working desktop. See [Testing](README.md#testing).
+tests on a shared working desktop. See [Testing](DEVELOPMENT.md#testing).

@@ -24,6 +24,9 @@ const WM_REFRESH_TAB_OVERVIEW = w32.WM_APP + 6;
 const WM_PAINT_TAB_BAR = w32.WM_APP + 7;
 const WM_FOCUS_TERMINAL = w32.WM_APP + 8;
 const WM_REFRESH_PANE_STATUS = w32.WM_APP + 9;
+/// Retries a close of the whole window that waited for an input event (see
+/// closeOrDefer).
+pub const WM_CLOSE_DEFERRED = w32.WM_APP + 10;
 
 /// The parent App.
 app: *App,
@@ -132,6 +135,10 @@ drag_start_rect: w32.RECT = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 },
 /// handlers that allocate into a window about to be freed (e.g. the
 /// new-tab "+" button calling addTab()).
 closing: bool = false,
+
+/// A confirmed close of the whole window waits for a pane's input event to
+/// end (see closeOrDefer).
+close_deferred: bool = false,
 
 /// Optional resize limits in window-rect pixels (incl. non-client).
 /// 0 means "no limit" — the OS default applies. Set by .size_limit
@@ -704,7 +711,7 @@ pub fn requestCloseTab(self: *Window, id: u64) void {
         }
     }
     if (!needs_confirmation) {
-        self.closeTabByIndex(index);
+        _ = self.closeTabByIndex(index);
         return;
     }
 
@@ -737,7 +744,7 @@ pub fn requestCloseTab(self: *Window, id: u64) void {
         const owner = surface.rt_surface.parent_window;
         if (owner.closing or owner.hwnd != owner_hwnd) continue;
         const tab = TabOverview.findTab(owner, pane_id) orelse continue;
-        owner.closeTabByIndex(tab);
+        _ = owner.closeTabByIndex(tab);
         return;
     }
 }
@@ -747,11 +754,20 @@ pub fn requestCloseTab(self: *Window, id: u64) void {
 pub fn closeTab(self: *Window, surface: *Surface) void {
     log.debug("closeTab called for surface={x} tab_count={}", .{ @intFromPtr(surface), self.tab_count });
     const idx = self.findTabIndex(surface) orelse return;
-    self.closeTabByIndex(idx);
+    _ = self.closeTabByIndex(idx);
 }
 
-fn closeTabByIndex(self: *Window, idx: usize) void {
-    if (idx >= self.tab_count) return;
+/// Close the tab at `idx`, and return whether it closed. A tab with a pane
+/// that is delivering an input event closes once the event ends instead
+/// (see Surface.deferClose).
+fn closeTabByIndex(self: *Window, idx: usize) bool {
+    if (idx >= self.tab_count) return false;
+    var deferred = false;
+    var panes = self.tab_trees[idx].iterator();
+    while (panes.next()) |entry| {
+        if (entry.view.deferClose(.tab)) deferred = true;
+    }
+    if (deferred) return false;
     // Cancel any in-progress rename (the edit control may belong to this tab).
     self.cancelTabRename();
     // Releasing a pane hides and destroys its HWND, synchronously sending
@@ -770,7 +786,7 @@ fn closeTabByIndex(self: *Window, idx: usize) void {
         self.closing = true;
         self.tab_overview.hide(false);
         if (self.hwnd) |hwnd| _ = w32.PostMessageW(hwnd, w32.WM_CLOSE, 0, 0);
-        return;
+        return true;
     }
     if (self.active_tab >= self.tab_count) {
         self.active_tab = self.tab_count - 1;
@@ -779,6 +795,7 @@ fn closeTabByIndex(self: *Window, idx: usize) void {
     }
     self.selectTabIndex(self.active_tab);
     self.updateTabBarVisibility();
+    return true;
 }
 
 /// Close tabs based on mode: this (current), other (all but current), right (all after current).
@@ -791,8 +808,7 @@ pub fn closeTabMode(self: *Window, mode: apprt.action.CloseTabMode, surface: *Su
             while (i > 0) {
                 i -= 1;
                 if (i != current) {
-                    self.closeTabByIndex(i);
-                    if (i < current) current -= 1;
+                    if (self.closeTabByIndex(i) and i < current) current -= 1;
                 }
             }
         },
@@ -801,15 +817,17 @@ pub fn closeTabMode(self: *Window, mode: apprt.action.CloseTabMode, surface: *Su
             var i: usize = self.tab_count;
             while (i > current + 1) {
                 i -= 1;
-                self.closeTabByIndex(i);
+                _ = self.closeTabByIndex(i);
             }
         },
     }
 }
 
 /// Close a single surface within a split tree. If it's the last surface
-/// in the tab, close the entire tab instead.
+/// in the tab, close the entire tab instead. A pane that is delivering an
+/// input event closes once the event ends instead (see Surface.deferClose).
 pub fn closeSplitSurface(self: *Window, surface: *Surface) void {
+    if (surface.deferClose(.pane)) return;
     const alloc = self.app.core_app.alloc;
     const tab = self.findTabIndex(surface) orelse {
         log.debug("closeSplitSurface: surface not found in any tab", .{});
@@ -865,7 +883,7 @@ pub fn closeSplitSurface(self: *Window, surface: *Surface) void {
         self.invalidateTabBar();
     } else {
         log.debug("closeSplitSurface: no next surface, closing tab", .{});
-        self.closeTabByIndex(tab);
+        _ = self.closeTabByIndex(tab);
     }
 }
 
@@ -1152,7 +1170,7 @@ test "tab reveal shows the surviving tab immediately after the displayed tab clo
     const popup = w32.CreateWindowExW(0, class, title, w32.WS_CHILD, 0, 0, 10, 10, outgoing, null, null, null) orelse return error.Win32Error;
     window.tab_active_surface[0].search_hwnd = popup;
     try testing.expect(Observer.SetWindowSubclass(popup, Observer.observe, 1, @intFromPtr(&observer)) != 0);
-    window.closeTabByIndex(0);
+    try testing.expect(window.closeTabByIndex(0));
     try testing.expectEqual(@as(?usize, 1), observer.count);
     try testing.expectEqual(@as(?w32.HWND, survivor), observer.active);
     try testing.expectEqual(@as(usize, 1), window.tab_count);
@@ -1884,7 +1902,7 @@ pub fn movePane(source: *Surface, target: *Surface, direction: SplitTree(Surface
         if (from.pending_tab_reveal == source.hwnd) from.cancelPendingTabReveal(null);
         if (source.hwnd) |hwnd| _ = w32.ShowWindow(hwnd, w32.SW_HIDE);
         if (src.isEmpty()) {
-            from.closeTabByIndex(src_idx);
+            _ = from.closeTabByIndex(src_idx);
         } else {
             if (from.tab_active_surface[src_idx] == source) {
                 var it = src.iterator();
@@ -3078,7 +3096,7 @@ fn handleTabBarRightClick(self: *Window, x: i16, y: i16) void {
         },
         TAB_CTX_CLEAR_COLOR => if (tab_id) |id| setTabColor(app, id, null),
         TAB_CTX_CLOSE => {
-            if (clicked_tab) |tab| self.closeTabByIndex(tab);
+            if (clicked_tab) |tab| _ = self.closeTabByIndex(tab);
         },
         TAB_CTX_CLOSE_OTHERS => {
             if (clicked_tab) |tab| {
@@ -3087,8 +3105,7 @@ fn handleTabBarRightClick(self: *Window, x: i16, y: i16) void {
                 while (i > 0) {
                     i -= 1;
                     if (i != current) {
-                        self.closeTabByIndex(i);
-                        if (i < current) current -= 1;
+                        if (self.closeTabByIndex(i) and i < current) current -= 1;
                     }
                 }
             }
@@ -3098,7 +3115,7 @@ fn handleTabBarRightClick(self: *Window, x: i16, y: i16) void {
                 var i: usize = self.tab_count;
                 while (i > tab + 1) {
                     i -= 1;
-                    self.closeTabByIndex(i);
+                    _ = self.closeTabByIndex(i);
                 }
             }
         },
@@ -3399,7 +3416,35 @@ pub fn confirmCloseIfNeeded(self: *Window) bool {
     return result == w32.IDOK;
 }
 
-/// Handle WM_CLOSE: clean up all tabs, then destroy the window.
+/// Close the whole window, unless one of its panes is delivering an input
+/// event to the core. A key binding such as close_window runs inside one,
+/// and so does a modal dialog that a binding or a click opened, whose loop
+/// dispatches the messages of every window. The core and the input
+/// handlers still use those panes afterwards, so the close waits until the
+/// last such event ends (see Surface.deferClose).
+pub fn closeOrDefer(self: *Window) void {
+    var deferred = false;
+    for (self.tab_trees[0..self.tab_count]) |*tree| {
+        var panes = tree.iterator();
+        while (panes.next()) |entry| {
+            if (entry.view.deferClose(.window)) deferred = true;
+        }
+    }
+    if (deferred) {
+        self.close_deferred = true;
+        return;
+    }
+    self.close();
+}
+
+/// Retry a deferred close from the message loop (see closeOrDefer).
+pub fn requestDeferredClose(self: *Window) void {
+    const hwnd = self.hwnd orelse return;
+    if (w32.PostMessageW(hwnd, WM_CLOSE_DEFERRED, 0, 0) == 0) log.warn("could not post deferred window close", .{});
+}
+
+/// Clean up all tabs, then destroy the window. Owners that free the window
+/// afterwards call this directly; the close paths use closeOrDefer.
 /// OpenGL contexts and DCs must be released BEFORE DestroyWindow,
 /// because Win32 destroys child HWNDs during DestroyWindow and the
 /// OpenGL driver crashes if contexts are still active on destroyed windows.
@@ -3756,8 +3801,12 @@ pub fn windowWndProc(
         w32.WM_CLOSE => {
             // Title-bar X / Alt+F4 / close_all_windows land here. Confirm
             // once for the whole window if any tab has a running process.
-            if (!window.confirmCloseIfNeeded()) return 0;
-            window.close();
+            if (!window.close_deferred and !window.confirmCloseIfNeeded()) return 0;
+            window.closeOrDefer();
+            return 0;
+        },
+        WM_CLOSE_DEFERRED => {
+            if (window.close_deferred) window.closeOrDefer();
             return 0;
         },
         w32.WM_DESTROY => {

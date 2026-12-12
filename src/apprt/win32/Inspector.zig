@@ -248,6 +248,17 @@ fn wndProc(hwnd: w32.HWND, msg: u32, wp: usize, lp: isize) callconv(.winapi) isi
     return if (result != 0) result else w32.DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+extern "opengl32" fn glGetString(name: u32) callconv(.winapi) ?[*:0]const u8;
+
+/// The major version of the current OpenGL context. GL_MAJOR_VERSION is
+/// unavailable before OpenGL 3.0, so this parses the GL_VERSION string,
+/// which starts with "<major>.<minor>".
+fn currentGLMajorVersion() !u32 {
+    const gl_version = 0x1F02;
+    const version = glGetString(gl_version) orelse return error.OpenGLVersionUnavailable;
+    return std.fmt.parseUnsigned(u32, std.mem.sliceTo(version, '.'), 10);
+}
+
 test "native inspector draws the shared terminal, routes local input, and detaches before surface shutdown" {
     const testing = std.testing;
     const alloc = testing.allocator;
@@ -313,6 +324,11 @@ test "native inspector draws the shared terminal, routes local input, and detach
     defer _ = w32.wglDeleteContext(gl);
     const original_gl = try CurrentGL.bind(dc, gl);
     defer original_gl.restore();
+    // Without a GPU driver, such as on GitHub's hosted Windows runners,
+    // WGL falls back to Microsoft's GDI renderer, which provides only
+    // OpenGL 1.1. The ImGui backend's default "#version 130" shaders need
+    // OpenGL 3.0, so its initialization cannot succeed there.
+    if (try currentGLMajorVersion() < 3) return error.SkipZigTest;
     const before_gl = wglGetCurrentContext();
     const before_imgui = imgui.c.ImGui_GetCurrentContext();
     const inspector = try create(pane);

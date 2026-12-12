@@ -596,31 +596,53 @@ pub fn run(self: *App) !void {
             }
         }
 
-        // Skip TranslateMessage for keyboard events on terminal surface
-        // windows: handleKeyEvent (and sendWin32InputEvent in Win32 input
-        // mode) calls ToUnicode directly, and TranslateMessage's internal
-        // ToUnicodeEx mutates the same per-queue dead-key state — racing
-        // it broke dead-key composition on ABNT2 (`~`+`a` → `~a`). Edit
-        // controls (search, palette, tab rename) still need it.
-        const skip_translate = switch (msg.message) {
-            w32.WM_KEYDOWN, w32.WM_KEYUP, w32.WM_SYSKEYDOWN, w32.WM_SYSKEYUP => blk: {
-                // Keys claimed by the IME arrive as VK_PROCESSKEY and MUST
-                // go through TranslateMessage: that is what forwards them to
-                // the IME (ImmTranslateMessage) to generate the
-                // WM_IME_STARTCOMPOSITION/WM_IME_COMPOSITION messages and
-                // drive the candidate window. Skipping it made CJK input
-                // dead. This does not disturb the ToUnicode dead-key state:
-                // handleKeyEvent never calls ToUnicode for VK_PROCESSKEY.
-                if (msg.wParam == w32.VK_PROCESSKEY) break :blk false;
-                const h = msg.hwnd orelse break :blk false;
-                const atom: u16 = @truncate(w32.GetClassLongW(h, w32.GCW_ATOM));
-                break :blk atom != 0 and atom == self.terminal_class_atom;
-            },
-            else => false,
-        };
-        if (!skip_translate) _ = w32.TranslateMessage(&msg);
-        _ = w32.DispatchMessageW(&msg);
+        self.dispatchMessage(&msg);
     }
+}
+
+/// Translate (unless the surface does it) and dispatch one message.
+fn dispatchMessage(self: *const App, msg: *const w32.MSG) void {
+    if (self.translatesMessage(msg)) _ = w32.TranslateMessage(msg);
+    _ = w32.DispatchMessageW(msg);
+}
+
+/// Whether the message loop passes `msg` to TranslateMessage.
+///
+/// Skip TranslateMessage for keyboard events on terminal surface
+/// windows: handleKeyEvent (and sendWin32InputEvent in Win32 input
+/// mode) calls ToUnicode directly, and TranslateMessage's internal
+/// ToUnicodeEx mutates the same per-queue dead-key state — racing
+/// it broke dead-key composition on ABNT2 (`~`+`a` → `~a`). Edit
+/// controls (search, palette, tab rename) still need it.
+fn translatesMessage(self: *const App, msg: *const w32.MSG) bool {
+    switch (msg.message) {
+        w32.WM_KEYDOWN, w32.WM_KEYUP, w32.WM_SYSKEYDOWN, w32.WM_SYSKEYUP => {},
+        else => return true,
+    }
+
+    // The virtual key is the low word, as in handleKeyEvent.
+    const vk = msg.wParam & 0xFFFF;
+
+    // Keys claimed by the IME arrive as VK_PROCESSKEY and MUST
+    // go through TranslateMessage: that is what forwards them to
+    // the IME (ImmTranslateMessage) to generate the
+    // WM_IME_STARTCOMPOSITION/WM_IME_COMPOSITION messages and
+    // drive the candidate window. Skipping it made CJK input
+    // dead. This does not disturb the ToUnicode dead-key state:
+    // handleKeyEvent never calls ToUnicode for VK_PROCESSKEY.
+    if (vk == w32.VK_PROCESSKEY) return true;
+
+    // Text injected with SendInput(KEYEVENTF_UNICODE) arrives as
+    // VK_PACKET: the emoji panel, voice typing, touch and on-screen
+    // keyboards, AutoHotkey. The key message does not hold the
+    // character; only TranslateMessage turns it into WM_CHAR, which
+    // handleCharEvent sends on. handleKeyEvent never calls ToUnicode
+    // for VK_PACKET, so the dead-key state still has one owner.
+    if (vk == w32.VK_PACKET) return true;
+
+    const h = msg.hwnd orelse return true;
+    const atom: u16 = @truncate(w32.GetClassLongW(h, w32.GCW_ATOM));
+    return atom == 0 or atom != self.terminal_class_atom;
 }
 
 pub fn terminate(self: *App) void {
@@ -911,9 +933,10 @@ pub fn performAction(
                 .app => {},
                 .surface => |core_surface| {
                     // Close the entire window (all tabs), not just one tab.
-                    // Confirm first if any tab still has a running process.
+                    // Confirm first if any tab still has a running process,
+                    // unless the close is already confirmed and waiting.
                     const win = core_surface.rt_surface.parent_window;
-                    if (win.confirmCloseIfNeeded()) win.close();
+                    if (win.close_deferred or win.confirmCloseIfNeeded()) win.closeOrDefer();
                 },
             }
             return true;
@@ -2256,7 +2279,7 @@ fn tick(self: *App) void {
 
 /// Window procedure for terminal surface child HWNDs (GhosttyTerminal class).
 /// GWLP_USERDATA stores a *Surface pointer.
-fn surfaceWndProc(
+pub fn surfaceWndProc(
     hwnd: w32.HWND,
     msg: u32,
     wparam: usize,
@@ -2266,14 +2289,14 @@ fn surfaceWndProc(
     const surface: *Surface = if (userdata != 0)
         @ptrFromInt(@as(usize, @bitCast(userdata)))
     else
-        return w32.DefWindowProcW(hwnd, msg, wparam, lparam);
+        return unownedSurfaceWndProc(hwnd, msg, wparam, lparam);
 
     // Guard: verify this is a surface window or one of its popups.
     const is_surface_window = surface.hwnd != null and surface.hwnd.? == hwnd;
     const is_search_popup = surface.search_hwnd != null and surface.search_hwnd.? == hwnd;
     const is_palette_popup = surface.palette_hwnd != null and surface.palette_hwnd.? == hwnd;
     if (!is_surface_window and !is_search_popup and !is_palette_popup)
-        return w32.DefWindowProcW(hwnd, msg, wparam, lparam);
+        return unownedSurfaceWndProc(hwnd, msg, wparam, lparam);
 
     if (is_surface_window and surface.core_surface_ready) switch (msg) {
         w32.WM_KEYDOWN,
@@ -2325,10 +2348,19 @@ fn surfaceWndProc(
         },
 
         w32.WM_CLOSE => {
-            // Posted by Surface.close() to defer destruction to the
+            // Posted by Surface.requestClose to defer destruction to the
             // message loop. This is the safe place to call closeSplitSurface
-            // (outside of core_surface callbacks).
+            // (outside of core_surface callbacks). If a modal loop that a key
+            // binding or a click opened dispatched it, the close waits for
+            // that event (see Surface.deferClose).
+            surface.close_requested = false;
             surface.parent_window.closeSplitSurface(surface);
+            return 0;
+        },
+        Surface.WM_CLOSE_TAB => {
+            // Posted when an input event ends that a close of this pane's
+            // tab waited for.
+            surface.parent_window.closeTab(surface);
             return 0;
         },
 
@@ -2340,6 +2372,9 @@ fn surfaceWndProc(
                 surface.cancelOpaquePresentationFallback();
                 surface.hwnd = null;
                 surface.core_surface_ready = false;
+                // The window is detached first, so a message dispatched
+                // while the queue is read takes the unowned path.
+                releaseQueuedDrops(hwnd);
             } else {
                 surface.popupDestroyed(hwnd);
             }
@@ -2399,10 +2434,10 @@ fn surfaceWndProc(
         },
 
         w32.WM_SYSCHAR => {
-            // TranslateMessage is skipped for terminal surface windows
-            // (see App.run), so WM_SYSCHAR is never posted by it for our
-            // windows. This handler guards against WM_SYSCHAR arriving via
-            // SendInput, PostMessage, or other injection paths: forwarding
+            // TranslateMessage is skipped for ordinary keys on terminal
+            // surface windows (see App.translatesMessage), so WM_SYSCHAR
+            // only arrives for a Unicode packet injected while Alt is
+            // held, or via PostMessage or another message loop. Forwarding
             // it to DefWindowProc would treat it as an unmatched menu
             // accelerator and ring MessageBeep. Consume it unconditionally.
             return 0;
@@ -2417,22 +2452,10 @@ fn surfaceWndProc(
         },
 
         w32.WM_CHAR => {
-            // In Win32 Input Mode, the Unicode character is already
-            // included in the WM_KEYDOWN event (Uc parameter). WM_CHAR
-            // from TranslateMessage would duplicate it. IME text arrives
-            // via WM_IME_COMPOSITION (handled separately), so suppress
-            // all WM_CHAR in this mode.
-            if (surface.isWin32InputMode()) return 0;
-
-            // If handleKeyEvent already produced text via ToUnicode for
-            // the preceding WM_KEYDOWN, suppress this WM_CHAR to avoid
-            // double input. Otherwise, process it — the character came
-            // from IME, SendInput Unicode (VK_PACKET), PostMessage, or
-            // another source that didn't go through handleKeyEvent.
-            if (surface.key_event_produced_text) {
-                surface.key_event_produced_text = false;
-                return 0;
-            }
+            // Text that did not come from a key the surface translates
+            // itself: a Unicode packet from SendInput (VK_PACKET, see
+            // App.translatesMessage) or a character posted to the window.
+            // IME commits arrive as WM_IME_COMPOSITION instead.
             surface.handleCharEvent(wparam);
             return 0;
         },
@@ -2639,6 +2662,41 @@ fn surfaceWndProc(
 
         else => return w32.DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+/// A terminal HWND that no live Surface owns. A released pane keeps its
+/// hidden HWND until its window is destroyed, and a pane whose HWND is
+/// replaced detaches the old one before destroying it. Drops can still be
+/// queued for either.
+fn unownedSurfaceWndProc(hwnd: w32.HWND, msg: u32, wparam: usize, lparam: isize) isize {
+    switch (msg) {
+        // The receiver owns the drop handle, and DefWindowProcW does not
+        // release it.
+        w32.WM_DROPFILES => {
+            if (wparam != 0) w32.DragFinish(@ptrFromInt(wparam));
+            return 0;
+        },
+        w32.WM_DESTROY => releaseQueuedDrops(hwnd),
+        else => {},
+    }
+    return w32.DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+/// Destroying a window discards the messages still queued for it, but not
+/// the drop handle a queued WM_DROPFILES carries. Release those first, as
+/// discardPendingOpenUrls does for posted URL requests. With nothing else
+/// posted, PeekMessageW returns a pending WM_QUIT whatever its filter, and
+/// closing the last window posts one before Win32 destroys the HWNDs of the
+/// panes it released, so post the quit again for the message loop.
+fn releaseQueuedDrops(hwnd: w32.HWND) void {
+    var quit_code: ?usize = null;
+    var msg: w32.MSG = undefined;
+    while (w32.PeekMessageW(&msg, hwnd, w32.WM_DROPFILES, w32.WM_DROPFILES, w32.PM_REMOVE) != 0) {
+        if (msg.message == w32.WM_QUIT) {
+            quit_code = msg.wParam;
+        } else if (msg.wParam != 0) w32.DragFinish(@ptrFromInt(msg.wParam));
+    }
+    if (quit_code) |code| w32.PostQuitMessage(@bitCast(@as(u32, @truncate(code))));
 }
 
 /// Open a URL in the default handler. internal_os.open() uses
@@ -2941,6 +2999,398 @@ test "detached tab keeps hidden popups and popup destruction preserves terminal"
     try testing.expect(w32.DestroyWindow(child) != 0);
     try testing.expect(surface.hwnd == null);
     try testing.expect(!surface.core_surface_ready);
+}
+
+/// Test fixture: a hidden terminal-class window bound to a Surface with just
+/// enough core state to turn keyboard messages into terminal input. Messages
+/// are posted to this window and pumped through `dispatchMessage`, so the
+/// tests need no focus, renderer, child process, or global input.
+///
+/// Windows keeps this thread's key state in line with the real keyboard,
+/// which someone may be typing on. Post only messages that the surface
+/// handles without reading it: Unicode packets and WM_CHAR. Typed keys are
+/// tested in Surface.zig, with a stand-in for the keyboard.
+const KeyboardMessageTest = struct {
+    const terminal = @import("../../terminal/main.zig");
+    const termio = @import("../../termio.zig");
+    const alloc = std.testing.allocator;
+    const class_name = std.unicode.utf8ToUtf16LeStringLiteral("GhosttyKeyboardMessageTest");
+
+    core_app: CoreApp,
+    app: App,
+    window: Window,
+    mutex: std.Io.Mutex,
+    surface: *Surface,
+    container: w32.HWND,
+    hwnd: w32.HWND,
+
+    fn init(self: *KeyboardMessageTest, win32_input: bool) !void {
+        const instance = w32.GetModuleHandleW(null) orelse return error.Win32Error;
+
+        const atom = w32.RegisterClassExW(&.{
+            .cbSize = @sizeOf(w32.WNDCLASSEXW),
+            .style = 0,
+            .lpfnWndProc = &surfaceWndProc,
+            .cbClsExtra = 0,
+            .cbWndExtra = 0,
+            .hInstance = instance,
+            .hIcon = null,
+            .hCursor = null,
+            .hbrBackground = null,
+            .lpszMenuName = null,
+            .lpszClassName = class_name,
+            .hIconSm = null,
+        });
+        if (atom == 0) return error.Win32Error;
+        errdefer _ = w32.UnregisterClassW(class_name, instance);
+
+        const empty = std.unicode.utf8ToUtf16LeStringLiteral("");
+        self.container = w32.CreateWindowExW(0, std.unicode.utf8ToUtf16LeStringLiteral("STATIC"), empty, 0, 0, 0, 1, 1, null, null, instance, null) orelse return error.Win32Error;
+        errdefer _ = w32.DestroyWindow(self.container);
+        self.hwnd = w32.CreateWindowExW(0, class_name, empty, w32.WS_CHILD, 0, 0, 1, 1, self.container, null, instance, null) orelse return error.Win32Error;
+
+        self.core_app = undefined;
+        self.core_app.alloc = alloc;
+        self.core_app.surfaces = .empty;
+        self.app = .{ .core_app = &self.core_app, .config = undefined, .hinstance = instance, .terminal_class_atom = atom };
+        self.window = .{ .app = &self.app };
+        self.mutex = .init;
+
+        const surface = try alloc.create(Surface);
+        errdefer alloc.destroy(surface);
+        surface.* = .{ .app = &self.app, .hwnd = self.hwnd, .parent_window = &self.window, .core_surface_ready = true };
+        const core = &surface.core_surface;
+        core.id = 1;
+        core.mouse = .{};
+        core.keyboard = .{};
+        core.pressed_key = null;
+        core.inspector = null;
+        core.child_exited = false;
+        core.readonly = false;
+        core.config = try .init(alloc, &.{});
+        errdefer core.config.deinit();
+        core.io.terminal = try terminal.Terminal.init(global.io(), alloc, .{ .cols = 8, .rows = 2 });
+        errdefer core.io.terminal.deinit(alloc);
+        core.io.terminal.modes.set(.win32_input, win32_input);
+        core.renderer_state.mutex = &self.mutex;
+        core.renderer_thread.wakeup = try global.xev.Async.init();
+        errdefer core.renderer_thread.wakeup.deinit();
+        core.io.mailbox = try termio.Mailbox.initSPSC(alloc);
+        self.surface = surface;
+        _ = w32.SetWindowLongPtrW(self.hwnd, w32.GWLP_USERDATA, @bitCast(@intFromPtr(surface)));
+    }
+
+    fn deinit(self: *KeyboardMessageTest) void {
+        // Detach first so destruction does not reach the surface.
+        _ = w32.SetWindowLongPtrW(self.hwnd, w32.GWLP_USERDATA, 0);
+        _ = w32.DestroyWindow(self.container);
+        _ = w32.UnregisterClassW(class_name, self.app.hinstance);
+        const core = &self.surface.core_surface;
+        core.io.mailbox.deinit(alloc);
+        core.renderer_thread.wakeup.deinit();
+        core.io.terminal.deinit(alloc);
+        core.config.deinit();
+        alloc.destroy(self.surface);
+    }
+
+    fn post(self: *const KeyboardMessageTest, message: u32, wparam: usize, lparam: isize) !void {
+        if (w32.PostMessageW(self.hwnd, message, wparam, lparam) == 0) return error.Win32Error;
+    }
+
+    /// Post what SendInput with KEYEVENTF_UNICODE delivers for one UTF-16
+    /// code unit: a VK_PACKET key-down, the WM_CHAR that TranslateMessage
+    /// posts for it, and the key-up. Only real injected input makes
+    /// TranslateMessage supply the character, so it is posted here.
+    fn postPacket(self: *const KeyboardMessageTest, char: u16) !void {
+        try self.post(w32.WM_KEYDOWN, w32.VK_PACKET, 1);
+        try self.post(w32.WM_CHAR, char, 1);
+        try self.post(w32.WM_KEYUP, w32.VK_PACKET, 0xC0000001);
+    }
+
+    /// Run every queued message for the terminal window through the main
+    /// loop's translate-and-dispatch step. Returns how many were WM_CHAR.
+    fn pump(self: *const KeyboardMessageTest) usize {
+        var chars: usize = 0;
+        var msg: w32.MSG = undefined;
+        while (w32.PeekMessageW(&msg, self.hwnd, 0, 0, w32.PM_REMOVE) != 0) {
+            if (msg.message == w32.WM_CHAR) chars += 1;
+            self.app.dispatchMessage(&msg);
+        }
+        return chars;
+    }
+
+    /// Pump, then compare the bytes queued for the terminal program.
+    fn expectInput(self: *const KeyboardMessageTest, expected: []const u8) !void {
+        _ = self.pump();
+        var actual: std.ArrayList(u8) = .empty;
+        defer actual.deinit(alloc);
+        while (self.surface.core_surface.io.mailbox.spsc.queue.pop(global.io())) |msg| {
+            defer msg.deinit();
+            switch (msg) {
+                .write_small => |write| try actual.appendSlice(alloc, write.data[0..write.len]),
+                else => return error.UnexpectedTerminalMessage,
+            }
+        }
+        try std.testing.expectEqualStrings(expected, actual.items);
+    }
+};
+
+test "message loop translates IME and injected Unicode keys for terminal windows" {
+    var t: KeyboardMessageTest = undefined;
+    try t.init(true);
+    defer t.deinit();
+
+    const Case = struct { hwnd: w32.HWND, message: u32, key: usize, translate: bool };
+    for ([_]Case{
+        // The surface translates ordinary keys itself (see App.run).
+        .{ .hwnd = t.hwnd, .message = w32.WM_KEYDOWN, .key = 'A', .translate = false },
+        .{ .hwnd = t.hwnd, .message = w32.WM_KEYUP, .key = 'A', .translate = false },
+        .{ .hwnd = t.hwnd, .message = w32.WM_SYSKEYDOWN, .key = 'A', .translate = false },
+        .{ .hwnd = t.hwnd, .message = w32.WM_SYSKEYUP, .key = 'A', .translate = false },
+        // Keys owned by the IME and Unicode packets from SendInput carry no
+        // key to translate. Only TranslateMessage turns them into
+        // composition messages or WM_CHAR.
+        .{ .hwnd = t.hwnd, .message = w32.WM_KEYDOWN, .key = w32.VK_PROCESSKEY, .translate = true },
+        .{ .hwnd = t.hwnd, .message = w32.WM_KEYDOWN, .key = w32.VK_PACKET, .translate = true },
+        .{ .hwnd = t.hwnd, .message = w32.WM_KEYUP, .key = w32.VK_PACKET, .translate = true },
+        .{ .hwnd = t.hwnd, .message = w32.WM_SYSKEYDOWN, .key = w32.VK_PACKET, .translate = true },
+        // Only the low word names the virtual key, as in handleKeyEvent.
+        .{ .hwnd = t.hwnd, .message = w32.WM_KEYDOWN, .key = (0x4E2D << 16) | @as(usize, w32.VK_PACKET), .translate = true },
+        // Windows other than terminals, such as popup edit controls.
+        .{ .hwnd = t.container, .message = w32.WM_KEYDOWN, .key = 'A', .translate = true },
+        .{ .hwnd = t.container, .message = w32.WM_KEYDOWN, .key = w32.VK_PACKET, .translate = true },
+    }) |case| {
+        const msg: w32.MSG = .{ .hwnd = case.hwnd, .message = case.message, .wParam = case.key, .lParam = 1, .time = 0, .pt = .{ .x = 0, .y = 0 } };
+        std.testing.expectEqual(case.translate, t.app.translatesMessage(&msg)) catch |err| {
+            std.debug.print("message=0x{x} key=0x{x} terminal={}\n", .{ case.message, case.key, case.hwnd == t.hwnd });
+            return err;
+        };
+    }
+}
+
+test "ordinary terminal typing is not translated into WM_CHAR" {
+    var t: KeyboardMessageTest = undefined;
+    try t.init(true);
+    defer t.deinit();
+
+    // Only the message loop is under test. A surface that is not ready
+    // ignores the key without reading the keyboard state.
+    t.surface.core_surface_ready = false;
+
+    // lParam of a first key-down and of its key-up, as Windows sends them.
+    const down: isize = (0x39 << 16) | 1;
+    try t.post(w32.WM_KEYDOWN, w32.VK_SPACE, down);
+    try t.post(w32.WM_KEYUP, w32.VK_SPACE, 0xC0000000 | down);
+    try std.testing.expectEqual(@as(usize, 0), t.pump());
+}
+
+test "injected Unicode text reaches the program as Win32 input records" {
+    var t: KeyboardMessageTest = undefined;
+    try t.init(true);
+    defer t.deinit();
+
+    try t.postPacket(0x4E2D);
+    try t.expectInput("\x1b[0;0;20013;1;0;1_\x1b[0;0;20013;0;0;1_");
+
+    // Above U+FFFF, SendInput delivers one packet per surrogate.
+    try t.postPacket(0xD83D);
+    try t.postPacket(0xDE00);
+    try t.expectInput("\x1b[0;0;55357;1;0;1_\x1b[0;0;55357;0;0;1_" ++
+        "\x1b[0;0;56832;1;0;1_\x1b[0;0;56832;0;0;1_");
+
+    // A character posted on its own, as window-targeted automation does.
+    try t.post(w32.WM_CHAR, 'z', 1);
+    try t.expectInput("\x1b[0;0;122;1;0;1_\x1b[0;0;122;0;0;1_");
+
+    // NUL and other C0 controls are not text. A posted packet translates
+    // to NUL because only real injected input carries a character.
+    try t.post(w32.WM_CHAR, 0, 1);
+    try t.post(w32.WM_CHAR, 0x1B, 1);
+    try t.expectInput("");
+
+    t.surface.core_surface.readonly = true;
+    try t.postPacket(0x4E2D);
+    try t.post(w32.WM_CHAR, 'z', 1);
+    try t.expectInput("");
+}
+
+test "injected Unicode text reaches the program as UTF-8 outside Win32 Input Mode" {
+    var t: KeyboardMessageTest = undefined;
+    try t.init(false);
+    defer t.deinit();
+
+    try t.postPacket(0x4E2D);
+    try t.expectInput("\xe4\xb8\xad");
+
+    try t.postPacket(0xD83D);
+    try t.postPacket(0xDE00);
+    try t.expectInput("\xf0\x9f\x98\x80");
+
+    try t.post(w32.WM_CHAR, 0, 1);
+    try t.expectInput("");
+
+    t.surface.core_surface.readonly = true;
+    try t.postPacket(0x4E2D);
+    try t.expectInput("");
+}
+
+/// Hidden terminal HWNDs whose class routes to the real surfaceWndProc, with
+/// no renderer behind them, for tests that dispatch file drops.
+const TerminalWndProcTest = struct {
+    /// Returns GMEM_INVALID_HANDLE once DragFinish has freed a drop handle.
+    extern "kernel32" fn GlobalFlags(hMem: *anyopaque) callconv(.winapi) u32;
+    const GMEM_INVALID_HANDLE: u32 = 0x8000;
+
+    fn register(class: [*:0]const u16) !w32.HINSTANCE {
+        const instance = w32.GetModuleHandleW(null) orelse return error.Win32Error;
+        if (w32.RegisterClassExW(&.{
+            .cbSize = @sizeOf(w32.WNDCLASSEXW),
+            .style = 0,
+            .lpfnWndProc = &surfaceWndProc,
+            .cbClsExtra = 0,
+            .cbWndExtra = 0,
+            .hInstance = instance,
+            .hIcon = null,
+            .hCursor = null,
+            .hbrBackground = null,
+            .lpszMenuName = null,
+            .lpszClassName = class,
+            .hIconSm = null,
+        }) == 0) return error.Win32Error;
+        return instance;
+    }
+
+    fn create(class: [*:0]const u16, style: u32, parent: ?w32.HWND, instance: w32.HINSTANCE) !w32.HWND {
+        return w32.CreateWindowExW(0, class, std.unicode.utf8ToUtf16LeStringLiteral(""), style, 0, 0, 1, 1, parent, null, instance, null) orelse error.Win32Error;
+    }
+};
+
+test "a file drop on a terminal window that no live surface owns releases its drop handle" {
+    const testing = std.testing;
+    const Proc = TerminalWndProcTest;
+    const class = std.unicode.utf8ToUtf16LeStringLiteral("GhosttyOrphanDropTest");
+    const instance = try Proc.register(class);
+    defer _ = w32.UnregisterClassW(class, instance);
+    const container = try Proc.create(std.unicode.utf8ToUtf16LeStringLiteral("STATIC"), 0, null, instance);
+    defer _ = w32.DestroyWindow(container);
+    const terminal = try Proc.create(class, w32.WS_CHILD, container, instance);
+    defer _ = w32.SetWindowLongPtrW(terminal, w32.GWLP_USERDATA, 0);
+    const other = try testing.allocator.create(Surface);
+    defer testing.allocator.destroy(other);
+    other.* = .{ .app = undefined };
+
+    // Releasing a pane clears GWLP_USERDATA but keeps its hidden HWND until
+    // the window is destroyed, so a drop queued behind the pane's WM_CLOSE is
+    // dispatched after its surface is gone. A surface that does not own the
+    // HWND does not take a drop either. Each drop handle comes with its
+    // message, and DefWindowProcW does not release it.
+    for ([_]isize{ 0, @bitCast(@intFromPtr(other)) }) |userdata| {
+        _ = w32.SetWindowLongPtrW(terminal, w32.GWLP_USERDATA, userdata);
+        const handle = try Surface.testDropHandle(&.{"C:\\drop\\late.txt"});
+        try testing.expect(w32.PostMessageW(terminal, w32.WM_DROPFILES, handle, 0) != 0);
+        var msg: w32.MSG = undefined;
+        try testing.expect(w32.PeekMessageW(&msg, terminal, w32.WM_DROPFILES, w32.WM_DROPFILES, w32.PM_REMOVE) != 0);
+        _ = w32.DispatchMessageW(&msg);
+        try testing.expectEqual(Proc.GMEM_INVALID_HANDLE, Proc.GlobalFlags(@ptrFromInt(handle)));
+    }
+}
+
+test "destroying a terminal window releases file drops still queued for it" {
+    const testing = std.testing;
+    const Proc = TerminalWndProcTest;
+    const class = std.unicode.utf8ToUtf16LeStringLiteral("GhosttyQueuedDropTest");
+    const instance = try Proc.register(class);
+    defer _ = w32.UnregisterClassW(class, instance);
+    var app: App = .{ .core_app = undefined, .config = undefined, .hinstance = instance };
+    const surface = try testing.allocator.create(Surface);
+    defer testing.allocator.destroy(surface);
+    surface.* = .{ .app = &app };
+
+    // Destroying a window discards the messages still queued for it, with
+    // the drop handles they carry. Closing a window destroys the hidden
+    // HWNDs of the panes it has released along with it, replacing a pane's
+    // HWND destroys the old one alone, and a live pane can lose its HWND.
+    const Case = enum { with_window, alone, live };
+    for ([_]Case{ .with_window, .alone, .live }) |case| {
+        errdefer std.debug.print("failing queued drop case: {s}\n", .{@tagName(case)});
+        const container = try Proc.create(std.unicode.utf8ToUtf16LeStringLiteral("STATIC"), 0, null, instance);
+        var container_alive = true;
+        defer if (container_alive) {
+            _ = w32.DestroyWindow(container);
+        };
+        const terminal = try Proc.create(class, w32.WS_CHILD, container, instance);
+        if (case == .live) {
+            surface.hwnd = terminal;
+            _ = w32.SetWindowLongPtrW(terminal, w32.GWLP_USERDATA, @bitCast(@intFromPtr(surface)));
+        }
+        const handle = try Surface.testDropHandle(&.{"C:\\drop\\queued.txt"});
+        try testing.expect(w32.PostMessageW(terminal, w32.WM_DROPFILES, handle, 0) != 0);
+        const destroyed = if (case == .with_window) container else terminal;
+        try testing.expect(w32.DestroyWindow(destroyed) != 0);
+        container_alive = destroyed != container;
+        try testing.expectEqual(Proc.GMEM_INVALID_HANDLE, Proc.GlobalFlags(@ptrFromInt(handle)));
+    }
+    // Releasing the drops leaves the live pane's own teardown in place.
+    try testing.expect(surface.hwnd == null);
+}
+
+test "releasing file drops queued for a terminal window keeps a pending quit" {
+    const testing = std.testing;
+    const Proc = TerminalWndProcTest;
+    const class: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("GhosttyQuitDropTest");
+    const instance = try Proc.register(class);
+    defer _ = w32.UnregisterClassW(class, instance);
+
+    // Closing the last window posts the quit from the window's WM_DESTROY,
+    // before Win32 destroys the hidden HWNDs of the panes it has released.
+    // Once no other message is posted to the thread, PeekMessageW returns a
+    // pending WM_QUIT whatever its filter, and the quit's wParam is its exit
+    // code, not a drop handle. Each case runs on a new thread, which starts
+    // with an empty queue and keeps the quit out of the test runner's.
+    const Outcome = struct {
+        drop_flags: u32 = 0,
+        quit_code: ?usize = null,
+        err: ?anyerror = null,
+    };
+    const Case = struct {
+        fn run(class_name: [*:0]const u16, inst: w32.HINSTANCE, exit_code: i32, outcome: *Outcome) void {
+            closeWindow(class_name, inst, exit_code, outcome) catch |err| {
+                outcome.err = err;
+            };
+        }
+
+        fn closeWindow(class_name: [*:0]const u16, inst: w32.HINSTANCE, exit_code: i32, outcome: *Outcome) !void {
+            const container = try Proc.create(std.unicode.utf8ToUtf16LeStringLiteral("STATIC"), 0, null, inst);
+            var container_alive = true;
+            defer if (container_alive) {
+                _ = w32.DestroyWindow(container);
+            };
+            const terminal = try Proc.create(class_name, w32.WS_CHILD, container, inst);
+            // The app's loop handles what creating a window posts, such as
+            // WM_DWMNCRENDERINGCHANGED, long before the window closes.
+            var queued: w32.MSG = undefined;
+            while (w32.PeekMessageW(&queued, null, 0, 0, w32.PM_REMOVE) != 0) _ = w32.DispatchMessageW(&queued);
+            const handle = try Surface.testDropHandle(&.{"C:\\drop\\quit.txt"});
+            if (w32.PostMessageW(terminal, w32.WM_DROPFILES, handle, 0) == 0) return error.Win32Error;
+            w32.PostQuitMessage(exit_code);
+            if (w32.DestroyWindow(container) == 0) return error.Win32Error;
+            container_alive = false;
+            outcome.drop_flags = Proc.GlobalFlags(@ptrFromInt(handle));
+            var msg: w32.MSG = undefined;
+            if (w32.PeekMessageW(&msg, null, w32.WM_QUIT, w32.WM_QUIT, w32.PM_REMOVE) != 0)
+                outcome.quit_code = msg.wParam;
+        }
+    };
+    for ([_]i32{ 0, 7 }) |exit_code| {
+        errdefer std.debug.print("failing quit exit code: {d}\n", .{exit_code});
+        var outcome: Outcome = .{};
+        const thread = try std.Thread.spawn(.{}, Case.run, .{ class, instance, exit_code, &outcome });
+        thread.join();
+        if (outcome.err) |err| return err;
+        try testing.expectEqual(Proc.GMEM_INVALID_HANDLE, outcome.drop_flags);
+        const expected: usize = @intCast(exit_code);
+        try testing.expectEqual(@as(?usize, expected), outcome.quit_code);
+    }
 }
 
 test "export terminal IO requires a surface target" {

@@ -43,11 +43,17 @@ function Sample-Memory($phase) {
     $proc.Refresh()
     Write-Output "MEMORY compression=$enabled phase=$phase working-set=$($proc.WorkingSet64) private=$($proc.PrivateMemorySize64) peak-working-set=$($proc.PeakWorkingSet64)"
 }
+function Test-Closed($path) {
+    # Ghostty creates the export before it writes it through a small buffer.
+    # An open that denies write sharing fails until Ghostty closes the file.
+    try { [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read).Dispose(); return $true }
+    catch [IO.IOException] { return $false }
+}
 function Read-History($count) {
     [OwnedTestWindows]::Key($pane, 0x74) # write_scrollback_file:paste
     Wait-For { @(Get-ChildItem $runDir -Filter history.txt -Recurse).Count -eq $count } 'history export'
     $out = Get-ChildItem $runDir -Filter history.txt -Recurse | Sort-Object CreationTime -Descending | Select-Object -First 1
-    Wait-For { [IO.File]::ReadAllText($out.FullName).Contains('LOG-') } 'flushed history'
+    Wait-For { Test-Closed $out.FullName } 'complete history export'
     return [IO.File]::ReadAllText($out.FullName)
 }
 function Search-Count($key, $pattern) {

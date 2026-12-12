@@ -128,6 +128,7 @@ pub const WM_QUIT: u32 = 0x0012;
 pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_DESTROY: u32 = 0x0002;
 pub const PM_REMOVE: u32 = 0x0001;
+pub const PM_NOREMOVE: u32 = 0x0000;
 pub const WM_SIZE: u32 = 0x0005;
 // WM_SIZE wParam values.
 pub const SIZE_RESTORED: usize = 0;

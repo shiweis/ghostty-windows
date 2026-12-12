@@ -100,6 +100,8 @@ test "native bell custom audio plays a silent Unicode WAV at configured volume" 
     cfg.@"bell-features" = .{ .audio = true, .title = false, .attention = false };
     var settings = try Settings.init(alloc, &cfg);
     try t.expectEqual(@as(u32, 625), settings.volume);
+    cfg.@"bell-audio-volume" = 2;
+    try t.expectEqual(@as(u32, 1000), (try Settings.init(alloc, &cfg)).volume);
     var bell: Bell = .{};
     defer bell.closeAudio();
     const Com = struct {
@@ -109,7 +111,15 @@ test "native bell custom audio plays a silent Unicode WAV at configured volume" 
     const hr = Com.CoInitializeEx(null, 2);
     defer if (hr >= 0) Com.CoUninitialize();
     bell.ring(settings);
-    const device = bell.device orelse return error.AudioDidNotOpen;
+    const device = bell.device orelse {
+        // GitHub's hosted Windows runners have no audio output device, so
+        // MCI cannot open any sound there. Fail if a device exists.
+        const WinMM = struct {
+            extern "winmm" fn waveOutGetNumDevs() callconv(.winapi) u32;
+        };
+        if (WinMM.waveOutGetNumDevs() == 0) return error.SkipZigTest;
+        return error.AudioDidNotOpen;
+    };
     settings.volume = 0;
     var peer: Bell = .{};
     defer peer.closeAudio();
@@ -121,6 +131,4 @@ test "native bell custom audio plays a silent Unicode WAV at configured volume" 
     settings.features.audio = false;
     bell.ring(settings);
     try t.expect(bell.device == null);
-    cfg.@"bell-audio-volume" = 2;
-    try t.expectEqual(@as(u32, 1000), (try Settings.init(alloc, &cfg)).volume);
 }
