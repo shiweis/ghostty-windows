@@ -210,6 +210,30 @@ try {
     Wait-For { @(Surfaces).Count -eq 2 } 'whole split tab closes'
     Assert-True (@(Surfaces).Count -eq 2) 'one confirmation closes every split in the selected tab'
 
+    # Merge two tabs from the overview. Both sessions keep running side by
+    # side in one tab, and one confirmation later closes them together.
+    [OverviewTest]::Key((Active-Surface), 0x78) # F9
+    Wait-For { @(Surfaces).Count -eq 3 } 'create tab to merge'
+    Open-Overview
+    Assert-True ((Count) -eq 3) 'overview lists three tabs before merging'
+    $mergeVertical = [OverviewTest]::Control($overview, 4)
+    [OverviewTest]::Message($mergeVertical, 0x00F5, 0, [IntPtr]::Zero) | Out-Null # BM_CLICK
+    Assert-True ([OverviewTest]::Visible($overview) -and (Count) -eq 3) 'merging needs two selected tabs'
+    [OverviewTest]::Message($list, 0x0185, 0, [IntPtr]-1) | Out-Null # LB_SETSEL: clear all
+    foreach ($item in 1, 2) { [OverviewTest]::Message($list, 0x0185, 1, [IntPtr]$item) | Out-Null }
+    [OverviewTest]::Message($mergeVertical, 0x00F5, 0, [IntPtr]::Zero) | Out-Null
+    Wait-For { -not [OverviewTest]::Visible($overview) } 'merge closes the overview'
+    Wait-For { @([OverviewTest]::Find('GhosttyTerminal', $window, $true)).Count -eq 2 } 'merged sessions shown side by side'
+    Assert-True (@(Surfaces).Count -eq 3 -and @([OverviewTest]::Find('GhosttyWindow', [IntPtr]::Zero, $true)).Count -eq 1) 'merge keeps every session in one window'
+    [OverviewTest]::Key([OverviewTest]::Find('GhosttyTerminal', $window, $true)[0], 0x79)
+    Wait-For { [OverviewTest]::Visible($overview) } 'overview opens for merged tab'
+    Assert-True ((Count) -eq 2) 'merged tab replaces the selected tabs'
+    Close-Selected $true
+    Wait-For { @(Surfaces).Count -eq 1 } 'merged tab closes'
+    Assert-True (@(Surfaces).Count -eq 1) 'one confirmation closes every session of the merged tab'
+    [OverviewTest]::Key((Active-Surface), 0x78) # F9
+    Wait-For { @(Surfaces).Count -eq 2 } 'recreate second tab'
+
     # Exit an inactive session through its own control file while overview
     # is open. The live result list must shrink without stale selection.
     Open-Overview

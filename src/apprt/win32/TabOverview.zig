@@ -14,36 +14,21 @@ pub const list_id = 1002;
 const open_id = 1;
 const cancel_id = 2;
 const close_id = 3;
-const merge_vertical_id = 4;
-const merge_horizontal_id = 5;
+const merge_right_id = 4;
+const merge_down_id = 5;
 const max_tabs = 64;
 const ws_tabstop = 0x00010000;
 const ws_sysmenu = 0x00080000;
 const lb_addstring = 0x0180;
 const lb_resetcontent = 0x0184;
-const lb_setcursel = 0x0186;
-const lb_getcursel = 0x0188;
+const lb_setsel = 0x0185;
+const lb_getsel = 0x0187;
 const lb_gettopindex = 0x018E;
-const lb_settopindex = 0x0197;
-const wm_setredraw = 0x000B;
-const lb_getselcount = 0x0190;
 const lb_getselitems = 0x0191;
-const lbs_ownerdrawfixed = 0x0010;
-const lbs_hasstrings = 0x0040;
-const wm_drawitem = 0x002B;
-const od_selected = 0x0001;
-
-const DrawItemStruct = extern struct {
-    ctl_type: u32,
-    ctl_id: u32,
-    item_id: u32,
-    item_action: u32,
-    item_state: u32,
-    hwnd_item: ?w32.HWND,
-    hdc: w32.HDC,
-    rc_item: w32.RECT,
-    item_data: usize,
-};
+const lb_settopindex = 0x0197;
+const lb_setcaretindex = 0x019E;
+const lb_getcaretindex = 0x019F;
+const wm_setredraw = 0x000B;
 
 owner: ?*Window = null,
 hwnd: ?w32.HWND = null,
@@ -52,14 +37,12 @@ list: ?w32.HWND = null,
 open_button: ?w32.HWND = null,
 close_button: ?w32.HWND = null,
 cancel_button: ?w32.HWND = null,
-merge_vertical_button: ?w32.HWND = null,
-merge_horizontal_button: ?w32.HWND = null,
+merge_right_button: ?w32.HWND = null,
+merge_down_button: ?w32.HWND = null,
 label: ?w32.HWND = null,
 status: ?w32.HWND = null,
 font: ?*anyopaque = null,
 brush: ?w32.HBRUSH = null,
-edit_brush: ?w32.HBRUSH = null,
-edit_background: u32 = 0,
 background: u32 = 0,
 foreground: u32 = 0,
 scale: f32 = 1,
@@ -130,7 +113,6 @@ pub fn deinit(self: *TabOverview) void {
     }
     if (self.font) |font| _ = w32.DeleteObject(font);
     if (self.brush) |brush| _ = w32.DeleteObject(brush);
-    if (self.edit_brush) |brush| _ = w32.DeleteObject(brush);
     self.* = .{};
 }
 
@@ -159,7 +141,7 @@ fn create(self: *TabOverview, owner: *Window) !void {
         w32.WS_EX_TOOLWINDOW,
         class_name,
         std.unicode.utf8ToUtf16LeStringLiteral("Tab overview"),
-        w32.WS_POPUP,
+        w32.WS_POPUP | w32.WS_CAPTION | ws_sysmenu | w32.WS_THICKFRAME,
         0,
         0,
         self.px(540),
@@ -175,22 +157,16 @@ fn create(self: *TabOverview, owner: *Window) !void {
     const button = std.unicode.utf8ToUtf16LeStringLiteral("BUTTON");
     const empty = std.unicode.utf8ToUtf16LeStringLiteral("");
     self.label = try self.control(static, std.unicode.utf8ToUtf16LeStringLiteral("Search &tabs"), 0, 1003);
-    self.edit = try self.control(std.unicode.utf8ToUtf16LeStringLiteral("EDIT"), empty, ws_tabstop | w32.ES_AUTOHSCROLL, search_id);
-    _ = w32.SendMessageW(
-        self.edit.?,
-        0x00D3,
-        0x0003,
-        @as(isize, 10 | (10 << 16)),
-    );
+    self.edit = try self.control(std.unicode.utf8ToUtf16LeStringLiteral("EDIT"), empty, w32.WS_BORDER | ws_tabstop | w32.ES_AUTOHSCROLL, search_id);
     // Do not sort: list order follows tab order, with native scrolling and accessibility.
-    self.list = try self.control(std.unicode.utf8ToUtf16LeStringLiteral("LISTBOX"), empty, w32.WS_BORDER | w32.WS_VSCROLL | ws_tabstop | 0x0010 | 0x0040 | 0x0100 | 0x0800, list_id);
-    _ = w32.SendMessageW(self.list.?, 0x01A0, 0, @intCast(self.px(42)));
+    // LBS_EXTENDEDSEL (0x0800) lets ctrl/shift+click pick several tabs to merge.
+    self.list = try self.control(std.unicode.utf8ToUtf16LeStringLiteral("LISTBOX"), empty, w32.WS_BORDER | w32.WS_VSCROLL | ws_tabstop | 0x0001 | 0x0100 | 0x0800, list_id);
     self.status = try self.control(static, empty, 0, 1004);
     self.open_button = try self.control(button, std.unicode.utf8ToUtf16LeStringLiteral("&Switch"), ws_tabstop | 0x0001, open_id);
     self.close_button = try self.control(button, std.unicode.utf8ToUtf16LeStringLiteral("&Close tab"), ws_tabstop, close_id);
     self.cancel_button = try self.control(button, std.unicode.utf8ToUtf16LeStringLiteral("Cancel"), ws_tabstop, cancel_id);
-    self.merge_vertical_button = try self.control(button, std.unicode.utf8ToUtf16LeStringLiteral("Merge vertical"), ws_tabstop, merge_vertical_id);
-    self.merge_horizontal_button = try self.control(button, std.unicode.utf8ToUtf16LeStringLiteral("Merge horizontal"), ws_tabstop, merge_horizontal_id);
+    self.merge_right_button = try self.control(button, std.unicode.utf8ToUtf16LeStringLiteral("Merge side by side"), ws_tabstop, merge_right_id);
+    self.merge_down_button = try self.control(button, std.unicode.utf8ToUtf16LeStringLiteral("Merge stacked"), ws_tabstop, merge_down_id);
     _ = w32.SendMessageW(self.edit.?, 0x00C5, 255, 0); // EM_SETLIMITTEXT
     self.updateAppearance();
     self.layout();
@@ -206,11 +182,6 @@ pub fn updateAppearance(self: *TabOverview) void {
     const colors = owner.app.chromeColors();
     self.background = colors.mix(0);
     self.foreground = colors.mix(255);
-    self.edit_background = colors.mix(7);
-    if (w32.CreateSolidBrush(self.edit_background)) |brush| {
-        if (self.edit_brush) |old| _ = w32.DeleteObject(old);
-        self.edit_brush = brush;
-    }
     if (w32.CreateSolidBrush(self.background)) |brush| {
         if (self.brush) |old| _ = w32.DeleteObject(old);
         self.brush = brush;
@@ -220,17 +191,7 @@ pub fn updateAppearance(self: *TabOverview) void {
     const dark: u32 = @intFromBool(owner.app.windowThemeIsDark());
     _ = w32.DwmSetWindowAttribute(hwnd, w32.DWMWA_USE_IMMERSIVE_DARK_MODE, @ptrCast(&dark), @sizeOf(u32));
     const theme = Window.controlTheme(dark != 0);
-    for ([_]?w32.HWND{
-        self.label,
-        self.edit,
-        self.list,
-        self.status,
-        self.open_button,
-        self.close_button,
-        self.merge_vertical_button,
-        self.merge_horizontal_button,
-        self.cancel_button,
-    }) |maybe| {
+    for ([_]?w32.HWND{ self.label, self.edit, self.list, self.status, self.open_button, self.close_button, self.cancel_button, self.merge_right_button, self.merge_down_button }) |maybe| {
         const child = maybe orelse continue;
         _ = w32.SetWindowTheme(child, theme, null);
         if (self.font) |font| _ = w32.SendMessageW(child, w32.WM_SETFONT, @intFromPtr(font), 1);
@@ -241,207 +202,95 @@ pub fn updateAppearance(self: *TabOverview) void {
     _ = w32.InvalidateRect(hwnd, null, 1);
 }
 
-pub fn position(self: *TabOverview) void {
+fn position(self: *TabOverview) void {
     const owner = self.owner orelse return;
     const hwnd = self.hwnd orelse return;
-
     var rect: w32.RECT = undefined;
     if (w32.GetWindowRect(owner.hwnd.?, &rect) == 0) return;
-
     var work = rect;
     var monitor: w32.MONITORINFO = undefined;
     monitor.cbSize = @sizeOf(w32.MONITORINFO);
-
-    if (w32.GetMonitorInfoW(
-        w32.MonitorFromWindow(owner.hwnd.?, w32.MONITOR_DEFAULTTONEAREST),
-        &monitor,
-    ) != 0) {
-        work = monitor.rcWork;
-    }
-
-    const owner_width = rect.right - rect.left;
-    const owner_height = rect.bottom - rect.top;
-
-    const width = @min(self.px(540), owner_width);
-    const height = @min(self.px(440), owner_height);
-
-    const x = std.math.clamp(
-        rect.left + @divTrunc(rect.right - rect.left - width, 2),
-        work.left,
-        work.right - width,
-    );
-
-    const y = std.math.clamp(
-        rect.top + @divTrunc(rect.bottom - rect.top - height, 2),
-        work.top,
-        work.bottom - height,
-    );
-
-    _ = w32.SetWindowPos(
-        hwnd,
-        null,
-        x,
-        y,
-        width,
-        height,
-        w32.SWP_NOZORDER | w32.SWP_NOACTIVATE,
-    );
+    if (w32.GetMonitorInfoW(w32.MonitorFromWindow(owner.hwnd.?, w32.MONITOR_DEFAULTTONEAREST), &monitor) != 0) work = monitor.rcWork;
+    const width = @min(self.px(540), work.right - work.left);
+    const height = @min(self.px(440), work.bottom - work.top);
+    const x = std.math.clamp(rect.left + @divTrunc(rect.right - rect.left - width, 2), work.left, work.right - width);
+    const y = std.math.clamp(rect.top + @divTrunc(rect.bottom - rect.top - height, 2), work.top, work.bottom - height);
+    _ = w32.SetWindowPos(hwnd, null, x, y, width, height, w32.SWP_NOZORDER | w32.SWP_NOACTIVATE);
 }
 
 fn layout(self: *TabOverview) void {
     const hwnd = self.hwnd orelse return;
     var rect: w32.RECT = undefined;
     if (w32.GetClientRect(hwnd, &rect) == 0) return;
-
-    const pad = self.px(20);
-    const gap = self.px(10);
+    const pad = self.px(12);
     const width = @max(1, rect.right - 2 * pad);
-    const bottom = rect.bottom - pad;
-
-    const label_height = self.px(24);
-    const edit_height = self.px(36);
-    const status_height = self.px(24);
-    const button_height = self.px(36);
-    const section_gap = self.px(12);
-
-    if (self.label) |h|
-        _ = w32.MoveWindow(h, pad, pad, width, label_height, 1);
-
-    if (self.edit) |h|
-        _ = w32.MoveWindow(h, pad, pad + label_height + gap, width, edit_height, 1);
-
-    const buttons_y = bottom - button_height;
-    const status_y = buttons_y - section_gap - status_height;
-    const list_y = pad + label_height + gap + edit_height + section_gap;
-    const min_list_height = self.px(100);
-    const list_height = @max(min_list_height, status_y - section_gap - list_y);
-
-    if (self.list) |h|
-        _ = w32.MoveWindow(h, pad, list_y, width, list_height, 1);
-
-    if (self.status) |h|
-        _ = w32.MoveWindow(h, pad, status_y, width, status_height, 1);
-
-    const button_widths = [_]i32{
-        @divTrunc(width * 14, 100),
-        @divTrunc(width * 14, 100),
-        @divTrunc(width * 26, 100),
-        @divTrunc(width * 26, 100),
-        @divTrunc(width * 14, 100),
-    };
-
-    const buttons = [_]?w32.HWND{
-        self.open_button,
-        self.close_button,
-        self.merge_vertical_button,
-        self.merge_horizontal_button,
-        self.cancel_button,
-    };
-
-    for (buttons, 0..) |maybe, i| {
-        if (maybe) |h| {
-            var x = pad;
-            for (button_widths[0..i]) |previous_width| {
-                x += previous_width + gap;
-            }
-            _ = w32.MoveWindow(h, x, buttons_y, button_widths[i], button_height, 1);
-        }
+    const bottom = @max(self.px(168), rect.bottom - pad);
+    // The merge row sits above the Switch/Close/Cancel row.
+    const merge_row = self.px(38);
+    if (self.label) |h| _ = w32.MoveWindow(h, pad, pad, width, self.px(20), 1);
+    if (self.edit) |h| _ = w32.MoveWindow(h, pad, self.px(34), width, self.px(28), 1);
+    if (self.list) |h| _ = w32.MoveWindow(h, pad, self.px(72), width, @max(1, bottom - self.px(136) - merge_row), 1);
+    if (self.status) |h| _ = w32.MoveWindow(h, pad, bottom - self.px(57) - merge_row, width, self.px(22), 1);
+    const button_width = @max(1, @divTrunc(width - 2 * pad, 3));
+    for ([_]?w32.HWND{ self.open_button, self.close_button, self.cancel_button }, 0..) |maybe, i| {
+        if (maybe) |h| _ = w32.MoveWindow(h, pad + @as(i32, @intCast(i)) * (button_width + pad), bottom - self.px(30), button_width, self.px(30), 1);
     }
+    const merge_width = @max(1, @divTrunc(width - pad, 2));
+    for ([_]?w32.HWND{ self.merge_right_button, self.merge_down_button }, 0..) |maybe, i| {
+        if (maybe) |h| _ = w32.MoveWindow(h, pad + @as(i32, @intCast(i)) * (merge_width + pad), bottom - self.px(30) - merge_row, merge_width, self.px(30), 1);
+    }
+}
+
+/// Switch, Close and Enter act on one tab even when several are selected for
+/// merging: the focused item if it is selected, otherwise the first selected.
+fn currentIndex(self: *const TabOverview) ?usize {
+    const list = self.list orelse return null;
+    const caret = w32.SendMessageW(list, lb_getcaretindex, 0, 0);
+    if (caret >= 0 and caret < self.count and w32.SendMessageW(list, lb_getsel, @intCast(caret), 0) > 0)
+        return @intCast(caret);
+    var first: i32 = -1;
+    if (w32.SendMessageW(list, lb_getselitems, 1, @bitCast(@intFromPtr(&first))) != 1) return null;
+    if (first < 0 or first >= self.count) return null;
+    return @intCast(first);
 }
 
 fn selectedID(self: *const TabOverview) ?u64 {
-    const list = self.list orelse return null;
-    const index = w32.SendMessageW(list, lb_getcursel, 0, 0);
-    if (index < 0 or index >= self.count) return null;
-    return self.results[@intCast(index)];
+    const index = self.currentIndex() orelse return null;
+    return self.results[index];
 }
 
-fn selectedTabIndices(
-    self: *TabOverview,
-    indices: *[max_tabs]usize,
-) usize {
-    const owner = self.owner orelse return 0;
+/// Collect every selected result, in list order.
+fn selectedIDs(self: *const TabOverview, ids: *[max_tabs]u64) usize {
     const list = self.list orelse return 0;
-
-    const raw_count = w32.SendMessageW(list, lb_getselcount, 0, 0);
-    if (raw_count <= 0) return 0;
-
-    const count: usize = @intCast(raw_count);
     var positions: [max_tabs]i32 = undefined;
-
-    const found = w32.SendMessageW(
-        list,
-        lb_getselitems,
-        count,
-        @bitCast(@intFromPtr(&positions)),
-    );
-
+    const found = w32.SendMessageW(list, lb_getselitems, max_tabs, @bitCast(@intFromPtr(&positions)));
     if (found <= 0) return 0;
-
-    var result: usize = 0;
-    for (positions[0..@intCast(found)]) |list_position| {
-        if (list_position < 0) continue;
-
-        const list_index: usize = @intCast(list_position);
-        if (list_index >= self.count) continue;
-
-        if (findTab(owner, self.results[list_index])) |tab_index| {
-            indices[result] = tab_index;
-            result += 1;
-        }
+    var count: usize = 0;
+    for (positions[0..@intCast(found)]) |item| {
+        if (item < 0 or item >= self.count) continue;
+        ids[count] = self.results[@intCast(item)];
+        count += 1;
     }
-
-    return result;
+    return count;
 }
 
-fn updateSelectionStatus(self: *TabOverview) void {
-    const status = self.status orelse return;
-
-    var indices: [max_tabs]usize = undefined;
-    const selected_count = self.selectedTabIndices(&indices);
-
-    var text: [96:0]u16 = undefined;
-    var buffer: [96]u8 = undefined;
-
-    const message = std.mem.print(
-        &buffer,
-        "{d} selected of {d} tabs.",
-        .{ selected_count, self.count },
-    ) catch return;
-
-    const len = std.unicode.utf8ToUtf16Le(&text, message) catch return;
-    text[len] = 0;
-
-    _ = w32.SetWindowTextW(status, &text);
+fn selectOnly(self: *TabOverview, index: usize) void {
+    const list = self.list orelse return;
+    _ = w32.SendMessageW(list, lb_setsel, 0, -1);
+    _ = w32.SendMessageW(list, lb_setsel, 1, @intCast(index));
+    _ = w32.SendMessageW(list, lb_setcaretindex, index, 0);
 }
 
-fn mergeSelection(self: *TabOverview, direction: SplitTree(Surface).Split.Direction) void {
-    const owner = self.owner orelse return;
-    var indices: [max_tabs]usize = undefined;
-    const count = self.selectedTabIndices(&indices);
-
-    if (count < 2) {
-        if (self.status) |status| {
-            _ = w32.SetWindowTextW(
-                status,
-                std.unicode.utf8ToUtf16LeStringLiteral("Select at least two tabs to merge."),
-            );
-        }
-        return;
+/// Resolve the selection to current tab indices, in list order.
+fn selectedTabIndices(self: *const TabOverview, indices: *[max_tabs]usize) usize {
+    const owner = self.owner orelse return 0;
+    var ids: [max_tabs]u64 = undefined;
+    var count: usize = 0;
+    for (ids[0..self.selectedIDs(&ids)]) |id| {
+        indices[count] = findTab(owner, id) orelse continue;
+        count += 1;
     }
-
-    const merged = owner.mergeTabs(indices[0..count], direction) catch {
-        if (self.status) |status| {
-            _ = w32.SetWindowTextW(
-                status,
-                std.unicode.utf8ToUtf16LeStringLiteral("Could not merge selected tabs."),
-            );
-        }
-        return;
-    };
-
-    self.hide(true);
-    if (!merged) return;
+    return count;
 }
 
 /// Find a current tab from its snapshot identity without dereferencing a stale pointer.
@@ -473,7 +322,9 @@ pub fn refresh(self: *TabOverview) void {
     }
     const list = self.list orelse return;
     const previous = self.selectedID();
-    const previous_index = w32.SendMessageW(list, lb_getcursel, 0, 0);
+    var previous_ids: [max_tabs]u64 = undefined;
+    const previous_count = self.selectedIDs(&previous_ids);
+    const previous_index = w32.SendMessageW(list, lb_getcaretindex, 0, 0);
     const top = w32.SendMessageW(list, lb_gettopindex, 0, 0);
     var query: [256]u16 = undefined;
     const query_len: usize = @intCast(w32.GetWindowTextW(self.edit.?, &query, query.len));
@@ -506,13 +357,19 @@ pub fn refresh(self: *TabOverview) void {
         self.count += 1;
     }
     if (self.count > 0) {
-        _ = w32.SendMessageW(list, lb_setcursel, selected, 0);
+        self.selectOnly(selected);
+        // Title updates must not drop tabs picked for merging.
+        for (self.results[0..self.count], 0..) |id, i| {
+            if (i != selected and std.mem.indexOfScalar(u64, previous_ids[0..previous_count], id) != null)
+                _ = w32.SendMessageW(list, lb_setsel, 1, @intCast(i));
+        }
+        _ = w32.SendMessageW(list, lb_setcaretindex, selected, 0);
         // Preserve manual scrolling on title-only updates. After reordering
-        // or filtering, let LB_SETCURSEL keep the new selection in view.
+        // or filtering, let LB_SETCARETINDEX keep the new selection in view.
         if (previous_index >= 0 and selected == previous_index and top > 0 and top < self.count)
             _ = w32.SendMessageW(list, lb_settopindex, @intCast(top), 0);
     }
-    self.updateSelectionStatus();
+    self.updateStatus();
     _ = w32.EnableWindow(self.open_button.?, if (self.count > 0) 1 else 0);
     _ = w32.EnableWindow(self.close_button.?, if (self.count > 0) 1 else 0);
 }
@@ -537,9 +394,50 @@ fn closeSelection(self: *TabOverview) void {
     owner.requestCloseTab(id);
 }
 
+fn updateStatus(self: *TabOverview) void {
+    const owner = self.owner orelse return;
+    var ids: [max_tabs]u64 = undefined;
+    const selected = self.selectedIDs(&ids);
+    var status_buf: [128]u8 = undefined;
+    const message = (if (selected > 1)
+        std.mem.print(&status_buf, "{d} of {d} tabs, {d} selected. * marks the active tab.", .{ self.count, owner.tab_count, selected })
+    else
+        std.mem.print(&status_buf, "{d} of {d} tabs. * marks the active tab.", .{ self.count, owner.tab_count })) catch return;
+    self.setStatus(message);
+}
+
+fn setStatus(self: *TabOverview, message: []const u8) void {
+    var status: [128:0]u16 = undefined;
+    const status_len = std.unicode.utf8ToUtf16Le(&status, message) catch return;
+    status[status_len] = 0;
+    _ = w32.SetWindowTextW(self.status.?, &status);
+}
+
+fn mergeSelection(self: *TabOverview, direction: SplitTree(Surface).Split.Direction) void {
+    const owner = self.owner orelse return;
+    var indices: [max_tabs]usize = undefined;
+    const count = self.selectedTabIndices(&indices);
+    if (count < 2) {
+        self.setStatus("Select at least two tabs to merge (ctrl+click or shift+click).");
+        return;
+    }
+    // Like the GTK dialog: the current tab keeps its place when selected,
+    // and the others follow in tab order.
+    if (std.mem.indexOfScalar(usize, indices[0..count], owner.active_tab)) |anchor| {
+        std.mem.rotate(usize, indices[0 .. anchor + 1], anchor);
+    }
+    const merged = owner.mergeTabs(indices[0..count], direction) catch false;
+    if (!merged) {
+        self.setStatus("Could not merge the selected tabs.");
+        return;
+    }
+    self.hide(true);
+}
+
 pub fn ownsInput(self: *const TabOverview, hwnd: w32.HWND) bool {
     return hwnd == self.hwnd or hwnd == self.edit or hwnd == self.list or
-        hwnd == self.open_button or hwnd == self.close_button or hwnd == self.cancel_button;
+        hwnd == self.open_button or hwnd == self.close_button or hwnd == self.cancel_button or
+        hwnd == self.merge_right_button or hwnd == self.merge_down_button;
 }
 
 /// Called before the app's surface-edit routing: our controls have a Window
@@ -548,15 +446,15 @@ pub fn handleKey(self: *TabOverview, hwnd: w32.HWND, vk: u16) bool {
     switch (vk) {
         w32.VK_ESCAPE => self.hide(true),
         w32.VK_RETURN => {
-            if (hwnd == self.close_button) self.closeSelection() else if (hwnd == self.cancel_button) self.hide(true) else self.activateSelection();
+            if (hwnd == self.close_button) self.closeSelection() else if (hwnd == self.cancel_button) self.hide(true) else if (hwnd == self.merge_right_button) self.mergeSelection(.right) else if (hwnd == self.merge_down_button) self.mergeSelection(.down) else self.activateSelection();
         },
         w32.VK_UP, w32.VK_DOWN => {
             if (hwnd != self.edit) return false;
             if (self.count == 0) return true;
-            const current = w32.SendMessageW(self.list.?, lb_getcursel, 0, 0);
-            const selected: usize = if (current < 0) 0 else @intCast(current);
+            const selected = self.currentIndex() orelse 0;
             const next = if (vk == w32.VK_UP) selected -| 1 else @min(selected + 1, self.count - 1);
-            _ = w32.SendMessageW(self.list.?, lb_setcursel, next, 0);
+            self.selectOnly(next);
+            self.updateStatus();
         },
         else => return false,
     }
@@ -568,77 +466,6 @@ fn wndProc(hwnd: w32.HWND, msg: u32, wparam: usize, lparam: isize) callconv(.win
     if (userdata == 0) return w32.DefWindowProcW(hwnd, msg, wparam, lparam);
     const self: *TabOverview = @ptrFromInt(@as(usize, @bitCast(userdata)));
     switch (msg) {
-        wm_drawitem => {
-            if (wparam != list_id) return 0;
-
-            const draw: *const DrawItemStruct = @ptrFromInt(
-                @as(usize, @bitCast(lparam)),
-            );
-            const item = draw.*;
-
-            if (item.item_id == std.math.maxInt(u32)) return 1;
-
-            const selected = (item.item_state & od_selected) != 0;
-            const owner = self.owner orelse return 1;
-            const colors = owner.app.chromeColors();
-            const bg = if (selected) colors.mix(25) else self.background;
-            const fg = self.foreground;
-
-            const brush = w32.CreateSolidBrush(bg) orelse return 1;
-            defer _ = w32.DeleteObject(brush);
-
-            var item_rect = item.rc_item;
-            item_rect.top += self.px(3);
-            item_rect.bottom -= self.px(3);
-            _ = w32.FillRect(item.hdc, &item_rect, brush);
-            _ = w32.SetBkMode(item.hdc, 1);
-            _ = w32.SetTextColor(item.hdc, fg);
-
-            const length = w32.SendMessageW(
-                item.hwnd_item.?,
-                0x018A,
-                item.item_id,
-                0,
-            );
-            if (length <= 0) return 1;
-
-            var text: [288]u16 = undefined;
-            const copied = w32.SendMessageW(
-                item.hwnd_item.?,
-                0x0189,
-                item.item_id,
-                @bitCast(@intFromPtr(&text)),
-            );
-            if (copied <= 0) return 1;
-
-            var rect = item.rc_item;
-            rect.left += self.px(12);
-            rect.right -= self.px(8);
-
-            _ = w32.DrawTextW(
-                item.hdc,
-                &text,
-                @intCast(copied),
-                &rect,
-                0x0024 | 0x8000,
-            );
-
-            return 1;
-        },
-        w32.WM_PAINT => {
-            var ps: w32.PAINTSTRUCT = undefined;
-            const dc = w32.BeginPaint(hwnd, &ps) orelse return 0;
-            defer _ = w32.EndPaint(hwnd, &ps);
-
-            var rect: w32.RECT = undefined;
-            _ = w32.GetClientRect(hwnd, &rect);
-
-            if (self.brush) |brush| {
-                _ = w32.FillRect(dc, &rect, brush);
-            }
-
-            return 0;
-        },
         w32.WM_CLOSE => {
             self.hide(true);
             return 0;
@@ -647,14 +474,14 @@ fn wndProc(hwnd: w32.HWND, msg: u32, wparam: usize, lparam: isize) callconv(.win
             const id: u16 = @truncate(wparam);
             const notification: u16 = @truncate(wparam >> 16);
             if (id == search_id and notification == w32.EN_CHANGE) self.refresh();
-            if (id == list_id and notification == 1) self.updateSelectionStatus();
-            if (id == list_id and notification == 2) self.activateSelection();
+            if (id == list_id and notification == 1) self.updateStatus(); // LBN_SELCHANGE
+            if (id == list_id and notification == 2) self.activateSelection(); // LBN_DBLCLK
             if (notification == 0) switch (id) {
                 open_id => self.activateSelection(),
                 cancel_id => self.hide(true),
                 close_id => self.closeSelection(),
-                merge_vertical_id => self.mergeSelection(.right),
-                merge_horizontal_id => self.mergeSelection(.down),
+                merge_right_id => self.mergeSelection(.right),
+                merge_down_id => self.mergeSelection(.down),
                 else => {},
             };
             return 0;
@@ -668,6 +495,7 @@ fn wndProc(hwnd: w32.HWND, msg: u32, wparam: usize, lparam: isize) callconv(.win
             return 0;
         },
         w32.WM_ACTIVATE => {
+            if (@as(u16, @truncate(wparam)) == w32.WA_INACTIVE) self.hide(false);
             return 0;
         },
         w32.WM_DPICHANGED => {
@@ -680,13 +508,7 @@ fn wndProc(hwnd: w32.HWND, msg: u32, wparam: usize, lparam: isize) callconv(.win
             self.layout();
             return 0;
         },
-        w32.WM_CTLCOLOREDIT => {
-            const dc: w32.HDC = @ptrFromInt(wparam);
-            _ = w32.SetTextColor(dc, self.foreground);
-            _ = w32.SetBkColor(dc, self.edit_background);
-            if (self.edit_brush) |brush| return @bitCast(@intFromPtr(brush));
-        },
-        w32.WM_CTLCOLORLISTBOX, w32.WM_CTLCOLORSTATIC => {
+        w32.WM_CTLCOLOREDIT, w32.WM_CTLCOLORLISTBOX, w32.WM_CTLCOLORSTATIC => {
             const dc: w32.HDC = @ptrFromInt(wparam);
             _ = w32.SetTextColor(dc, self.foreground);
             _ = w32.SetBkColor(dc, self.background);
@@ -724,7 +546,7 @@ test "tab overview native controls filtering stable selection DPI and teardown" 
     // Hidden test-owned HWNDs only: no foreground activation or global input.
     const testing = std.testing;
     const App = @import("App.zig");
-    const Tree = @import("../../datastruct/split_tree.zig").SplitTree(Surface);
+    const Tree = SplitTree(Surface);
     const instance = w32.GetModuleHandleW(null) orelse return error.Win32Error;
     _ = try registerClass(instance);
     defer _ = w32.UnregisterClassW(class_name, instance);
@@ -794,7 +616,7 @@ test "tab overview native controls filtering stable selection DPI and teardown" 
     _ = w32.SetWindowTextW(overview.edit.?, std.unicode.utf8ToUtf16LeStringLiteral(""));
     overview.refresh();
     try testing.expectEqual(@as(?u64, 12), overview.selectedID());
-    _ = w32.SendMessageW(overview.list.?, lb_setcursel, 1, 0);
+    overview.selectOnly(1);
     const selected = overview.selectedID();
     // A title update must preserve selection by identity.
     owner.tab_labels[1].caption.text[0] = 'l';
@@ -803,6 +625,19 @@ test "tab overview native controls filtering stable selection DPI and teardown" 
     try testing.expect(overview.handleKey(overview.edit.?, w32.VK_DOWN));
     try testing.expectEqual(@as(?u64, 12), overview.selectedID());
     try testing.expect(overview.handleKey(overview.edit.?, w32.VK_DOWN));
+    try testing.expectEqual(@as(?u64, 12), overview.selectedID());
+
+    // Tabs picked for merging survive a title update, in list order, and the
+    // last picked one keeps the focus that Switch and Close act on.
+    overview.selectOnly(0);
+    _ = w32.SendMessageW(overview.list.?, lb_setsel, 1, 2);
+    var picked: [max_tabs]usize = undefined;
+    try testing.expectEqual(@as(usize, 2), overview.selectedTabIndices(&picked));
+    try testing.expectEqualSlices(usize, &.{ 0, 2 }, picked[0..2]);
+    owner.tab_labels[0].caption.text[0] = 'b';
+    overview.refresh();
+    try testing.expectEqual(@as(usize, 2), overview.selectedTabIndices(&picked));
+    try testing.expectEqualSlices(usize, &.{ 0, 2 }, picked[0..2]);
     try testing.expectEqual(@as(?u64, 12), overview.selectedID());
 
     // Remove the selected session before activation. It must not activate

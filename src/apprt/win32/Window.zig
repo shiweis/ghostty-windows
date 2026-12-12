@@ -1715,7 +1715,6 @@ fn buildMergedTabTree(
     }
 
     const alloc = self.app.core_app.alloc;
-    const anchor_surface = self.tab_active_surface[indices[0]];
 
     // The first tree is borrowed. Subsequent trees are owned here.
     var merged = self.tab_trees[indices[0]];
@@ -1725,13 +1724,11 @@ fn buildMergedTabTree(
         if (owns_merged) merged.deinit();
     }
 
+    // Split at the root so panes keep the order of the selected tabs.
     for (indices[1..]) |idx| {
-        const handle = merged.locate(anchor_surface) orelse
-            return error.InvalidTabSelection;
-
         const next = try merged.split(
             alloc,
-            handle,
+            .root,
             direction,
             0.5,
             &self.tab_trees[idx],
@@ -1743,7 +1740,7 @@ fn buildMergedTabTree(
         owns_merged = true;
     }
 
-    // Each tab was split off the anchor at 0.5, so give every pane an equal share.
+    // Every split above was made at 0.5, so give each pane an equal share.
     const equalized = try merged.equalize(alloc);
     merged.deinit();
     owns_merged = false;
@@ -3720,6 +3717,11 @@ pub fn windowWndProc(
         },
 
         w32.WM_SIZE => {
+            // Minimizing does not hide child surface HWNDs, so tell the core
+            // to stop rendering the active tab while minimized. Return early:
+            // the client rect is 0x0 while minimized, so re-laying-out would
+            // both re-mark the surfaces visible (undoing the occlusion) and
+            // collapse the grid, and the resize overlay would flash offscreen.
             if (wparam == w32.SIZE_MINIMIZED) {
                 window.setActiveTabVisible(false);
                 window.positionTabBar(false);
@@ -3729,7 +3731,6 @@ pub fn windowWndProc(
                 window.setActiveTabVisible(window.isVisible());
             }
             window.handleResize();
-            window.tab_overview.position();
             return 0;
         },
         w32.WM_POWERBROADCAST => {
@@ -3759,7 +3760,6 @@ pub fn windowWndProc(
             window.updateDragHandles();
             window.requestStatusRefresh();
             window.positionTabBar(window.isVisible());
-            window.tab_overview.position();
             // Top-level move: child surface HWNDs do NOT receive WM_MOVE
             // (their position relative to the parent is unchanged), but the
             // scrollbar is a screen-positioned popup that must follow its
@@ -3774,15 +3774,20 @@ pub fn windowWndProc(
             return w32.DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         w32.WM_GETMINMAXINFO => {
-            const mmi: *w32.MINMAXINFO = @ptrFromInt(@as(usize, @bitCast(lparam)));
-
-            mmi.ptMinTrackSize.x = @max(window.min_track_w, 600);
-            mmi.ptMinTrackSize.y = @max(window.min_track_h, 500);
-
-            if (window.max_track_w > 0) mmi.ptMaxTrackSize.x = window.max_track_w;
-            if (window.max_track_h > 0) mmi.ptMaxTrackSize.y = window.max_track_h;
-
-            return 0;
+            // Apply user-configured size limits if any. lparam points
+            // to a MINMAXINFO the OS will consult for resize clamping.
+            if (window.min_track_w > 0 or window.min_track_h > 0 or
+                window.max_track_w > 0 or window.max_track_h > 0)
+            {
+                const mmi: *w32.MINMAXINFO = @ptrFromInt(@as(usize, @bitCast(lparam)));
+                if (window.min_track_w > 0) mmi.ptMinTrackSize.x = window.min_track_w;
+                if (window.min_track_h > 0) mmi.ptMinTrackSize.y = window.min_track_h;
+                if (window.max_track_w > 0) mmi.ptMaxTrackSize.x = window.max_track_w;
+                if (window.max_track_h > 0) mmi.ptMaxTrackSize.y = window.max_track_h;
+                return 0;
+            }
+            // No limits → fall through to DefWindowProc.
+            return w32.DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         w32.WM_ENTERSIZEMOVE => {
             if (window.tab_count > 0) {
