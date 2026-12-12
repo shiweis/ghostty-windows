@@ -328,10 +328,18 @@ pub const Keyboard = struct {
     /// dropped.
     sequence_dropped: std.ArrayList(u64) = .empty,
 
-    /// How many times queued keys were flushed to the pty (wrapping). An
-    /// apprt that queues its own input (see queueKeySequenceInput) compares
-    /// this across calls to learn whether that input was written or dropped.
+    /// How many key sequences ended by writing their queued keys to the pty
+    /// (wrapping), even with no key queued, as for a dead key, which encodes
+    /// to nothing. An apprt that queues its own input or keeps its own state
+    /// for the keys of a sequence (see queueKeySequenceInput) compares this
+    /// across calls to learn whether the sequence was written or dropped.
     sequence_flushes: usize = 0,
+
+    /// A key sequence started and has not ended in endKeySequence yet.
+    /// Unlike sequence_set, the binding that completes the sequence does not
+    /// clear it before its actions run, so a flush in those actions
+    /// (end_key_sequence) still counts as the sequence's.
+    sequence_active: bool = false,
 
     /// The stack of tables that is currently active. The first value
     /// in this is the first activated table (NOT the default keybinding set).
@@ -3444,6 +3452,7 @@ fn maybeHandleBinding(
 
             // Setup the next set we'll look at only after all fallible work.
             self.keyboard.sequence_set = set;
+            self.keyboard.sequence_active = true;
 
             // Start or continue our key sequence
             _ = self.rt_app.performAction(
@@ -3740,6 +3749,11 @@ fn endKeySequence(
     // No matter what we clear our current sequence set. This restores
     // the set we look at to the root set.
     self.keyboard.sequence_set = null;
+    const active = self.keyboard.sequence_active;
+    self.keyboard.sequence_active = false;
+    if (action == .flush and (active or self.keyboard.sequence_queued.items.len > 0)) {
+        self.keyboard.sequence_flushes +%= 1;
+    }
 
     // The keys still down whose press the sequence held. After a flush the
     // program has their presses, so their releases are reported as usual.
@@ -3758,7 +3772,6 @@ fn endKeySequence(
     // Run the proper action first
     switch (action) {
         .flush => {
-            self.keyboard.sequence_flushes +%= 1;
             for (self.keyboard.sequence_queued.items) |write_req| {
                 self.queueIo(switch (write_req) {
                     .small => |v| .{ .write_small = v },
