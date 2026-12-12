@@ -91,6 +91,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-unit-tests
+          path: zig-out/bin
 
       - name: Run unit tests
         shell: pwsh
@@ -133,6 +134,7 @@ jobs:
             $log = Join-Path $logs "shard-$($result.Shard).log"
             Select-String -LiteralPath $log -Pattern 'tests passed\.|passed; \d+ skipped|did not finish' | ForEach-Object { Write-Host "shard $($result.Shard): $($_.Line)" }
           }
+          if (@($results | Where-Object ExitCode -ne 0).Count -ne 0) { exit 1 }
 
       - name: Upload logs
         if: always()
@@ -142,34 +144,3 @@ jobs:
           path: ${{ runner.temp }}/unit-tests
           retention-days: 3
 
-  baseline:
-    name: Baseline zig build test (Windows)
-    runs-on: windows-latest
-    timeout-minutes: 45
-    steps:
-      - name: Exclude workspace and temp directories from Defender
-        shell: pwsh
-        run: |
-          foreach ($path in @($env:GITHUB_WORKSPACE, [System.IO.Path]::GetTempPath())) {
-            try {
-              Add-MpPreference -ExclusionPath $path -ErrorAction Stop
-              Write-Host "Added Defender exclusion for $path"
-            } catch {
-              Write-Host "Could not set Defender exclusion for $path (continuing): $_"
-            }
-          }
-
-      - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-
-      - name: Setup Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: 0.17.1
-          cache-size-limit: 6144
-
-      - name: Compile the unit tests
-        run: .\dist\windows\build.ps1 test-build -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu --summary all
-
-      - name: Run the unit tests with zig build test
-        run: .\dist\windows\build.ps1 test -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu --summary all
