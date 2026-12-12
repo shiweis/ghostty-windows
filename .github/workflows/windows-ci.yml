@@ -5,6 +5,17 @@
 # uses free GitHub-hosted runners (standard runners are free with
 # unlimited minutes on public repositories) to give every push and pull
 # request a real Windows build + test and a format check.
+#
+# The jobs run at the same time, except that `test` waits for `build`:
+#
+#   build    Linux    cross-compiles the unit tests and the Debug app
+#   test     Windows  runs the unit tests that `build` uploaded
+#   release  Windows  builds the stripped release natively and checks it
+#   scripts  Windows  tests the PowerShell and cache maintenance scripts
+#   fmt      Linux    zig fmt and the platform-independent script tests
+#
+# The release build compiles on Windows, which keeps dist/windows/build.ps1
+# and a Windows-hosted build covered.
 name: Windows CI
 
 on:
@@ -21,42 +32,231 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # dist/windows/build.sh and build.ps1 prune .zig-cache to this size before
+  # each build, dropping superseded variants such as the previous run's test
+  # binary. It must stay below the cache-size-limit of the setup-zig steps
+  # that set one by more than one build's output, or the restored cache
+  # keeps growing until setup-zig clears it.
+  GHOSTTY_ZIG_CACHE_LIMIT_MIB: 3072
+
 jobs:
-  windows:
-    name: Build & Test (Windows)
-    runs-on: windows-latest
-    timeout-minutes: 60
+  build:
+    name: Cross-compile tests and Debug app (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      # setup-zig caches the global Zig cache (compiler + fetched deps)
-      # keyed on build.zig.zon, so repeat runs skip re-downloading deps.
+      # setup-zig points both Zig caches at .zig-cache and saves it with the
+      # actions cache, restoring the newest entry for this job, OS and Zig
+      # version at the start of the next run. If the directory is over
+      # cache-size-limit when the job ends, it saves an empty cache and the
+      # next run fetches and rebuilds every dependency. A cold Windows build
+      # of the tests and both apps left about 2.4 GB, so the 2 GiB default
+      # emptied the cache after every run. This limit leaves room above the
+      # pruning limit for the last build's output, the fetched packages and
+      # Zig's own IR cache.
+      - name: Setup Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          # Pinned to build.zig.zon's minimum_zig_version.
+          version: 0.17.1
+          cache-size-limit: 6144
+
+      # app-runtime=win32 is this project's native Windows application
+      # runtime. We target the GNU ABI because the MSVC ABI can't yet
+      # locate the MSVC libc/c++ headers under Zig. The builds run one
+      # after another, so only one large LLVM compile runs at a time.
+      - name: Build unit tests
+        run: bash dist/windows/build.sh test-build -Demit-test-exe=true -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu
+
+      # The app build installs conpty.dll and OpenConsole.exe, which the
+      # unit tests need beside their executable, and compiles
+      # dist/windows/ghostty.rc. The Windows package has no generated docs,
+      # so they are not built even if this image has pandoc.
+      - name: Build Debug app
+        run: bash dist/windows/build.sh -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu -Demit-docs=false
+
+      # The clipboard tests that use a real clipboard need their own binary;
+      # see the clipboard step of the test job. It is installed under its
+      # own prefix, outside the zig-out payload.
+      - name: Build clipboard tests
+        run: bash dist/windows/build.sh test-build -Demit-test-exe=true "-Dtest-filter=Windows clipboard" --prefix zig-out-clipboard -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu
+
+      - name: Upload test executables
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-unit-tests
+          path: |
+            zig-out/bin/ghostty-test.exe
+            zig-out/bin/ghostty-test.pdb
+            zig-out/bin/conpty.dll
+            zig-out/bin/OpenConsole.exe
+            zig-out-clipboard/bin/ghostty-test.exe
+            zig-out-clipboard/bin/ghostty-test.pdb
+          if-no-files-found: error
+          retention-days: 1
+
+  test:
+    name: Unit tests (Windows)
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      # GitHub-hosted windows-latest runs Windows Defender, whose real-time
+      # scanning transiently locks freshly-created files. That makes
+      # std.fs.AtomicFile's write->rename fail with AccessDenied (e.g. the
+      # ssh-cache DiskCache tests). Exclude the workspace and the temporary
+      # directory, where run_unit_tests.ps1 stages the tests, so the atomic
+      # renames succeed. This runs first so that the checkout and a restored
+      # Zig cache are not scanned file by file either.
+      - name: Exclude workspace and temp from Defender
+        shell: pwsh
+        run: |
+          foreach ($path in @($env:GITHUB_WORKSPACE, [System.IO.Path]::GetTempPath())) {
+            try {
+              Add-MpPreference -ExclusionPath $path -ErrorAction Stop
+              Write-Host "Added Defender exclusion for $path"
+            } catch {
+              Write-Host "Could not set Defender exclusion for $path (continuing): $_"
+            }
+          }
+
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      # After the checkout, which would clean them away. They land in
+      # zig-out\bin and zig-out-clipboard\bin, where the scripts look.
+      - name: Download test executables
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-unit-tests
+
+      # Like `zig build test`, run one process per CPU, each with
+      # --shard=I/N. run_unit_tests.ps1 stages each one in its own %TEMP%
+      # directory with the ConPTY runtime and the test fixtures. A shard
+      # that hangs is stopped with exit status 124, and the end of its log
+      # names the test that was running.
+      - name: Run unit tests
+        shell: pwsh
+        run: |
+          $shards = [Environment]::ProcessorCount
+          $script = Join-Path $env:GITHUB_WORKSPACE 'test\win32\run_unit_tests.ps1'
+          $logs = Join-Path $env:RUNNER_TEMP 'unit-tests'
+          New-Item -ItemType Directory -Force -Path $logs | Out-Null
+          $results = 0..($shards - 1) | ForEach-Object -ThrottleLimit $shards -Parallel {
+            $shard = $_
+            $count = $using:shards
+            $log = Join-Path $using:logs "shard-$shard.log"
+            & pwsh.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $using:script -TimeoutSeconds 1200 "--shard=$shard/$count" *> $log
+            [pscustomobject]@{ Shard = $shard; ExitCode = $LASTEXITCODE; Log = $log }
+          }
+          $failed = 0
+          foreach ($result in $results | Sort-Object Shard) {
+            Write-Host "::group::Shard $($result.Shard) of $shards (exit code $($result.ExitCode))"
+            Get-Content -LiteralPath $result.Log
+            Write-Host '::endgroup::'
+            if ($result.ExitCode -ne 0) {
+              $failed++
+              Write-Host "::error::Unit test shard $($result.Shard) of $shards exited with code $($result.ExitCode)"
+              Select-String -LiteralPath $result.Log -Pattern '\.\.\.FAIL|passed; \d+ skipped|errors were logged|leaked memory|did not finish|panic' |
+                ForEach-Object { $_.Line }
+              Write-Host "Last lines of shard $($result.Shard):"
+              Get-Content -LiteralPath $result.Log -Tail 5
+            }
+          }
+          if ($failed -ne 0) { exit 1 }
+
+      # The clipboard tests that use a real clipboard skip in the unit tests.
+      # They run only in the private window station and desktop that
+      # test/win32/test_clipboard.ps1 creates; that station has a clipboard
+      # of its own. Running it on hosted runners is unverified. The harness
+      # fails rather than skips: it throws when it cannot create the station
+      # or desktop, when the tests fail, and when they skip, because then the
+      # three permission dialogs it answers never open. A failure at the
+      # first clipboard call means Windows refused the clipboard in that
+      # station, as it does while the workstation is at the lock screen.
+      # !cancelled() runs this step even after an earlier step fails, so one
+      # failure cannot hide the other.
+      - name: Test clipboard in a private window station
+        if: ${{ !cancelled() }}
+        run: |
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_clipboard.ps1 -TestExe zig-out-clipboard\bin\ghostty-test.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Private-station clipboard tests failed' }
+
+  release:
+    name: Release build (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      # See the test job.
+      - name: Exclude workspace and temp from Defender
+        shell: pwsh
+        run: |
+          foreach ($path in @($env:GITHUB_WORKSPACE, [System.IO.Path]::GetTempPath())) {
+            try {
+              Add-MpPreference -ExclusionPath $path -ErrorAction Stop
+              Write-Host "Added Defender exclusion for $path"
+            } catch {
+              Write-Host "Could not set Defender exclusion for $path (continuing): $_"
+            }
+          }
+
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      # See the build job for the cache size limit.
+      - name: Setup Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          # Pinned to build.zig.zon's minimum_zig_version.
+          version: 0.17.1
+          cache-size-limit: 6144
+
+      - name: Build stripped release
+        run: .\dist\windows\build.ps1 -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu -Doptimize=fast
+
+      - name: Verify portable payload and version resources (5.1 and 7)
+        shell: pwsh
+        run: |
+          foreach ($engine in @("powershell.exe", "pwsh.exe")) {
+            & $engine -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_package.ps1
+            if ($LASTEXITCODE -ne 0) {
+              throw "Package validation failed under $engine"
+            }
+          }
+
+  scripts:
+    name: Script tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      # See the test job.
+      - name: Exclude workspace and temp from Defender
+        shell: pwsh
+        run: |
+          foreach ($path in @($env:GITHUB_WORKSPACE, [System.IO.Path]::GetTempPath())) {
+            try {
+              Add-MpPreference -ExclusionPath $path -ErrorAction Stop
+              Write-Host "Added Defender exclusion for $path"
+            } catch {
+              Write-Host "Could not set Defender exclusion for $path (continuing): $_"
+            }
+          }
+
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      # Only the cache maintenance tests compile anything, and only small
+      # programs, so the default cache size limit is enough.
       - name: Setup Zig
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           # Pinned to build.zig.zon's minimum_zig_version.
           version: 0.17.1
 
-      # GitHub-hosted windows-latest runs Windows Defender, whose real-time
-      # scanning transiently locks freshly-created files. That makes
-      # std.fs.AtomicFile's write->rename fail with AccessDenied (e.g. the
-      # ssh-cache DiskCache tests). Exclude the workspace from scanning so the
-      # atomic renames succeed.
-      - name: Exclude workspace from Defender
-        shell: pwsh
-        run: |
-          try {
-            Add-MpPreference -ExclusionPath "${{ github.workspace }}" -ErrorAction Stop
-            Write-Host "Added Defender exclusion for ${{ github.workspace }}"
-          } catch {
-            Write-Host "Could not set Defender exclusion (continuing): $_"
-          }
-
-      # app-runtime=win32 is this project's native Windows application
-      # runtime. We target the GNU ABI because the MSVC ABI can't yet
-      # locate the MSVC libc/c++ headers under Zig; this matches the
-      # invocation verified on the Windows command-quoting fix.
       - name: Verify shared-desktop input safety
         shell: pwsh
         run: |
@@ -101,26 +301,6 @@ jobs:
             }
           }
 
-      - name: Test
-        run: .\dist\windows\build.ps1 test -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu
-
-      # Full app build, which also compiles dist/windows/ghostty.rc.
-      - name: Build
-        run: .\dist\windows\build.ps1 -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu
-
-      - name: Build stripped release
-        run: .\dist\windows\build.ps1 -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu -Doptimize=fast
-
-      - name: Verify portable payload and version resources (5.1 and 7)
-        shell: pwsh
-        run: |
-          foreach ($engine in @("powershell.exe", "pwsh.exe")) {
-            & $engine -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_package.ps1
-            if ($LASTEXITCODE -ne 0) {
-              throw "Package validation failed under $engine"
-            }
-          }
-
       - name: Test cache maintenance helpers
         run: |
           zig test src/build/cache_guard.zig -target x86_64-windows-gnu
@@ -129,26 +309,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Cache pruning tests failed' }
           python test/win32/test_cache_maintenance.py
           if ($LASTEXITCODE -ne 0) { throw 'Cache maintenance integration tests failed' }
-
-      # The clipboard tests that use a real clipboard skip in the `Test` step.
-      # They run only in the private window station and desktop that
-      # test/win32/test_clipboard.ps1 creates; that station has a clipboard
-      # of its own. Running it on hosted runners is unverified. The harness
-      # fails rather than skips: it throws when it cannot create the station
-      # or desktop, when the tests fail, and when they skip, because then the
-      # three permission dialogs it answers never open. A failure at the
-      # first clipboard call means Windows refused the clipboard in that
-      # station, as it does while the workstation is at the lock screen.
-      # !cancelled() runs this step even after an earlier step fails, so one
-      # failure cannot hide the other. The test executable is installed under
-      # its own prefix, outside the zig-out payload.
-      - name: Test clipboard in a private window station
-        if: ${{ !cancelled() }}
-        run: |
-          .\dist\windows\build.ps1 test-build -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu -Demit-test-exe=true "-Dtest-filter=Windows clipboard" --prefix zig-out-clipboard
-          if ($LASTEXITCODE -ne 0) { throw 'Building the clipboard tests failed' }
-          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_clipboard.ps1 -TestExe zig-out-clipboard\bin\ghostty-test.exe
-          if ($LASTEXITCODE -ne 0) { throw 'Private-station clipboard tests failed' }
 
   fmt:
     name: zig fmt
