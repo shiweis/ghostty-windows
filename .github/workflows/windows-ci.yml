@@ -26,23 +26,20 @@ jobs:
     name: Build & Test (Windows)
     runs-on: windows-latest
     timeout-minutes: 60
+    env:
+      # dist/windows/build.ps1 prunes .zig-cache to this size before each
+      # build, dropping superseded variants such as the previous run's test
+      # binary. It must stay below setup-zig's cache-size-limit (below) by
+      # more than one build's output, or the restored cache keeps growing
+      # until setup-zig clears it.
+      GHOSTTY_ZIG_CACHE_LIMIT_MIB: 3072
     steps:
-      - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-
-      # setup-zig caches the global Zig cache (compiler + fetched deps)
-      # keyed on build.zig.zon, so repeat runs skip re-downloading deps.
-      - name: Setup Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          # Pinned to build.zig.zon's minimum_zig_version.
-          version: 0.17.1
-
       # GitHub-hosted windows-latest runs Windows Defender, whose real-time
       # scanning transiently locks freshly-created files. That makes
       # std.fs.AtomicFile's write->rename fail with AccessDenied (e.g. the
       # ssh-cache DiskCache tests). Exclude the workspace from scanning so the
-      # atomic renames succeed.
+      # atomic renames succeed. This runs first so that the checkout and the
+      # restored Zig cache are not scanned file by file either.
       - name: Exclude workspace from Defender
         shell: pwsh
         run: |
@@ -52,6 +49,24 @@ jobs:
           } catch {
             Write-Host "Could not set Defender exclusion (continuing): $_"
           }
+
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      # setup-zig points both Zig caches at .zig-cache and saves it with the
+      # actions cache, restoring the newest entry for this OS and Zig version
+      # at the start of the next run. If the directory is over
+      # cache-size-limit when the job ends, it saves an empty cache and the
+      # next run fetches and rebuilds every dependency. A cold run leaves
+      # about 2.4 GB, so the 2 GiB default emptied the cache after every
+      # run. This limit leaves room above the pruning limit for the last
+      # build's output, the fetched packages and Zig's own IR cache.
+      - name: Setup Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          # Pinned to build.zig.zon's minimum_zig_version.
+          version: 0.17.1
+          cache-size-limit: 6144
 
       # app-runtime=win32 is this project's native Windows application
       # runtime. We target the GNU ABI because the MSVC ABI can't yet
