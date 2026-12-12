@@ -352,18 +352,20 @@ fn mainTerminal(init: std.process.Init.Minimal) void {
         if (!have_tty) {
             std.debug.print("{d}/{d} {s}...", .{ i + 1, test_fn_list.len, test_fn.name });
         }
+        // EXPERIMENT (ci/unit-test-timing): report each test's duration.
+        const test_start = Io.Clock.awake.now(runner_threaded_io);
         is_fuzz_test = false;
         if (test_fn.func()) |_| {
             ok_count += 1;
             test_node.end();
-            if (!have_tty) std.debug.print("OK\n", .{});
+            if (!have_tty) std.debug.print("OK [{d} ms]\n", .{test_start.untilNow(runner_threaded_io, .awake).toMilliseconds()});
         } else |err| switch (err) {
             error.SkipZigTest => {
                 skip_count += 1;
                 if (have_tty) {
                     std.debug.print("{d}/{d} {s}...SKIP\n", .{ i + 1, test_fn_list.len, test_fn.name });
                 } else {
-                    std.debug.print("SKIP\n", .{});
+                    std.debug.print("SKIP [{d} ms]\n", .{test_start.untilNow(runner_threaded_io, .awake).toMilliseconds()});
                 }
                 test_node.end();
             },
@@ -374,7 +376,7 @@ fn mainTerminal(init: std.process.Init.Minimal) void {
                         i + 1, test_fn_list.len, test_fn.name, err,
                     });
                 } else {
-                    std.debug.print("FAIL ({t})\n", .{err});
+                    std.debug.print("FAIL ({t}) [{d} ms]\n", .{ err, test_start.untilNow(runner_threaded_io, .awake).toMilliseconds() });
                 }
                 if (@errorReturnTrace()) |trace| {
                     std.debug.dumpErrorReturnTrace(trace);

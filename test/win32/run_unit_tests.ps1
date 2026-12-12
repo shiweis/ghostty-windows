@@ -70,6 +70,9 @@ if (-not (Test-Path -LiteralPath $TestExe -PathType Leaf)) {
 $TestExe = (Get-Item -LiteralPath $TestExe).FullName
 $RepoDir = (Get-Item -LiteralPath $RepoDir).FullName
 $runtimeFiles = @('conpty.dll', 'OpenConsole.exe')
+# EXPERIMENT (ci/unit-test-timing): stage without the bundled ConPTY so the
+# tests fall back to the inbox console host, as under `zig build test`.
+if ($env:GHOSTTY_EXPERIMENT_NO_CONPTY) { $runtimeFiles = @() }
 $fixtures = @('src\terminal\snapshot\testdata', 'src\font\sprite\testdata', 'src\font\testdata')
 foreach ($name in $runtimeFiles) {
     if (-not (Test-Path -LiteralPath (Join-Path $RuntimeDir $name) -PathType Leaf)) {
