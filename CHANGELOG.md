@@ -38,8 +38,10 @@ the underlying upstream commit when known.
     binding has finished. (#44)
 - Count `goto_tab:N` from 1, so Alt+1 selects the first tab, and select the
   last tab for a number past it. (#49)
-- Settle key sequences, and release a dead key used as a sequence leader,
-  outside Win32 Input Mode too. (#44)
+- Settle key sequences outside Win32 Input Mode too. A dead key used as a
+  sequence leader is released when a binding discards the sequence, and
+  still applies to the next key when the sequence is written out, including
+  by `end_key_sequence`. (#44, #56)
 - Copy text to the Windows clipboard with CRLF line endings, so classic edit
   controls and CRLF-splitting tools keep its line breaks. Kitty clipboard reads
   still return the text with LF. (#41)

@@ -7932,12 +7932,69 @@ test "the legacy key path drains a dead key that a dropped key sequence held" {
         // As Surface.updateConfig does through endKeySequence(.drop, .free).
         const keyboard = &core_surface.keyboard;
         keyboard.sequence_set = null;
+        keyboard.sequence_active = false;
         for (keyboard.sequence_queued.items) |req| req.deinit();
         keyboard.sequence_queued.clearRetainingCapacity();
         keyboard.sequence_pressed.clearRetainingCapacity();
         t.send(&.{ .{ K.e, .press }, .{ K.e, .release } });
         try t.expectInput("e");
     }
+}
+
+test "the legacy key path keeps a dead key that a written key sequence held" {
+    const testing = std.testing;
+    const K = KeyBindingTest;
+    const leader_records = K.record(K.backquote, 0, .press, 0) ++ K.record(K.backquote, 0, .release, 0);
+    const f2: K.Key = .{ .vk = w32.VK_F2, .scancode = 0x3C };
+    const Case = struct {
+        keybind: []const u8,
+        /// The keys after the leader `, which write the sequence out.
+        keys: []const K.Event,
+        /// The input of those keys, after the sequence's.
+        written: []const u8,
+    };
+    // end_key_sequence writes the sequence out, and so does F1, which the
+    // sequence does not bind. ToUnicode translates neither F1 nor F2, so
+    // the dead key is still pending afterwards. Outside Win32 Input Mode
+    // the dead key encodes to nothing, so the sequence holds no input.
+    const cases = [_]Case{
+        .{
+            .keybind = "backquote>f2=end_key_sequence",
+            .keys = &.{ .{ f2, .press }, .{ f2, .release } },
+            .written = "",
+        },
+        .{
+            .keybind = "backquote>k=text:K",
+            .keys = &.{ .{ K.f1, .press }, .{ K.f1, .release } },
+            .written = "\x1bOP",
+        },
+    };
+    for (cases, 0..) |case, index| for ([_]bool{ true, false }) |leader_win32_input| {
+        errdefer std.debug.print("failing case: {d} leader_win32_input: {}\n", .{ index, leader_win32_input });
+        var t: K = undefined;
+        try t.init(&.{case.keybind});
+        defer t.deinit();
+        K.Keyboard.dead_grave = true;
+        const term = &t.surface.core_surface.io.terminal;
+
+        // The leader is typed in Win32 Input Mode, or outside it. Then the
+        // mode is off, as after a program turned it off.
+        term.modes.set(.win32_input, leader_win32_input);
+        t.send(&.{ .{ K.backquote, .press }, .{ K.backquote, .release } });
+        term.modes.set(.win32_input, false);
+        t.send(case.keys);
+        var expected: std.ArrayList(u8) = .empty;
+        defer expected.deinit(K.alloc);
+        if (leader_win32_input) try expected.appendSlice(K.alloc, leader_records);
+        try expected.appendSlice(K.alloc, case.written);
+        try t.expectInput(expected.items);
+
+        // The program received the sequence, so the dead key applies to the
+        // next key.
+        try testing.expect(K.Keyboard.dead_key);
+        t.send(&.{ .{ K.e, .press }, .{ K.e, .release } });
+        try t.expectInput("\u{e8}");
+    };
 }
 
 test "Win32 Input Mode drops the WM_CHAR copies of keys that a binding consumed or ignored" {
