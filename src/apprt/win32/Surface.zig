@@ -31,6 +31,10 @@ pub const WM_CLOSE_TAB = w32.WM_APP + 22;
 /// (see replayKeyMessages).
 pub const WM_REPLAY_KEY_MESSAGES = w32.WM_APP + 30;
 
+/// Posted to the HWND of a released pane once nothing uses it any more, so
+/// that the message loop destroys it (see destroyReleasedWindow).
+pub const WM_DESTROY_RELEASED_PANE = w32.WM_APP + 31;
+
 /// What a close that waits for an input event closes, from the narrowest to
 /// the widest.
 pub const CloseScope = enum { pane, tab, window };
@@ -739,7 +743,24 @@ pub fn deinit(self: *Surface) void {
     }
     log.debug("surface deinit: DC released", .{});
 
+    const released = self.hwnd;
     self.deinitGui();
+    // The renderer thread has been joined and the WGL context and the DC
+    // released, so nothing uses the HWND any more.
+    if (released) |hwnd| destroyReleasedWindow(hwnd);
+}
+
+/// Have the message loop destroy the HWND of a released pane, which would
+/// otherwise stay, hidden, until its top-level window is destroyed. A pane
+/// is released inside a close, which can run in the pane's own window
+/// procedure, and destroying a window sends it and its neighbors messages
+/// synchronously. Messages already queued for the HWND go first, to
+/// App.unownedSurfaceWndProc. Should the post fail, Win32 destroys the
+/// window with its parent. Only this thread can destroy its windows.
+fn destroyReleasedWindow(hwnd: w32.HWND) void {
+    if (w32.GetWindowThreadProcessId(hwnd, null) != w32.GetCurrentThreadId()) return;
+    if (w32.PostMessageW(hwnd, WM_DESTROY_RELEASED_PANE, 0, 0) == 0)
+        log.warn("could not post the destruction of a released pane's window", .{});
 }
 
 /// Destroy resources only the GUI thread touches: the scrollbar, popup
@@ -792,16 +813,16 @@ fn deinitGui(self: *Surface) void {
         self.palette_paint_font = null;
     }
 
-    // Keep the child HWND: Win32 destroys it with the parent Window HWND.
-    // unref hides it first; the deinit calls on Window's error paths for a
-    // pane it could not add do not. On the leak path the WGL context and
-    // the DC stay alive on purpose, because a wedged renderer thread can
-    // still use them, and DestroyWindow would invalidate the DC. Messages
-    // already queued for the HWND go to App.unownedSurfaceWndProc once its
-    // back-pointer is cleared. OpenGL is no reason to keep it otherwise:
-    // deinit has released the WGL context and the DC by now, which
-    // Window.close requires before DestroyWindow. Just null the hwnd field
-    // so nothing else tries to use it.
+    // Keep the child HWND for now. unref hides it first; the deinit calls
+    // on Window's error paths for a pane it could not add do not. On the
+    // normal path deinit then has the message loop destroy it, once the WGL
+    // context and the DC are released, which Window.close requires before
+    // DestroyWindow too. On the leak path it stays until Win32 destroys it
+    // with the parent Window HWND, because a wedged renderer thread can
+    // still use the WGL context and the DC, and DestroyWindow would
+    // invalidate the DC. Messages queued for the HWND go to
+    // App.unownedSurfaceWndProc once its back-pointer is cleared. Null the
+    // hwnd field so nothing else tries to use it.
     if (self.hwnd) |hwnd| {
         _ = w32.SetWindowLongPtrW(hwnd, w32.GWLP_USERDATA, 0);
     }
