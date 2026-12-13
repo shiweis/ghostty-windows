@@ -110,6 +110,28 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Every runtime shares the key handling in src/Surface.zig. These tests
+  # build it with the stub runtime of src/apprt/none.zig and run on this
+  # runner, so the shared code is also compiled and tested without the Win32
+  # runtime. The job has its own Zig cache: a cold build left about 1 GiB,
+  # within setup-zig's default limit.
+  core-tests:
+    name: Core key tests without an app runtime (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          # Pinned to build.zig.zon's minimum_zig_version.
+          version: 0.17.1
+
+      - name: Test core key handling
+        run: bash dist/windows/build.sh test -Dapp-runtime=none -Dtest-filter=keyCallback
+
   test:
     name: Unit tests (Windows)
     needs: build
