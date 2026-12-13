@@ -56,6 +56,10 @@ the underlying upstream commit when known.
   longer start a selection or send a mouse report near the top-left cell,
   and a click on the search bar's padding or match count keeps the search
   open. (#50)
+- Destroy the window of a closed split or tab once its renderer has stopped,
+  instead of keeping it hidden until the whole window closes. A window kept
+  open for days no longer accumulates hidden pane windows against the
+  per-process window and GDI handle limits. (#51)
 - Report a key release under the kitty keyboard protocol only when the
   program received the key's press, including the keys of a key sequence and
   keys that an `ignore` binding drops. (#42)

@@ -2710,11 +2710,15 @@ fn popupMouseButton(surface: *Surface, hwnd: w32.HWND, msg: u32, lparam: isize) 
 }
 
 /// A terminal HWND that no live Surface owns. A released pane keeps its
-/// hidden HWND until its window is destroyed, and a pane whose HWND is
-/// replaced detaches the old one before destroying it. Drops can still be
-/// queued for either.
+/// hidden HWND until the message loop destroys it, or until its window is
+/// destroyed on the leak path, and a pane whose HWND is replaced detaches
+/// the old one before destroying it. Drops can still be queued for either.
 fn unownedSurfaceWndProc(hwnd: w32.HWND, msg: u32, wparam: usize, lparam: isize) isize {
     switch (msg) {
+        Surface.WM_DESTROY_RELEASED_PANE => {
+            _ = w32.DestroyWindow(hwnd);
+            return 0;
+        },
         // The receiver owns the drop handle, and DefWindowProcW does not
         // release it.
         w32.WM_DROPFILES => {
