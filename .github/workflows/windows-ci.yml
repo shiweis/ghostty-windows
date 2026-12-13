@@ -85,7 +85,10 @@ jobs:
       - name: Build clipboard tests
         run: bash dist/windows/build.sh test-build -Demit-test-exe=true "-Dtest-filter=Windows clipboard" --prefix zig-out-clipboard -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu
 
-      - name: Upload test executables
+      # One artifact per bin directory. An artifact stores its files'
+      # paths from their nearest common directory, so with one directory
+      # per artifact the download step names where the files go.
+      - name: Upload unit tests
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-unit-tests
@@ -94,6 +97,14 @@ jobs:
             zig-out/bin/ghostty-test.pdb
             zig-out/bin/conpty.dll
             zig-out/bin/OpenConsole.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload clipboard tests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-clipboard-tests
+          path: |
             zig-out-clipboard/bin/ghostty-test.exe
             zig-out-clipboard/bin/ghostty-test.pdb
           if-no-files-found: error
@@ -127,12 +138,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      # After the checkout, which would clean them away. They land in
-      # zig-out\bin and zig-out-clipboard\bin, where the scripts look.
-      - name: Download test executables
+      # After the checkout, which would clean them away, and into the
+      # directories where the scripts look.
+      - name: Download unit tests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-unit-tests
+          path: zig-out/bin
+
+      - name: Download clipboard tests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-clipboard-tests
+          path: zig-out-clipboard/bin
 
       # Like `zig build test`, run one process per CPU, each with
       # --shard=I/N. run_unit_tests.ps1 stages each one in its own %TEMP%

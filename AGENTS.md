@@ -81,10 +81,13 @@ A file for [guiding coding agents](https://agents.md/).
 - Launch automated tests from a local Windows path such as `%TEMP%`, not a
   WSL UNC path. The test harness handles this for the main executable.
 - Run standalone Zig test binaries with `test/win32/run_unit_tests.ps1`
-  through `powershell.exe`. It stages the binary with the console runtime and
-  snapshot/font fixtures in a local `%TEMP%` directory and removes that
-  directory afterwards. Pass `-Keep` only when you will inspect and then delete
-  the directory yourself. Bound a run that may hang with `-TimeoutSeconds <n>`
+  through `powershell.exe`. It stages the binary with the console runtime, the
+  snapshot/font fixtures and the stream fuzz corpus in a local `%TEMP%`
+  directory and removes that directory afterwards. A test that reads another
+  checkout path relative to its working directory needs that path in the
+  script's fixture list; otherwise the path is missing from the staging
+  directory. Pass `-Keep` only when you will inspect and then delete the
+  directory yourself. Bound a run that may hang with `-TimeoutSeconds <n>`
   (exit status 124), not with an outer WSL `timeout`, which leaves the test
   running. `test/win32/test_unit_stage.ps1` tests the script; run it under
   both PowerShell engines.

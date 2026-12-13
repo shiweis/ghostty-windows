@@ -9,7 +9,8 @@ checkout does not provide:
 - a local Windows working directory, because file-loading security tests
   reject UNC paths
 - the ConPTY runtime beside the executable
-- the snapshot and font reference fixtures
+- the snapshot and font reference fixtures and the terminal stream fuzz
+  corpus, which tests read relative to the working directory
 
 This script copies all of them into a new directory under %TEMP%, runs the
 tests there, and then removes the directory, even when the tests fail. Pass
@@ -70,7 +71,12 @@ if (-not (Test-Path -LiteralPath $TestExe -PathType Leaf)) {
 $TestExe = (Get-Item -LiteralPath $TestExe).FullName
 $RepoDir = (Get-Item -LiteralPath $RepoDir).FullName
 $runtimeFiles = @('conpty.dll', 'OpenConsole.exe')
-$fixtures = @('src\terminal\snapshot\testdata', 'src\font\sprite\testdata', 'src\font\testdata')
+$fixtures = @(
+    'src\terminal\snapshot\testdata',
+    'src\font\sprite\testdata',
+    'src\font\testdata',
+    'test\fuzz-libghostty\corpus\stream-cmin'
+)
 foreach ($name in $runtimeFiles) {
     if (-not (Test-Path -LiteralPath (Join-Path $RuntimeDir $name) -PathType Leaf)) {
         [Console]::Error.WriteLine("Missing $name in $RuntimeDir. Build the application first, or pass -RuntimeDir.")
