@@ -95,6 +95,11 @@ the underlying upstream commit when known.
 - Skip the focus and clipboard tests at the lock screen, check for held
   modifiers before the tab-overview test posts its keys, and remove
   `test_ime.ps1`, which could not reach the terminal. (#45)
+- Load `test/win32/owned_windows.ps1`, which the window lifecycle and
+  scrollback compression tests share, under PowerShell 7 as well as Windows
+  PowerShell 5.1. A `-Dtest-filter` for a test in `Clipboard.zig`,
+  `ClipboardMime.zig` or `UntrustedUrl.zig` now builds that test instead of
+  an executable without it. (#52)
 - Format with `zig fmt --exclude zig-pkg`, so fetched package sources stay
   untouched, and list the harness cases without a build. (#35)
 

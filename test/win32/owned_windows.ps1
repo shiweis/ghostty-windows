@@ -1,7 +1,12 @@
-Add-Type -ReferencedAssemblies System.Drawing @'
+# Shared by the window tests, under Windows PowerShell 5.1 and PowerShell 7.
+# The C# below uses no assembly beyond each engine's default references. A
+# pixel is read with GDI, not System.Drawing: its types sit in one assembly
+# on the .NET Framework and in several on .NET, which differ between .NET
+# versions, and naming any assembly in PowerShell 7 leaves out its default
+# references, such as the one for System.Collections.Generic.
+Add-Type @'
 using System;
 using System.Collections.Generic;
-using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class OwnedTestWindows {
@@ -22,6 +27,14 @@ public static class OwnedTestWindows {
     [DllImport("user32")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
     [DllImport("user32")] static extern bool GetWindowRect(IntPtr h, out Rect r);
     [DllImport("user32")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+    [DllImport("user32")] static extern IntPtr GetDC(IntPtr h);
+    [DllImport("user32")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
+    [DllImport("gdi32")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+    [DllImport("gdi32")] static extern IntPtr CreateCompatibleBitmap(IntPtr dc, int width, int height);
+    [DllImport("gdi32")] static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
+    [DllImport("gdi32")] static extern uint GetPixel(IntPtr dc, int x, int y);
+    [DllImport("gdi32")] static extern bool DeleteObject(IntPtr obj);
+    [DllImport("gdi32")] static extern bool DeleteDC(IntPtr dc);
     [StructLayout(LayoutKind.Sequential)] struct Gui {
         public uint size, flags;
         public IntPtr active, focus, capture, menu, move, caret;
@@ -57,16 +70,18 @@ public static class OwnedTestWindows {
         IntPtr root = GetAncestor(h, 2);
         var p = new Point { x = 30, y = 30 }; Rect r;
         if (!Ours(h) || !Ours(root) || !ClientToScreen(h, ref p) || !GetWindowRect(root, out r)) return false;
-        using (var bitmap = new Bitmap(r.r-r.l, r.b-r.t)) {
-            using (var graphics = Graphics.FromImage(bitmap)) {
-                var dc = graphics.GetHdc();
-                try { if (!PrintWindow(root, dc, 2)) return false; }
-                finally { graphics.ReleaseHdc(dc); }
-            }
-            var pixel = bitmap.GetPixel(p.x-r.l, p.y-r.t);
-            return Math.Abs(pixel.R - (int)(rgb & 255)) <= 3 &&
-                   Math.Abs(pixel.G - (int)((rgb >> 8) & 255)) <= 3 &&
-                   Math.Abs(pixel.B - (int)((rgb >> 16) & 255)) <= 3;
+        IntPtr screen = GetDC(IntPtr.Zero), dc = CreateCompatibleDC(screen);
+        IntPtr bitmap = CreateCompatibleBitmap(screen, r.r-r.l, r.b-r.t), previous = SelectObject(dc, bitmap);
+        try {
+            if (bitmap == IntPtr.Zero || !PrintWindow(root, dc, 2)) return false;
+            // 0x00BBGGRR like rgb, or CLR_INVALID outside the bitmap.
+            uint pixel = GetPixel(dc, p.x-r.l, p.y-r.t);
+            if (pixel == 0xFFFFFFFF) return false;
+            return Math.Abs((int)(pixel & 255) - (int)(rgb & 255)) <= 3 &&
+                   Math.Abs((int)((pixel >> 8) & 255) - (int)((rgb >> 8) & 255)) <= 3 &&
+                   Math.Abs((int)((pixel >> 16) & 255) - (int)((rgb >> 16) & 255)) <= 3;
+        } finally {
+            SelectObject(dc, previous); DeleteObject(bitmap); DeleteDC(dc); ReleaseDC(IntPtr.Zero, screen);
         }
     }
     public static void Post(IntPtr h, uint msg, int value, int flags) {
