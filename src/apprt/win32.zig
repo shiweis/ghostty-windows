@@ -6,6 +6,12 @@ pub const Surface = @import("win32/Surface.zig");
 
 test {
     // Discover native runtime tests even when a filter excludes App's tests.
+    // A file's tests are compiled only once analyzed code refers to the
+    // file, and a test that a filter excludes is not analyzed. So every
+    // file here with tests is named, also one that other files' tests
+    // reach: under a filter that matches none of those, its own tests
+    // would be left out without a warning.
+    // test/win32/test_test_discovery.py checks the list.
     _ = App;
     _ = Surface;
     _ = @import("win32/Window.zig");
@@ -17,6 +23,9 @@ test {
     _ = @import("win32/PaneStatus.zig");
     _ = @import("win32/Scrollbar.zig");
     _ = @import("win32/TabOverview.zig");
+    _ = @import("win32/Clipboard.zig");
+    _ = @import("win32/ClipboardMime.zig");
+    _ = @import("win32/UntrustedUrl.zig");
 }
 
 const internal_os = @import("../os/main.zig");

@@ -219,6 +219,12 @@ bash dist/windows/build.sh test-build -Dapp-runtime=win32 -Dtarget=x86_64-window
 
 Add `-Dtest-filter="program resize"` or `-Dtest-filter="tab overview"` to compile
 a focused test executable.
+A filter keeps the named tests whose qualified name contains it, and every
+unnamed `test {}` block. Zig compiles a file's tests only once analyzed code refers to
+the file, so `src/apprt/win32.zig` names each Win32 runtime file with tests in
+an unnamed block; otherwise a filter for one of that file's own tests could
+build an executable without it and still report success. Name a new file with
+tests there. `python3 test/win32/test_test_discovery.py` checks the list.
 The installed test binary is `zig-out/bin/ghostty-test.exe`.
 
 To run that binary from a WSL checkout, build the application first so
@@ -360,6 +366,12 @@ pwsh.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/tes
 ```
 
 Windows CI runs it under both Windows PowerShell 5.1 and PowerShell 7.
+
+`test/win32/owned_windows.ps1` is the helper that the window lifecycle and
+scrollback compression tests share to find, read and post to the windows of
+the process they started. It compiles under both engines; check a change to
+it the same way, with `test/win32/test_owned_windows.ps1`. That test shows a
+system control off screen without activating it and sends no input.
 
 ### Global-input tests: isolated desktop only
 

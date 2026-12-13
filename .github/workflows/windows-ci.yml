@@ -319,6 +319,19 @@ jobs:
             }
           }
 
+      # The helper that the window tests share has to compile under both
+      # engines. The test shows a system control off screen and reads its
+      # color back; that capture is unverified on hosted runners.
+      - name: Test window test helper (5.1 and 7)
+        shell: pwsh
+        run: |
+          foreach ($engine in @("powershell.exe", "pwsh.exe")) {
+            & $engine -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_owned_windows.ps1
+            if ($LASTEXITCODE -ne 0) {
+              throw "Window test helper failed under $engine"
+            }
+          }
+
       - name: Test cache maintenance helpers
         run: |
           zig test src/build/cache_guard.zig -target x86_64-windows-gnu
@@ -357,3 +370,8 @@ jobs:
 
       - name: Test Windows packaging
         run: python3 test/win32/test_package.py
+
+      # Reads the sources only: a test filter must not be able to drop a
+      # Win32 runtime file's tests.
+      - name: Test Win32 test discovery
+        run: python3 test/win32/test_test_discovery.py
