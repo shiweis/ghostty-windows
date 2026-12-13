@@ -100,6 +100,10 @@ the underlying upstream commit when known.
   PowerShell 5.1. A `-Dtest-filter` for a test in `Clipboard.zig`,
   `ClipboardMime.zig` or `UntrustedUrl.zig` now builds that test instead of
   an executable without it. (#52)
+- Test the core key handling without a window: bindings, key sequences,
+  kitty key release reports and the key that closes an exited pane. The
+  tests run in the Windows unit suite and, with the stub runtime of
+  `-Dapp-runtime=none`, natively on Linux. (#33)
 - Format with `zig fmt --exclude zig-pkg`, so fetched package sources stay
   untouched, and list the harness cases without a build. (#35)
 

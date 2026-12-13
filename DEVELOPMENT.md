@@ -227,6 +227,18 @@ build an executable without it and still report success. Name a new file with
 tests there. `python3 test/win32/test_test_discovery.py` checks the list.
 The installed test binary is `zig-out/bin/ghostty-test.exe`.
 
+The `keyCallback` tests in `src/Surface.zig` cover the key handling that every
+runtime shares: bindings, key sequences and kitty key release reports. They
+need no window. Besides the Windows test executable, they run natively on
+Linux with the stub runtime in `src/apprt/none.zig`:
+
+```bash
+bash dist/windows/build.sh test -Dapp-runtime=none -Dtest-filter=keyCallback
+```
+
+When key handling calls a new function of its runtime, add a do-nothing
+counterpart to that file.
+
 To run that binary from a WSL checkout, build the application first so
 `zig-out\bin` also holds the matching console runtime, then run:
 

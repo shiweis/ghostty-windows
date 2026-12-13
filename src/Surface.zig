@@ -7788,6 +7788,373 @@ test "a Win32 Input Mode key-down closes the surface after the child exits" {
     try testing.expect(w32.PeekMessageW(&msg, hwnd, w32.WM_CLOSE, w32.WM_CLOSE, w32.PM_REMOVE) != 0);
 }
 
+/// Test fixture: a core surface that encodes its keys itself, with the given
+/// keybinds, over a runtime that needs no window. Its tests call keyCallback
+/// as every apprt does, so they cover the key handling that the runtimes
+/// share. They run under the `none` runtime, which does nothing
+/// (`zig build test -Dapp-runtime=none`), and under the Win32 runtime, whose
+/// surface works without a window. A GTK or an embedded surface needs its
+/// toolkit or its host, so the tests skip there.
+const KeyCallbackTest = struct {
+    const alloc = std.testing.allocator;
+    const build_config = @import("build_config.zig");
+    const win32 = build_config.artifact == .exe and build_config.app_runtime == .win32;
+    const supported = win32 or apprt.runtime == apprt.none;
+
+    /// What only the Win32 runtime needs: the window of its surface, which
+    /// has no HWND, so no key sequence status is drawn, and the native
+    /// cursor, which a modifier change sets.
+    const Native = if (win32) struct {
+        const w32 = @import("apprt/win32/win32.zig");
+        extern "user32" fn GetCursor() callconv(.winapi) ?w32.HCURSOR;
+
+        window: @import("apprt/win32/Window.zig"),
+        cursor: ?w32.HCURSOR,
+    } else struct {};
+
+    /// An action, a key and the modifiers held with it.
+    const Event = struct { input.Action, input.Key, input.Mods };
+    const ctrl: input.Mods = .{ .ctrl = true };
+
+    arena: ArenaAllocator,
+    core_app: App,
+    app: apprt.runtime.App,
+    native: Native,
+    mutex: std.Io.Mutex,
+    rt_surface: *apprt.runtime.Surface,
+    /// Part of the Win32 runtime's surface, and its own allocation otherwise.
+    surface: *Surface,
+
+    fn init(self: *KeyCallbackTest, keybinds: []const []const u8) !void {
+        self.arena = .init(alloc);
+        errdefer self.arena.deinit();
+        var config: configpkg.Config = .{};
+        for (keybinds) |keybind| try config.keybind.parseCLI(self.arena.allocator(), keybind);
+
+        self.core_app = undefined;
+        self.core_app.alloc = alloc;
+        self.core_app.surfaces = .empty;
+        self.app = undefined;
+        self.mutex = .init;
+
+        const rt_surface = try alloc.create(apprt.runtime.Surface);
+        errdefer alloc.destroy(rt_surface);
+        if (comptime win32) {
+            self.app.core_app = &self.core_app;
+            self.native.window = undefined;
+            self.native.window.hwnd = null;
+            self.native.cursor = Native.GetCursor();
+            rt_surface.* = .{ .app = &self.app, .parent_window = &self.native.window, .core_surface_ready = true };
+            self.surface = &rt_surface.core_surface;
+        } else {
+            self.surface = try alloc.create(Surface);
+            rt_surface.* = .{ .core_surface = self.surface };
+        }
+        errdefer if (comptime !win32) alloc.destroy(self.surface);
+        self.rt_surface = rt_surface;
+
+        const surface = self.surface;
+        surface.id = 1;
+        surface.alloc = alloc;
+        // App-scoped binding actions such as ignore are performed by the app.
+        surface.app = &self.core_app;
+        surface.rt_app = &self.app;
+        surface.rt_surface = rt_surface;
+        surface.mouse = .{};
+        surface.keyboard = .{};
+        surface.pressed_key = null;
+        surface.inspector = null;
+        surface.child_exited = false;
+        surface.readonly = false;
+        surface.config = try .init(alloc, &config);
+        errdefer surface.config.deinit();
+        surface.io.terminal = try terminal.Terminal.init(global.io(), alloc, .{ .cols = 8, .rows = 2 });
+        errdefer surface.io.terminal.deinit(alloc);
+        // A modifier change looks for a link under the pointer.
+        surface.size = .{ .screen = .{ .width = 64, .height = 32 }, .cell = .{ .width = 8, .height = 16 }, .padding = .{} };
+        surface.renderer_state = .{ .mutex = &self.mutex, .terminal = &surface.io.terminal };
+        surface.renderer_thread.wakeup = try global.xev.Async.init();
+        errdefer surface.renderer_thread.wakeup.deinit();
+        surface.io.mailbox = try termio.Mailbox.initSPSC(alloc);
+    }
+
+    fn deinit(self: *KeyCallbackTest) void {
+        const surface = self.surface;
+        while (surface.io.mailbox.spsc.queue.pop(global.io())) |msg| msg.deinit();
+        surface.io.mailbox.deinit(alloc);
+        surface.renderer_thread.wakeup.deinit();
+        surface.io.terminal.deinit(alloc);
+        surface.keyboard.deinit(alloc);
+        surface.config.deinit();
+        self.core_app.surfaces.deinit(alloc);
+        if (comptime win32) {
+            self.rt_surface.pane_status.deinit(alloc);
+            _ = Native.w32.SetCursor(self.native.cursor);
+        } else alloc.destroy(surface);
+        alloc.destroy(self.rt_surface);
+        self.arena.deinit();
+    }
+
+    /// Have the program ask for the kitty keyboard protocol with key
+    /// releases, which the legacy encoding does not report.
+    fn reportReleases(self: *KeyCallbackTest) void {
+        self.surface.io.terminal.screens.active.kitty_keyboard.push(.{ .disambiguate = true, .report_events = true });
+    }
+
+    /// Deliver a key event as an apprt does. A key-down types the key's
+    /// character unless Ctrl is held.
+    fn key(self: *KeyCallbackTest, event: Event) !InputEffect {
+        const action, const k, const mods = event;
+        const codepoint = k.codepoint() orelse 0;
+        var buf: [4]u8 = undefined;
+        const typed = action != .release and codepoint != 0 and !mods.ctrl;
+        return self.surface.keyCallback(.{
+            .action = action,
+            .key = k,
+            .mods = mods,
+            .utf8 = if (typed) buf[0..try std.unicode.utf8Encode(codepoint, &buf)] else "",
+            .unshifted_codepoint = codepoint,
+        });
+    }
+
+    fn send(self: *KeyCallbackTest, events: []const Event) !void {
+        for (events) |event| _ = try self.key(event);
+    }
+
+    /// Compare what the surface wrote to its program since the last call.
+    fn expectOutput(self: *KeyCallbackTest, expected: []const u8) !void {
+        var actual: std.ArrayList(u8) = .empty;
+        defer actual.deinit(alloc);
+        while (self.surface.io.mailbox.spsc.queue.pop(global.io())) |msg| {
+            defer msg.deinit();
+            try actual.appendSlice(alloc, switch (msg) {
+                .write_small => |write| write.data[0..write.len],
+                .write_alloc => |write| write.data,
+                .write_stable => |write| write,
+                else => return error.UnexpectedTerminalMessage,
+            });
+        }
+        try std.testing.expectEqualStrings(expected, actual.items);
+    }
+};
+
+test "keyCallback performs bindings and keeps consumed keys from the program" {
+    if (comptime !KeyCallbackTest.supported) return error.SkipZigTest;
+    const testing = std.testing;
+    const K = KeyCallbackTest;
+    var t: K = undefined;
+    try t.init(&.{
+        "ctrl+a=text:A",
+        "unconsumed:ctrl+b=text:B",
+        "performable:ctrl+c=copy_to_clipboard",
+        "ctrl+d=ignore",
+    });
+    defer t.deinit();
+
+    // An unbound key is written. The legacy encoding reports no release.
+    try testing.expectEqual(InputEffect.consumed, try t.key(.{ .press, .key_x, .{} }));
+    try t.expectOutput("x");
+    try testing.expectEqual(InputEffect.ignored, try t.key(.{ .release, .key_x, .{} }));
+    try t.expectOutput("");
+
+    // A binding is performed for a press and for each repeat, and consumes
+    // the key with its release.
+    try testing.expectEqual(InputEffect.consumed, try t.key(.{ .press, .key_a, K.ctrl }));
+    try testing.expectEqual(InputEffect.consumed, try t.key(.{ .repeat, .key_a, K.ctrl }));
+    try t.expectOutput("AA");
+    try testing.expectEqual(InputEffect.consumed, try t.key(.{ .release, .key_a, K.ctrl }));
+    try t.expectOutput("");
+
+    // An unconsumed binding is performed, and its key is written too.
+    try testing.expectEqual(InputEffect.consumed, try t.key(.{ .press, .key_b, K.ctrl }));
+    try t.expectOutput("B\x02");
+
+    // A performable binding that cannot be performed, here a copy without
+    // a selection, leaves its key to the program.
+    try testing.expectEqual(InputEffect.consumed, try t.key(.{ .press, .key_c, K.ctrl }));
+    try t.expectOutput("\x03");
+
+    // An ignored key is not written, and the runtime is told so, for its
+    // release as well.
+    try testing.expectEqual(InputEffect.ignored, try t.key(.{ .press, .key_d, K.ctrl }));
+    try testing.expectEqual(InputEffect.ignored, try t.key(.{ .release, .key_d, K.ctrl }));
+    try t.expectOutput("");
+}
+
+test "keyCallback holds the keys of a key sequence until the sequence ends" {
+    if (comptime !KeyCallbackTest.supported) return error.SkipZigTest;
+    const testing = std.testing;
+    const K = KeyCallbackTest;
+    const leader = [_]K.Event{ .{ .press, .key_a, K.ctrl }, .{ .release, .key_a, K.ctrl } };
+    {
+        var t: K = undefined;
+        try t.init(&.{ "ctrl+a>n=text:N", "ctrl+a>f2=end_key_sequence" });
+        defer t.deinit();
+        const surface = t.surface;
+        var flushes = surface.keySequenceFlushes();
+
+        // The leader is held, not written.
+        try testing.expectEqual(InputEffect.consumed, try t.key(leader[0]));
+        try testing.expect(surface.keySequencePending());
+        try testing.expectEqual(InputEffect.consumed, try t.key(leader[1]));
+        // A modifier key does not end the sequence, so that a sequence can
+        // go on with another modified key.
+        try t.send(&.{ .{ .press, .shift_left, .{ .shift = true } }, .{ .release, .shift_left, .{} } });
+        try testing.expect(surface.keySequencePending());
+        try t.expectOutput("");
+
+        // The binding that completes the sequence drops the leader.
+        try testing.expectEqual(InputEffect.consumed, try t.key(.{ .press, .key_n, .{} }));
+        try testing.expect(!surface.keySequencePending());
+        try testing.expectEqual(InputEffect.consumed, try t.key(.{ .release, .key_n, .{} }));
+        try t.expectOutput("N");
+        try testing.expectEqual(flushes, surface.keySequenceFlushes());
+
+        // A key outside the sequence writes the leader first, as if it
+        // were unbound, and a runtime that holds input of its own for the
+        // sequence can tell.
+        try t.send(&leader);
+        try testing.expectEqual(InputEffect.consumed, try t.key(.{ .press, .key_x, .{} }));
+        try testing.expect(!surface.keySequencePending());
+        try t.expectOutput("\x01x");
+        flushes +%= 1;
+        try testing.expectEqual(flushes, surface.keySequenceFlushes());
+
+        // end_key_sequence writes the leader too, without its own key.
+        try t.send(&leader);
+        try testing.expectEqual(InputEffect.consumed, try t.key(.{ .press, .f2, .{} }));
+        try testing.expect(!surface.keySequencePending());
+        try t.expectOutput("\x01");
+        flushes +%= 1;
+        try testing.expectEqual(flushes, surface.keySequenceFlushes());
+
+        // Outside a sequence, that key is the program's.
+        try t.send(&.{ .{ .release, .key_n, .{} }, .{ .press, .key_n, .{} } });
+        try t.expectOutput("n");
+    }
+    {
+        // With a catch-all ignore, a key outside the sequence drops the
+        // sequence and is dropped itself.
+        var t: K = undefined;
+        try t.init(&.{ "ctrl+a>n=text:N", "catch_all=ignore" });
+        defer t.deinit();
+        const flushes = t.surface.keySequenceFlushes();
+        try t.send(&leader);
+        try testing.expectEqual(InputEffect.ignored, try t.key(.{ .press, .key_x, .{} }));
+        try testing.expect(!t.surface.keySequencePending());
+        try t.expectOutput("");
+        try testing.expectEqual(flushes, t.surface.keySequenceFlushes());
+    }
+}
+
+test "keyCallback reports a key's release only when the program received its press" {
+    if (comptime !KeyCallbackTest.supported) return error.SkipZigTest;
+    const K = KeyCallbackTest;
+    // Ctrl+A, the leader. Written out, its press is "\x1b[97;5u" and its
+    // release "\x1b[97;5:3u".
+    const leader = [_]K.Event{ .{ .press, .key_a, K.ctrl }, .{ .release, .key_a, K.ctrl } };
+    const Case = struct { keybinds: []const []const u8, events: []const K.Event, expected: []const u8 };
+    for ([_]Case{
+        // An unbound key: its press, then its release.
+        .{
+            .keybinds = &.{},
+            .events = &.{ .{ .press, .key_x, .{} }, .{ .release, .key_x, .{} } },
+            .expected = "x\x1b[120;1:3u",
+        },
+        // A binding consumes its key's release, even when the modifiers
+        // are released first.
+        .{
+            .keybinds = &.{"ctrl+shift+v=text:V"},
+            .events = &.{ .{ .press, .key_v, .{ .ctrl = true, .shift = true } }, .{ .release, .key_v, .{} } },
+            .expected = "V",
+        },
+        // The next press of that key is the program's again, with its
+        // release.
+        .{
+            .keybinds = &.{"ctrl+shift+v=text:V"},
+            .events = &.{
+                .{ .press, .key_v, .{ .ctrl = true, .shift = true } }, .{ .release, .key_v, .{} },
+                .{ .press, .key_v, .{} },                              .{ .release, .key_v, .{} },
+            },
+            .expected = "Vv\x1b[118;1:3u",
+        },
+        // An ignored key's release is ignored as well.
+        .{
+            .keybinds = &.{"ctrl+b=ignore"},
+            .events = &.{ .{ .press, .key_b, K.ctrl }, .{ .release, .key_b, K.ctrl } },
+            .expected = "",
+        },
+        // A key outside a sequence writes the leader first: its press,
+        // then its release.
+        .{
+            .keybinds = &.{"ctrl+a>k=text:K"},
+            .events = &(leader ++ [_]K.Event{ .{ .press, .key_x, .{} }, .{ .release, .key_x, .{} } }),
+            .expected = "\x1b[97;5u\x1b[97;5:3ux\x1b[120;1:3u",
+        },
+        // A leader still held is released after its press was written.
+        .{
+            .keybinds = &.{"ctrl+a>k=text:K"},
+            .events = &.{
+                .{ .press, .key_a, K.ctrl }, .{ .press, .key_x, .{} },
+                .{ .release, .key_a, .{} },  .{ .release, .key_x, .{} },
+            },
+            .expected = "\x1b[97;5ux\x1b[97;1:3u\x1b[120;1:3u",
+        },
+        // A binding that completes the sequence consumes the leader's
+        // release, even when the leader is released afterwards.
+        .{
+            .keybinds = &.{"ctrl+a>k=text:K"},
+            .events = &.{
+                .{ .press, .key_a, K.ctrl }, .{ .press, .key_k, .{} },
+                .{ .release, .key_a, .{} },  .{ .release, .key_k, .{} },
+            },
+            .expected = "K",
+        },
+        // So does a sequence that ends in ignore.
+        .{
+            .keybinds = &.{"ctrl+a>n=ignore"},
+            .events = &(leader ++ [_]K.Event{ .{ .press, .key_n, .{} }, .{ .release, .key_n, .{} } }),
+            .expected = "",
+        },
+        // A catch-all ignore drops a sequence and the key that left it.
+        .{
+            .keybinds = &.{ "ctrl+a>k=text:K", "catch_all=ignore" },
+            .events = &(leader ++ [_]K.Event{ .{ .press, .key_x, .{} }, .{ .release, .key_x, .{} } }),
+            .expected = "",
+        },
+    }, 0..) |case, index| {
+        errdefer std.debug.print("failing case: {d}\n", .{index});
+        var t: K = undefined;
+        try t.init(case.keybinds);
+        defer t.deinit();
+        t.reportReleases();
+        try t.send(case.events);
+        try t.expectOutput(case.expected);
+    }
+}
+
+test "keyCallback closes the surface for a key written after its program exited" {
+    if (comptime !KeyCallbackTest.supported) return error.SkipZigTest;
+    const testing = std.testing;
+    const K = KeyCallbackTest;
+    var t: K = undefined;
+    try t.init(&.{});
+    defer t.deinit();
+    // As with wait-after-command, which keeps the surface open.
+    t.surface.child_exited = true;
+
+    // A key that encodes to nothing, here a release and a modifier, leaves
+    // the surface open.
+    try testing.expectEqual(InputEffect.ignored, try t.key(.{ .release, .enter, .{} }));
+    try testing.expectEqual(InputEffect.ignored, try t.key(.{ .press, .shift_left, .{ .shift = true } }));
+    if (comptime !K.win32) try testing.expectEqual(@as(usize, 0), t.rt_surface.close_requests);
+
+    // Any other key-down asks the runtime to close it and is not written.
+    try testing.expectEqual(InputEffect.closed, try t.key(.{ .press, .key_x, .{} }));
+    if (comptime !K.win32) try testing.expectEqual(@as(usize, 1), t.rt_surface.close_requests);
+    try t.expectOutput("");
+}
+
 test "Mouse.click_state holds every button" {
     var mouse: Mouse = .{};
     inline for (@typeInfo(input.MouseButton).@"enum".field_values) |value| {
