@@ -2318,6 +2318,19 @@ pub fn surfaceWndProc(
         else => {},
     };
 
+    if (!is_surface_window) switch (msg) {
+        w32.WM_LBUTTONDOWN,
+        w32.WM_LBUTTONUP,
+        w32.WM_RBUTTONDOWN,
+        w32.WM_RBUTTONUP,
+        w32.WM_MBUTTONDOWN,
+        w32.WM_MBUTTONUP,
+        w32.WM_XBUTTONDOWN,
+        w32.WM_XBUTTONUP,
+        => return popupMouseButton(surface, hwnd, msg, lparam),
+        else => {},
+    };
+
     switch (msg) {
         Surface.WM_OPAQUE_PRESENTATION_FALLBACK => {
             if (is_surface_window) surface.completeOpaquePresentationFallback();
@@ -2524,11 +2537,6 @@ pub fn surfaceWndProc(
         },
 
         w32.WM_LBUTTONDOWN => {
-            if (is_palette_popup) {
-                const y: i32 = @intCast(@as(i16, @truncate((lparam >> 16) & 0xFFFF)));
-                surface.clickPalette(hwnd, y);
-                return 0;
-            }
             // Take keyboard focus on click. WS_CHILD windows don't
             // auto-focus the way top-level windows do, so without this
             // an active sibling popup edit (tab rename, search, palette)
@@ -2677,6 +2685,28 @@ pub fn surfaceWndProc(
 
         else => return w32.DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+/// A mouse button message on the search bar or the command palette. They
+/// share the terminal's window class, but a click on them is not one in the
+/// pane: the core would take the popup's client position for a cell near the
+/// pane's top left, and the press would take the pane's pointer capture.
+/// The search bar's padding and its match count, a STATIC control that is
+/// transparent to clicks, send theirs here.
+fn popupMouseButton(surface: *Surface, hwnd: w32.HWND, msg: u32, lparam: isize) isize {
+    switch (msg) {
+        w32.WM_LBUTTONDOWN => if (surface.palette_hwnd == hwnd) {
+            const y: i32 = @intCast(@as(i16, @truncate((lparam >> 16) & 0xFFFF)));
+            surface.clickPalette(hwnd, y);
+        } else if (surface.search_edit) |edit| {
+            // Focus on the popup itself would end the search (EN_KILLFOCUS),
+            // so keep it in the search box.
+            _ = w32.SetFocus(edit);
+        },
+        else => {},
+    }
+    // TRUE for an X button: handled, so DefWindowProc sends no WM_APPCOMMAND.
+    return if (msg == w32.WM_XBUTTONDOWN or msg == w32.WM_XBUTTONUP) 1 else 0;
 }
 
 /// A terminal HWND that no live Surface owns. A released pane keeps its
