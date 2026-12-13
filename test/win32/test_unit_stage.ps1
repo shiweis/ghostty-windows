@@ -69,6 +69,7 @@ try {
     Write-Fixture (Join-Path $repo 'src\terminal\snapshot\testdata\screen.txt') 'snapshot'
     Write-Fixture (Join-Path $repo 'src\font\sprite\testdata\sprite.png') 'sprite'
     Write-Fixture (Join-Path $repo 'src\font\testdata\font.ttf') 'font'
+    Write-Fixture (Join-Path $repo 'test\fuzz-libghostty\corpus\stream-cmin\input') 'corpus'
     Write-Fixture (Join-Path $runtime 'conpty.dll') 'console library'
     Write-Fixture (Join-Path $runtime 'OpenConsole.exe') 'console host'
     Write-Fixture ([System.IO.Path]::ChangeExtension($fakeTests, '.pdb')) 'program database'
@@ -77,7 +78,7 @@ try {
     # which arguments, and exits with a status the runner must pass on.
     Write-Fixture $fakeTests (@(
         '@echo off',
-        'for %%f in (conpty.dll OpenConsole.exe ghostty-test.pdb src\terminal\snapshot\testdata\screen.txt src\font\sprite\testdata\sprite.png src\font\testdata\font.ttf) do if not exist %%f exit /b 9',
+        'for %%f in (conpty.dll OpenConsole.exe ghostty-test.pdb src\terminal\snapshot\testdata\screen.txt src\font\sprite\testdata\sprite.png src\font\testdata\font.ttf test\fuzz-libghostty\corpus\stream-cmin\input) do if not exist %%f exit /b 9',
         '> "%~1" echo %CD%',
         '>> "%~1" echo %*',
         '>> "%~1" echo [%~2]',
