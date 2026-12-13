@@ -3997,6 +3997,64 @@ test "a pane that lost the pointer capture releases the buttons no longer held" 
     try testing.expectEqualStrings("", try pane.output(arena.allocator()));
 }
 
+test "clicks on the search bar and the command palette do not reach the pane" {
+    const testing = std.testing;
+    const wide = std.unicode.utf8ToUtf16LeStringLiteral;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const pane = try testing.allocator.create(MouseTestPane);
+    defer testing.allocator.destroy(pane);
+    try pane.init();
+    defer pane.deinit();
+    const surface = &pane.surface;
+    const screen = surface.core_surface.io.terminal.screens.active;
+    try screen.select(terminal.Selection.init(
+        screen.pages.pin(.{ .active = .{ .x = 0, .y = 0 } }).?,
+        screen.pages.pin(.{ .active = .{ .x = 3, .y = 0 } }).?,
+        false,
+    ));
+    const selection = screen.selection.?;
+
+    // Stands in for the popup: a message-only window that routes to the
+    // pane the way the popups do. Neither has an edit box or a list here.
+    const popup = w32.CreateWindowExW(0, wide("STATIC"), wide(""), 0, 0, 0, 0, 0, w32.HWND_MESSAGE, null, null, null) orelse
+        return error.Win32Error;
+    defer _ = w32.DestroyWindow(popup);
+    _ = w32.SetWindowLongPtrW(popup, w32.GWLP_USERDATA, @bitCast(@intFromPtr(surface)));
+
+    // Each button, at the popup's top left: near the pane's first cell.
+    const messages = [_][2]u32{
+        .{ w32.WM_LBUTTONDOWN, w32.WM_LBUTTONUP },
+        .{ w32.WM_RBUTTONDOWN, w32.WM_RBUTTONUP },
+        .{ w32.WM_MBUTTONDOWN, w32.WM_MBUTTONUP },
+        .{ w32.WM_XBUTTONDOWN, w32.WM_XBUTTONUP },
+    };
+    const lparam: isize = (5 << 16) | 5;
+    for ([_]bool{ true, false }) |search| {
+        errdefer std.debug.print("failing on the {s}\n", .{if (search) "search bar" else "command palette"});
+        surface.search_hwnd = if (search) popup else null;
+        surface.palette_hwnd = if (search) null else popup;
+        defer {
+            surface.search_hwnd = null;
+            surface.palette_hwnd = null;
+        }
+        for ([_]bool{ true, false }) |reporting| {
+            if (reporting) pane.reportClicks() else surface.core_surface.io.terminal.flags.mouse_event = .none;
+            // Without mouse reporting, the core shows its context menu for
+            // an unconsumed right press, so only the left button is clicked.
+            const clicks: []const [2]u32 = if (reporting) &messages else messages[0..1];
+            for (clicks) |pair| {
+                const xbutton: usize = if (pair[0] == w32.WM_XBUTTONDOWN) w32.XBUTTON1 << 16 else 0;
+                for (pair) |msg| _ = App.surfaceWndProc(popup, msg, xbutton, lparam);
+            }
+            try testing.expectEqualStrings("", try pane.output(arena.allocator()));
+            try testing.expectEqualDeep(selection, screen.selection.?);
+            try testing.expectEqual(@as(u3, 0), surface.mouse_button_mask);
+            try testing.expectEqual(@as(?apprt.CursorPos, null), surface.cursor_pos);
+        }
+    }
+}
+
 /// Handle WM_IME_STARTCOMPOSITION — an IME composition session has begun.
 /// Position the candidate window near the terminal cursor and let Windows
 /// show its default composition UI.

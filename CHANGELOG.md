@@ -51,6 +51,11 @@ the underlying upstream commit when known.
   movement, for example when a window appears or resizes under it. (#40)
 - Release a mouse button whose button-up a paste confirmation took, so the
   selection and drag reports stop following the pointer. (#39)
+- Keep clicks on the search bar outside its text box, and right, middle and
+  side-button clicks on the command palette, out of the terminal. They no
+  longer start a selection or send a mouse report near the top-left cell,
+  and a click on the search bar's padding or match count keeps the search
+  open. (#50)
 - Report a key release under the kitty keyboard protocol only when the
   program received the key's press, including the keys of a key sequence and
   keys that an `ignore` binding drops. (#42)
