@@ -41,17 +41,23 @@ class WindowsPackage(unittest.TestCase):
         self.commands = Path(self.temp.name) / "commands"
         self.commands.mkdir()
         self.log = Path(self.temp.name) / "powershell-arguments"
+        self.build_log = Path(self.temp.name) / "build-arguments"
         for name, contents in {
-            "bash": "#!/bin/sh\nexit 0\n",
+            "bash": '#!/bin/sh\nprintf "%s\\n" "$@" > "$PACKAGE_TEST_BUILD_LOG"\n',
             # Stand-in for package.ps1: record the arguments, leave a file
-            # where the ZIP goes and report the version.
+            # where the ZIP goes and report the version the way Windows
+            # PowerShell does, after other output and with CRLF line ends.
             "powershell.exe": (
                 "#!/bin/sh\n"
                 'printf "%s\\n" "$@" > "$PACKAGE_TEST_LOG"\n'
+                'if [ -n "$PACKAGE_TEST_FAILURE" ]; then\n'
+                '    echo "$PACKAGE_TEST_FAILURE" >&2\n'
+                "    exit 1\n"
+                "fi\n"
                 'if [ -n "$PACKAGE_TEST_VERSION" ]; then\n'
                 '    : > "$PACKAGE_TEST_OUT/ghostty-windows-x64-$PACKAGE_TEST_VERSION.zip"\n'
                 "fi\n"
-                'printf "%s\\n" "$PACKAGE_TEST_VERSION"\n'
+                'printf "host output\\r\\n%s\\r\\n" "$PACKAGE_TEST_VERSION"\n'
             ),
             "wslpath": '#!/bin/sh\nprintf "%s\\n" "$2"\n',
         }.items():
@@ -60,7 +66,8 @@ class WindowsPackage(unittest.TestCase):
             path.chmod(0o755)
         self.env = dict(os.environ, PATH=str(self.commands) + os.pathsep + os.environ["PATH"],
                         PACKAGE_TEST_VERSION="1.4.0-dev+abc1234",
-                        PACKAGE_TEST_LOG=str(self.log), PACKAGE_TEST_OUT=str(self.scripts))
+                        PACKAGE_TEST_LOG=str(self.log), PACKAGE_TEST_OUT=str(self.scripts),
+                        PACKAGE_TEST_BUILD_LOG=str(self.build_log), PACKAGE_TEST_FAILURE="")
         self.git("init", "--quiet")
         self.git("add", ".")
         self.git("commit", "--quiet", "-m", "fixture")
@@ -88,7 +95,9 @@ class WindowsPackage(unittest.TestCase):
         self.assertEqual(self.logged_argument("-Commit"), self.git("rev-parse", "HEAD").stdout.strip())
         self.assertNotIn("-ExpectedVersion", self.log.read_text().splitlines())
         self.assertIn("ghostty-windows-x64-1.4.0-dev+abc1234.zip", result.stdout)
-        self.assertFalse((self.scripts / "_stage").exists())
+        self.assertEqual([path.name for path in self.scripts.glob("*.zip")],
+                         ["ghostty-windows-x64-1.4.0-dev+abc1234.zip"])
+        self.assertIn("-Doptimize=fast", self.build_log.read_text().splitlines())
 
     def test_candidate_expects_the_version_with_the_commit(self):
         short = self.git("rev-parse", "--short", "HEAD").stdout.strip()
@@ -96,6 +105,7 @@ class WindowsPackage(unittest.TestCase):
         result = self.package("--candidate", "1.5.0-rc.1")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.logged_argument("-ExpectedVersion"), f"1.5.0-rc.1+{short}")
+        self.assertIn(f"-Dversion-string=1.5.0-rc.1+{short}", self.build_log.read_text().splitlines())
 
     def test_missing_resources_fail_before_producing_zip(self):
         for name in self.files:
@@ -118,6 +128,13 @@ class WindowsPackage(unittest.TestCase):
         self.assertIn("semantic executable version", result.stderr)
         self.assertFalse(list(self.scripts.glob("*.zip")))
 
+    def test_packaging_failure_stops_the_wrapper_and_shows_the_error(self):
+        self.env["PACKAGE_TEST_FAILURE"] = "refused by package.ps1"
+        result = self.package()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("refused by package.ps1", result.stderr)
+        self.assertNotIn("Package created", result.stdout)
+
     def test_release_requires_exact_annotated_tag_and_clean_tree(self):
         result = self.package("--release")
         self.assertNotEqual(result.returncode, 0)
@@ -135,6 +152,8 @@ class WindowsPackage(unittest.TestCase):
 
     def test_release_rejects_wrong_binary_version_and_packages_matching_version(self):
         self.git("tag", "-a", "win-v1.4.0", "-m", "fixture release")
+        # package.ps1 refuses a mismatch before it writes anything, which
+        # test_package.ps1 covers. This is the wrapper's own second check.
         result = self.package("--release")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("does not match release tag", result.stderr)

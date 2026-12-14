@@ -8,7 +8,8 @@
 #   ./dist/windows/package.sh --release    # exact, clean annotated win-vX.Y.Z
 #
 # Output: dist/windows/ghostty-windows-x64-<version>.zip, with SHA256SUMS.txt
-# and update.json beside it. Published releases are built by CI; this is for
+# and update.json beside it. Both describe only the latest ZIP and are not
+# for publishing: published releases are built by CI, and this script is for
 # local builds and release candidates.
 
 set -euo pipefail
