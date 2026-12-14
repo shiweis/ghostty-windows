@@ -27,7 +27,7 @@ pub const repository = "shiweis/ghostwin";
 test "the product name does not carry the upstream mark" {
     const testing = std.testing;
     inline for (.{ name, exe_name, repository }) |value| {
-        try testing.expect(std.ascii.indexOfIgnoreCase(value, "ghostty") == null);
+        try testing.expect(std.ascii.findIgnoreCase(value, "ghostty") == null);
     }
     try testing.expectEqual(name.len, name_w.len);
 }
