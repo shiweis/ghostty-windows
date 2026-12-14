@@ -18,8 +18,9 @@ param(
     [string]$BuildDir = '',
     [Parameter(Mandatory = $true)][string]$OutDir,
     [ValidateSet('all', 'stage', 'pack', 'manifest')][string]$Stage = 'all',
-    # Holds the staged files between stages. The default is a temporary
-    # directory that is removed afterwards, so it only suits -Stage all.
+    # Holds the staged files between stages; use a local Windows directory.
+    # The default is a temporary directory that is removed afterwards, so it
+    # only suits -Stage all.
     [string]$WorkDir = '',
     # Name part of the published files: a version, or `tip`. Defaults to the
     # executable's version.
@@ -36,10 +37,16 @@ $ErrorActionPreference = 'Stop'
 $verify = Join-Path $PSScriptRoot 'verify-build.ps1'
 $utf8 = New-Object System.Text.UTF8Encoding $false
 
+# Checked before anything is written, so a run cannot leave a ZIP without its manifest.
+if (($Stage -in 'all', 'manifest') -and ($Commit -cnotmatch '^[0-9a-f]{40}$')) {
+    throw "-Commit must be a full lower-case commit hash for the manifest step, not '$Commit'."
+}
+
 $ownsWorkDir = -not $WorkDir
 if ($ownsWorkDir) {
     if ($Stage -ne 'all') { throw '-WorkDir is required when running a single stage.' }
-    # Always local: the checkout may be a WSL path, where archives cannot be written.
+    # A local directory: the checkout may be a WSL path, and the archive is
+    # written here before it is copied to -OutDir.
     $WorkDir = Join-Path ([System.IO.Path]::GetTempPath()) ('ghostty-package-' + [guid]::NewGuid().ToString('N'))
 }
 New-Item -ItemType Directory -Force -Path $WorkDir, $OutDir | Out-Null
@@ -108,7 +115,6 @@ function Invoke-Pack {
 }
 
 function Invoke-Manifest {
-    if ($Commit -notmatch '^[0-9a-f]{40}$') { throw "-Commit must be a full commit hash for the manifest step, not '$Commit'." }
     $channel = Get-ReleaseChannel $version
     $releaseTag = if ($Tag) { $Tag } elseif ($channel -eq 'tip') { 'tip' } else { "win-v$version" }
     $published = if ($PublishedAt) { $PublishedAt } else {
@@ -141,11 +147,18 @@ try {
         if ($ExpectedVersion -and $version -cne $ExpectedVersion) {
             throw "Staged version $version does not match expected version $ExpectedVersion."
         }
+        # `tip` and `dev` are names. Anything that looks like a version must
+        # be the executable's, or the file name and update.json would disagree.
+        if ($AssetVersion -match '^\d+\.\d+\.\d+' -and $AssetVersion -cne $version) {
+            throw "-AssetVersion $AssetVersion names a version other than the executable's, $version."
+        }
         $zipName = 'ghostty-windows-x64-{0}.zip' -f $(if ($AssetVersion) { $AssetVersion } else { $version })
         if ($Stage -in 'all', 'pack') { Invoke-Pack }
         if ($Stage -in 'all', 'manifest') { Invoke-Manifest }
     }
     Write-Output $version
 } finally {
-    if ($ownsWorkDir -and (Test-Path -LiteralPath $WorkDir)) { Remove-Item -LiteralPath $WorkDir -Recurse -Force }
+    if ($ownsWorkDir -and (Test-Path -LiteralPath $WorkDir)) {
+        Remove-Item -LiteralPath $WorkDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }

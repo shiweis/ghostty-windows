@@ -94,6 +94,10 @@ try {
         if ($entries -cnotcontains "ghostty/$expected") { throw "ZIP is missing $expected" }
     }
     if (-not ($entries | Where-Object { $_.StartsWith('ghostty/share/ghostty/themes/') })) { throw 'ZIP has no themes.' }
+    $terminfo = @($entries | Where-Object { $_.StartsWith('ghostty/share/terminfo/') })
+    if ($terminfo.Count -ne 1 -or $terminfo[0] -cne 'ghostty/share/terminfo/ghostty.terminfo') {
+        throw 'ZIP has terminfo entries other than the source file.'
+    }
     if (-not $readme.Contains($version)) { throw 'README.txt does not name the version.' }
 
     $channel = Get-ReleaseChannel $version
@@ -125,13 +129,33 @@ try {
     # The release workflow runs the stages one at a time, with signing between them.
     $work = Join-Path $testRoot 'work'
     $stagedOut = Join-Path $testRoot 'staged-out'
-    foreach ($step in 'stage', 'pack', 'manifest') {
-        & $package -BuildDir $BuildDir -OutDir $stagedOut -WorkDir $work -Stage $step -Commit $commit | Out-Null
+    & $package -BuildDir $BuildDir -OutDir $stagedOut -WorkDir $work -Stage stage -Commit $commit | Out-Null
+    # Stand in for signing: `pack` must take the staged files as it finds them.
+    [System.IO.File]::AppendAllText((Join-Path $work 'ghostty\README.txt'), "`nchanged after staging`n")
+    foreach ($step in 'pack', 'manifest') {
+        & $package -OutDir $stagedOut -WorkDir $work -Stage $step -Commit $commit | Out-Null
     }
     $stagedZip = Join-Path $stagedOut "ghostty-windows-x64-$version.zip"
-    $stagedManifest = [System.IO.File]::ReadAllText((Join-Path $stagedOut 'update.json')) | ConvertFrom-Json
+    $stagedRaw = [System.IO.File]::ReadAllText((Join-Path $stagedOut 'update.json'))
+    $stagedManifest = $stagedRaw | ConvertFrom-Json
     if ($stagedManifest.assets.zip.sha256 -cne (Get-FileHash -LiteralPath $stagedZip -Algorithm SHA256).Hash.ToLowerInvariant()) {
         throw 'Staged packaging wrote a manifest that does not match its ZIP.'
+    }
+    if ($stagedRaw -notmatch '"published_at":\s*"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"') {
+        throw 'The default published_at is not a UTC timestamp.'
+    }
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($stagedZip)
+    try {
+        $reader = New-Object System.IO.StreamReader ($archive.GetEntry('ghostty/README.txt').Open())
+        try { $stagedReadme = $reader.ReadToEnd() } finally { $reader.Dispose() }
+    } finally { $archive.Dispose() }
+    if (-not $stagedReadme.Contains('changed after staging')) { throw 'pack did not use the staged files as they were.' }
+
+    & $package -OutDir $stagedOut -WorkDir $work -Stage manifest -Commit $commit -Tag 'win-v9.9.9' | Out-Null
+    $tagged = [System.IO.File]::ReadAllText((Join-Path $stagedOut 'update.json')) | ConvertFrom-Json
+    if ($tagged.notes_url -cne "$releases/tag/win-v9.9.9" -or
+        $tagged.assets.zip.url -cne "$releases/download/win-v9.9.9/ghostty-windows-x64-$version.zip") {
+        throw 'update.json does not use the given tag.'
     }
 
     $rejected = $false
@@ -145,6 +169,20 @@ try {
     catch { $rejected = $_ -match 'does not match expected version' }
     if (-not $rejected -or (Test-Path (Join-Path $rejectedOut '*.zip'))) {
         throw 'A mismatched version was packaged.'
+    }
+
+    $rejected = $false
+    try { & $package -BuildDir $BuildDir -OutDir $rejectedOut -AssetVersion '0.0.1' -Commit $commit | Out-Null }
+    catch { $rejected = $_ -match 'names a version other than' }
+    if (-not $rejected -or (Test-Path (Join-Path $rejectedOut '*.zip'))) {
+        throw 'A mismatched -AssetVersion was packaged.'
+    }
+
+    $rejected = $false
+    try { & $package -BuildDir $BuildDir -OutDir $rejectedOut | Out-Null }
+    catch { $rejected = $_ -match '-Commit must be' }
+    if (-not $rejected -or (Test-Path (Join-Path $rejectedOut '*.zip'))) {
+        throw 'Packaging without -Commit was not rejected up front.'
     }
     Write-Output "PowerShell $($PSVersionTable.PSVersion) package validation checks passed ($version)."
 } finally {
