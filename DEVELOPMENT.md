@@ -166,21 +166,23 @@ Publishing is described under [Releases](#releases).
 
 ## Releases
 
-CI builds every release and publishes tip builds; a stable release is a
-CI-built draft that a maintainer publishes. Nothing is built or attached by
-hand.
+CI builds every release and publishes tip builds. A stable release starts
+with one run of the Windows Promote workflow, which a maintainer starts; a
+tag pushed by hand also works and stops at a draft for a maintainer to
+publish. Nothing is built or attached by hand.
 
 ### Channels
 
-| Channel | Published when                                                              | GitHub release                     |
-| ------- | --------------------------------------------------------------------------- | ---------------------------------- |
-| tip     | Windows CI passes on a push to `main`                                       | One rolling pre-release, tag `tip` |
-| stable  | A maintainer publishes the draft that an annotated `win-vX.Y.Z` tag creates | One release per tag                |
+| Channel | Published when                                                                                   | GitHub release                     |
+| ------- | ------------------------------------------------------------------------------------------------ | ---------------------------------- |
+| tip     | Windows CI passes on a push to `main`                                                            | One rolling pre-release, tag `tip` |
+| stable  | A maintainer runs Windows Promote, or publishes the draft that a pushed `win-vX.Y.Z` tag creates | One release per tag                |
 
 A tip publish is skipped when a push changes only documentation, tests or
 images. Running the Windows CI workflow by hand on `main` publishes even
-then, unless that commit is already the published tip. Do not move the `tip`
-tag or edit that release by hand.
+then, unless that commit is already the published tip. Windows Promote
+starts such a run after it has tagged a release, so that tip moves past the
+new stable version. Do not move the `tip` tag or edit that release by hand.
 
 ### Version numbers
 
@@ -200,39 +202,74 @@ build is based on.
 
 ### When to release
 
-Tag a commit on `main` when all of these hold:
+Promote a commit on `main` when all of these hold:
 
 1. Its tip build, or an earlier tip build that differs from it only by fixes,
    tests and documentation, has been published for at least 7 days. A new
    feature or an upstream merge restarts the 7 days; a fix does not.
 2. No open issue is labelled `priority: P0` or `priority: P1`.
 3. Windows CI passed on the commit.
-4. `CHANGELOG.md` has a `## win-vX.Y.Z — YYYY-MM-DD` section for it.
+4. `CHANGELOG.md` describes it under `## Unreleased`. Those entries become
+   the release's section.
+
+Windows Promote checks rules 2 to 4 and stops when one fails. It cannot tell
+a fix from a feature, so for rule 1 it only warns when the newest change to
+the build was committed less than 7 days ago. It also stops when the new
+version would not be newer than every existing release tag.
 
 Aim for one stable release a month, and skip a month with no user-visible
 change.
 
 ### Procedure
 
-1. Rename `## Unreleased` in `CHANGELOG.md` to `## win-vX.Y.Z — YYYY-MM-DD`,
-   add a new empty `## Unreleased` above it, and update the version fields in
-   `dist/windows/ghostty.rc`. Commit and push to `main`.
-2. When Windows CI has passed on that commit, tag it and push the tag:
+1. On GitHub, open Actions, choose **Windows Promote** and run it on `main`.
+   Pick the version step: `patch` for fixes, `minor` for a feature or an
+   upstream merge. Tick **draft** to read the release before anyone else
+   sees it. From a shell:
 
    ```bash
-   git tag -a win-vX.Y.Z -m "Ghostty for Windows X.Y.Z"
-   git push origin win-vX.Y.Z
+   gh workflow run windows-promote.yml --ref main -f bump=patch
    ```
 
-3. The Windows Release workflow checks the tag and the changelog section,
-   runs Windows CI on the tag and creates a draft release with the ZIP,
-   `SHA256SUMS.txt` and `update.json`.
-4. Read the draft and publish it. Until then no user sees it.
+2. The workflow checks the rules above, moves the `## Unreleased` entries of
+   `CHANGELOG.md` under `## win-vX.Y.Z — YYYY-MM-DD`, updates the version
+   fields in `dist/windows/ghostty.rc`, commits that to `main`, tags the
+   commit and starts the Windows Release workflow on the tag.
+3. Windows Release checks the tag and the changelog section, runs Windows CI
+   on the tag and publishes the release with the ZIP, `SHA256SUMS.txt` and
+   `update.json`. With **draft** ticked it stops at a draft: read it and
+   publish it. Until then no user sees it.
+
+A run of Windows Promote that fails before its last step has changed
+nothing: fix the cause and start a new run. Do not use Re-run, which keeps
+the old commit. If it fails in its last step, "Start the release", the commit
+and the tag are already on `main`; start the release yourself:
+
+```bash
+gh workflow run windows-release.yml --ref win-vX.Y.Z -f draft=false
+```
+
+If Windows Release fails, run its failed jobs again. If the failure is real,
+take the release back before fixing it: delete the draft if there is one and
+the tag (`git push origin :refs/tags/win-vX.Y.Z`), and on `main` move the
+entries of `## win-vX.Y.Z` back under `## Unreleased` and remove that
+heading, together with the fix and its entry. When Windows CI has passed, run
+Windows Promote again with the same version step.
+
+To do the same by hand, make the changes of step 2 yourself, wait for Windows
+CI to pass on that commit, then tag it and push the tag:
+
+```bash
+git tag -a win-vX.Y.Z -m "Ghostty for Windows X.Y.Z"
+git push origin win-vX.Y.Z
+```
+
+A pushed tag always stops at a draft.
 
 ### Hotfixes
 
 Fix a serious bug in stable on `main` first. If `main` then meets the rules
-above apart from the 7 days for that fix, tag `main`. Otherwise create
+above apart from the 7 days for that fix, run Windows Promote. Otherwise create
 `release/X.Y` from the stable tag, cherry-pick the fix, add the changelog
 section, run the Windows CI workflow by hand on the branch, tag the branch, and
 merge the tag back into `main` so that tip versions move past it. Delete the

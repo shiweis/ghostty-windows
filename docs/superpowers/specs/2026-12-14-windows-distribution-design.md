@@ -255,7 +255,8 @@ progress.
 
 ### Stable publishing
 
-A new workflow, `windows-release.yml`, runs when a `win-v*` tag is pushed.
+A new workflow, `windows-release.yml`, runs when a `win-v*` tag is pushed,
+or when `windows-promote.yml` starts it on a tag (see below).
 
 1. Check that the tag is annotated, matches `win-vX.Y.Z`, and that
    `CHANGELOG.md` has its section.
@@ -270,14 +271,36 @@ A new workflow, `windows-release.yml`, runs when a `win-v*` tag is pushed.
    and run `manifest`. Either way, nothing is compiled a second time.
 4. Attest the final files.
 5. Create a **draft** release. The notes are the tag's `CHANGELOG.md`
-   section.
+   section. When every file is attached, publish it, unless the run was
+   asked to stop at the draft.
 
-A maintainer reads the draft and publishes it. Publishing stays a
-maintainer action, and because drafts are invisible to
-`releases/latest`, no client sees a release before that.
+A pushed tag always stops at the draft: a maintainer reads it and publishes
+it. Because drafts are invisible to `releases/latest`, no client sees a
+release before it is complete.
 
-The release procedure becomes: rename the changelog heading, push, tag,
-push the tag, review the draft, publish. The hand-built ZIP and
+A second workflow, `windows-promote.yml`, does the manual part in one step.
+A maintainer runs it on `main` and picks `patch`, `minor` or `major`. It:
+
+1. Works out the next version from the last `win-v` tag, and stops if it
+   would not be newer than every existing release tag.
+2. Stops unless `CHANGELOG.md` has entries under `Unreleased`, no issue
+   labelled `priority: P0` or `priority: P1` is open, and Windows CI has
+   passed on the commit. It warns, without stopping, when the newest change
+   to the build was committed less than 7 days ago, since it cannot tell a
+   fix from a feature.
+3. Moves the `Unreleased` entries under the release heading, updates the
+   version fields in `ghostty.rc`, commits, tags, and pushes the commit and
+   the tag together.
+4. Starts `windows-release.yml` on the tag, and Windows CI on `main` so that
+   tip moves past the new release. A push made with a workflow's token
+   starts no workflow by itself, which is why these are started explicitly.
+
+Starting a release stays a maintainer decision. A release on a schedule was
+considered and left out: it would have to choose the version and judge
+readiness without a person, and once releases are signed (phase 3) each one
+needs a manual approval anyway.
+
+The release procedure becomes: run Windows Promote. The hand-built ZIP and
 `gh release create` steps go away.
 
 ### Provenance

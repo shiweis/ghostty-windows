@@ -1,0 +1,160 @@
+# Promote the newest commit on main to a stable release, in one step.
+#
+# Run it by hand on main and choose the version step. It checks the release
+# rules, turns the Unreleased section of CHANGELOG.md into the release's
+# section, updates the version resource, commits that to main, tags the
+# commit and starts windows-release.yml on the tag. That workflow builds,
+# tests and publishes the release, or leaves a draft when asked to.
+#
+# Pushing an annotated win-vX.Y.Z tag by hand still works and never needs
+# this workflow. The release policy is in DEVELOPMENT.md under "Releases".
+name: Windows Promote
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version step: patch for fixes, minor for a feature or an upstream merge"
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      draft:
+        description: Stop at a draft release instead of publishing it
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-promote
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Promote main to stable
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # Push the release commit and tag.
+      contents: write
+      # Read the Windows CI runs and start the release workflow.
+      actions: write
+      # Look for open P0 and P1 issues.
+      issues: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          # For the last stable tag and the commits since.
+          fetch-depth: 0
+
+      # The rules in DEVELOPMENT.md. Three are checked here. The fourth, 7
+      # days on tip unless the newest change is a fix, needs a person to
+      # say what a fix is, so it is a warning, and it goes by commit date.
+      - name: Check the release rules
+        id: rules
+        shell: pwsh
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          . ./dist/windows/release-lib.ps1
+          if ($env:GITHUB_REF -cne 'refs/heads/main') { throw 'Run Windows Promote on main.' }
+
+          $last = git describe --tags --abbrev=0 --match 'win-v[0-9]*'
+          if ($LASTEXITCODE -ne 0) { throw 'Found no win-v tag to count from.' }
+          if ([int](git rev-list --count "$last..HEAD") -eq 0) { throw "$last is already the newest commit on main." }
+          $version = Get-NextReleaseVersion -LastTag $last -Bump $env:BUMP
+          $tag = "win-v$version"
+          git ls-remote --exit-code --tags origin "refs/tags/$tag" *> $null
+          if ($LASTEXITCODE -eq 0) { throw "$tag already exists." }
+          # A release tag that main does not contain, such as a hotfix that
+          # was not merged back, must not end up newer than this release.
+          $notOlder = @(git tag --list 'win-v[0-9]*' | Where-Object {
+              $_ -cmatch '^win-v[0-9]+\.[0-9]+\.[0-9]+$' -and (Compare-ReleaseVersion $_.Substring(5) $version) -ge 0
+            })
+          if ($notOlder.Count -gt 0) {
+            throw "$tag would not be newer than $($notOlder -join ', '). Merge that release into main first."
+          }
+
+          if (-not (Test-ChangelogEntries (Get-ChangelogSection -Path CHANGELOG.md -Heading Unreleased))) {
+            throw 'CHANGELOG.md has no entries under Unreleased.'
+          }
+
+          $blocking = @()
+          foreach ($label in 'priority: P0', 'priority: P1') {
+            $found = gh issue list --state open --label $label --limit 50 --json number,title --jq '.[] | "#\(.number) \(.title)"'
+            if ($LASTEXITCODE -ne 0) { throw "Could not list the issues labelled $label." }
+            if ($found) { $blocking += @($found) }
+          }
+          if ($blocking) { throw "Open P0 or P1 issues block a release:`n$($blocking -join "`n")" }
+
+          $passed = gh run list --workflow windows-ci.yml --commit $env:GITHUB_SHA --status success --limit 1 --json databaseId --jq length
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read the Windows CI runs.' }
+          if ($passed -ne '1') { throw "Windows CI has not passed on $env:GITHUB_SHA. Wait for its run on main to finish." }
+
+          $newest = $null
+          foreach ($commit in @(git rev-list "$last..HEAD")) {
+            $paths = git diff-tree --no-commit-id --name-only -r -m $commit
+            if (Test-TipRelevantChange @($paths)) { $newest = $commit; break }
+          }
+          if ($newest) {
+            $when = [DateTimeOffset]::Parse((git show -s --format=%cI $newest), [cultureinfo]::InvariantCulture)
+            $days = [math]::Floor(([DateTimeOffset]::UtcNow - $when).TotalDays)
+            if ($days -lt 7) {
+              Write-Host "::warning::The newest change to the build, $($newest.Substring(0, 9)), is $days days old. A release wants 7 days on tip unless that change is a fix."
+            }
+          }
+
+          Write-Host "Promoting $env:GITHUB_SHA to $tag (after $last)."
+          "version=$version" >> $env:GITHUB_OUTPUT
+          $global:LASTEXITCODE = 0
+
+      # One push carries the commit and the tag, so main never has a release
+      # commit without its tag. A push made with the workflow's token starts
+      # no workflow, which is why the next step starts them.
+      - name: Commit and tag the release
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.rules.outputs.version }}
+        run: |
+          . ./dist/windows/release-lib.ps1
+          $version = $env:VERSION
+          $tag = "win-v$version"
+          $today = [DateTime]::UtcNow.ToString('yyyy-MM-dd', [cultureinfo]::InvariantCulture)
+          Set-ChangelogRelease -Path CHANGELOG.md -Tag $tag -Date $today
+          Set-ResourceVersion -Path dist/windows/ghostty.rc -Version $version
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit --quiet -m "Release Ghostty for Windows $version" -- CHANGELOG.md dist/windows/ghostty.rc
+          if ($LASTEXITCODE -ne 0) { throw 'Could not commit the release.' }
+          git tag -a $tag -m "Ghostty for Windows $version"
+          if ($LASTEXITCODE -ne 0) { throw "Could not create $tag." }
+          git push --atomic origin HEAD:refs/heads/main "refs/tags/$tag"
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Could not push the release commit and tag, so nothing was released. If main moved, start a new run of this workflow; Re-run would use the old commit.'
+          }
+
+      - name: Start the release
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.rules.outputs.version }}
+          KEEP_DRAFT: ${{ inputs.draft }}
+        run: |
+          $tag = "win-v$env:VERSION"
+          gh workflow run windows-release.yml --ref $tag -f "draft=$env:KEEP_DRAFT"
+          if ($LASTEXITCODE -ne 0) {
+            throw "$tag is pushed, but the release workflow did not start. Run: gh workflow run windows-release.yml --ref $tag -f draft=$env:KEEP_DRAFT"
+          }
+          # Windows CI on the release commit moves tip past the new release.
+          gh workflow run windows-ci.yml --ref main
+          if ($LASTEXITCODE -ne 0) { Write-Host '::warning::Windows CI did not start on main; tip stays where it was until the next push.' }
+
+          $outcome = if ($env:KEEP_DRAFT -ceq 'true') { 'leaves a draft release to publish by hand' } else { 'publishes the release' }
+          $runs = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/workflows/windows-release.yml"
+          "Tagged ``$tag``. [Windows Release]($runs) now builds and tests it, and $outcome." >> $env:GITHUB_STEP_SUMMARY
+          $global:LASTEXITCODE = 0

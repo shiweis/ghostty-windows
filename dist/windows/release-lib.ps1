@@ -1,6 +1,7 @@
-# Pure helpers for the Windows release workflows. Dot-source this file; it
-# has no side effects. It runs under Windows PowerShell 5.1 and PowerShell 7,
-# on Windows and on the Linux runners.
+# Helpers for the Windows release workflows. Dot-source this file; loading
+# it has no side effects, and only the two Set- functions write a file. It
+# runs under Windows PowerShell 5.1 and PowerShell 7, on Windows and on the
+# Linux runners, so it stays ASCII.
 
 function Get-TipVersion {
     # Turn `git describe --tags --long --match 'win-v[0-9]*'` output into the
@@ -120,4 +121,90 @@ function New-TipReleaseNotes {
         $lines += @('', '## Changes since the last stable release', '', $Unreleased)
     }
     $lines -join "`n"
+}
+
+function Get-NextReleaseVersion {
+    # The version that follows the last stable tag: a patch for fixes, a
+    # minor for a feature or an upstream merge.
+    param(
+        [Parameter(Mandatory = $true)][string]$LastTag,
+        [Parameter(Mandatory = $true)][ValidateSet('patch', 'minor', 'major')][string]$Bump
+    )
+    $match = [regex]::Match($LastTag.Trim(), '^win-v([0-9]+)\.([0-9]+)\.([0-9]+)$')
+    if (-not $match.Success) { throw "Not a release tag: $LastTag" }
+    $major = [long]$match.Groups[1].Value
+    $minor = [long]$match.Groups[2].Value
+    $patch = [long]$match.Groups[3].Value
+    switch ($Bump) {
+        'major' { return '{0}.0.0' -f ($major + 1) }
+        'minor' { return '{0}.{1}.0' -f $major, ($minor + 1) }
+        default { return '{0}.{1}.{2}' -f $major, $minor, ($patch + 1) }
+    }
+}
+
+function Test-ChangelogEntries {
+    # True when a changelog section, as Get-ChangelogSection returns it,
+    # lists at least one entry. Headings alone are nothing to release.
+    param([string]$Section = '')
+    return [bool]($Section -match '(?m)^[ \t]*[-*] ')
+}
+
+function Set-ChangelogRelease {
+    # Turn the `## Unreleased` section of CHANGELOG.md into the section of a
+    # release, and leave an empty `## Unreleased` above it. The file is
+    # written only when every check has passed.
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Tag,
+        [Parameter(Mandatory = $true)][string]$Date
+    )
+    if ($Tag -cnotmatch '^win-v[0-9]+\.[0-9]+\.[0-9]+$') { throw "Not a release tag: $Tag" }
+    if ($Date -cnotmatch '^[0-9]{4}-[0-9]{2}-[0-9]{2}$') { throw "The release date must be YYYY-MM-DD, not $Date" }
+    $full = (Get-Item -LiteralPath $Path).FullName
+    $text = [System.IO.File]::ReadAllText($full)
+    if ($text -match ('(?m)^## ' + [regex]::Escape($Tag) + '(\s|$)')) { throw "CHANGELOG already has a section for $Tag" }
+    # Exactly this heading, once: with anything else the text below would go
+    # to the wrong place. The group holds the carriage return of a CRLF
+    # file, so the new lines end the way the others do.
+    $headings = [regex]::Matches($text, '(?m)^## Unreleased[ \t]*(\r?)$')
+    if ($headings.Count -ne 1) {
+        throw "CHANGELOG needs exactly one plain '## Unreleased' heading, found $($headings.Count)"
+    }
+    if (-not (Test-ChangelogEntries (Get-ChangelogSection -Path $full -Heading 'Unreleased'))) {
+        throw 'CHANGELOG has nothing under Unreleased'
+    }
+    $heading = $headings[0]
+    $return = $heading.Groups[1].Value
+    $eol = $return + "`n"
+    $release = "## Unreleased$eol$eol## $Tag $([char]0x2014) $Date$return"
+    $text = $text.Substring(0, $heading.Index) + $release + $text.Substring($heading.Index + $heading.Length)
+    [System.IO.File]::WriteAllText($full, $text, (New-Object System.Text.UTF8Encoding $false))
+}
+
+function Set-ResourceVersion {
+    # Write a release version into the four fallback values of ghostty.rc.
+    # The build passes the real version in; these values serve the resource
+    # file when it is compiled without the build.
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Version
+    )
+    if ($Version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw "Not a release version: $Version" }
+    $commas = $Version.Replace('.', ',') + ',0'
+    $dots = "$Version.0"
+    $fields = [ordered]@{
+        'FILEVERSION'      = @('(?m)^(FILEVERSION[ \t]+)[0-9]+,[0-9]+,[0-9]+,[0-9]+', ('${1}' + $commas))
+        'PRODUCTVERSION'   = @('(?m)^(PRODUCTVERSION[ \t]+)[0-9]+,[0-9]+,[0-9]+,[0-9]+', ('${1}' + $commas))
+        '"FileVersion"'    = @('(VALUE "FileVersion",[ \t]+")[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(")', ('${1}' + $dots + '${2}'))
+        '"ProductVersion"' = @('(VALUE "ProductVersion",[ \t]+")[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(")', ('${1}' + $dots + '${2}'))
+    }
+    $full = (Get-Item -LiteralPath $Path).FullName
+    $text = [System.IO.File]::ReadAllText($full)
+    foreach ($name in $fields.Keys) {
+        $pattern = [regex]$fields[$name][0]
+        $count = $pattern.Matches($text).Count
+        if ($count -ne 1) { throw "Expected one fallback $name value in $Path, found $count" }
+        $text = $pattern.Replace($text, $fields[$name][1])
+    }
+    [System.IO.File]::WriteAllText($full, $text, (New-Object System.Text.UTF8Encoding $false))
 }

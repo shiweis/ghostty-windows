@@ -78,11 +78,12 @@ the underlying upstream commit when known.
 ### Testing and Development
 
 - Build and publish releases in CI. Every change on `main` that passes
-  Windows CI is published as the rolling `tip` pre-release, and pushing a
-  `win-vX.Y.Z` tag creates a draft release for a maintainer to publish. Each
-  release carries `SHA256SUMS.txt` and an `update.json` manifest, and its
-  files have a build provenance attestation that `gh attestation verify`
-  checks.
+  Windows CI is published as the rolling `tip` pre-release. The Windows
+  Promote workflow turns the newest `main` into a stable release in one
+  step, and a `win-vX.Y.Z` tag pushed by hand still creates a draft for a
+  maintainer to publish. Each release carries `SHA256SUMS.txt` and an
+  `update.json` manifest, and its files have a build provenance attestation
+  that `gh attestation verify` checks.
 - Write ZIP entry names with forward slashes on every packaging host.
 - Fix builds that failed with `PathAlreadyExists` in the theme and ConPTY
   download steps after the Zig cache had been restored from an archive, as
