@@ -83,15 +83,17 @@ function Get-ChangelogSection {
 }
 
 function Test-TipRelevantChange {
-    # False when every changed path is documentation, a test or an image.
-    # Such a change cannot alter the published tip build. Workflow files
-    # count as relevant: they hold the build's flags and the Zig version.
+    # False when every changed path is documentation, a test, an image or
+    # part of the project site. Such a change cannot alter the published tip
+    # build. Workflow files count as relevant: they hold the build's flags
+    # and the Zig version. The site's own workflow builds no binary.
     param([string[]]$Paths = @())
     foreach ($path in $Paths) {
         if (-not $path) { continue }
         $normal = $path.Replace('\', '/')
         if ($normal -like '*.md') { continue }
-        if ($normal -match '^(docs|test|images)/') { continue }
+        if ($normal -match '^(docs|test|images|site)/') { continue }
+        if ($normal -eq '.github/workflows/site.yml') { continue }
         return $true
     }
     return $false
