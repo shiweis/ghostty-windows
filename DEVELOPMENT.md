@@ -193,7 +193,7 @@ upstream:
 - **Major:** reserved for a change that breaks existing configuration.
 
 Tip versions are derived: `X.Y.(Z+1)-tip.N+<commit>`, where `X.Y.Z` is the
-newest `win-v` tag reachable from the commit and `N` is the number of commits
+nearest `win-v` tag reachable from the commit and `N` is the number of commits
 since it. Every tip build is therefore older than the next stable release and
 newer than the last one. `ghostty +version` prints the upstream version the
 build is based on.
@@ -234,8 +234,9 @@ change.
 Fix a serious bug in stable on `main` first. If `main` then meets the rules
 above apart from the 7 days for that fix, tag `main`. Otherwise create
 `release/X.Y` from the stable tag, cherry-pick the fix, add the changelog
-section, tag the branch, and merge the tag back into `main` so that tip
-versions move past it. Delete the branch after the merge.
+section, run the Windows CI workflow by hand on the branch, tag the branch, and
+merge the tag back into `main` so that tip versions move past it. Delete the
+branch after the merge.
 
 ### Checking a download
 
