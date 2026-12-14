@@ -472,3 +472,56 @@ Files most likely to conflict on upstream merges:
   `src/termio/shell_integration.zig`, `src/build/GhosttyExe.zig`,
   `src/build/SharedDeps.zig`, and `.github/workflows/windows-ci.yml`
 
+### Features upstream does not have
+
+Most of this fork implements upstream features for Windows. The features
+below exist only here. Keep such a feature when it is a real quality-of-life
+gain. When an upstream merge brings the same capability with different
+behavior or names, adopt upstream's version and retire the fork's.
+
+Each entry names the code and what users can come to depend on, because a
+binding action or config value in someone's config is what makes a feature
+costly to retire.
+
+- **Merge tabs from the tab overview.** Combines selected tabs into one tab
+  with splits while the sessions keep running.
+  Code: `mergeTabs` in `src/apprt/win32/Window.zig`, selection and buttons in
+  `src/apprt/win32/TabOverview.zig`.
+  Users depend on: the overview buttons only. No action or config option.
+- **`reset_mouse_reporting`.** Clears mouse tracking that an application left
+  behind, keeping the screen and scrollback.
+  Code: `src/input/Binding.zig`, `src/input/command.zig`, `src/Surface.zig`.
+  Users depend on: the binding action name and the **Reset Mouse Reporting**
+  command palette entry.
+- **Mouse tracking reset at the zsh prompt.** The zsh integration turns off
+  leftover mouse tracking before each prompt.
+  Code: `src/shell-integration/zsh/ghostty-integration`.
+  Users depend on: behavior only. The script is shared, so this applies
+  wherever it is sourced, including WSL.
+- **PowerShell shell integration.** Prompt marks, directory and title reports,
+  cursor features and the SSH wrappers for Windows PowerShell 5.1 and
+  PowerShell 7.
+  Code: `src/shell-integration/powershell/`, `setupPowershell` in
+  `src/termio/shell_integration.zig`.
+  Users depend on: the `shell-integration = powershell` config value.
+- **Terminal metadata shared with WSL.** Exports `TERM_PROGRAM`,
+  `TERM_PROGRAM_VERSION`, `GHOSTTY_RESOURCES_DIR` and `GHOSTTY_SHELL_FEATURES`
+  through `WSLENV`.
+  Code: `src/termio/wsl.zig`.
+  Users depend on: those variables inside WSL, for example to source the
+  integration script from `~/.zshrc`.
+
+Add an entry when a change introduces a capability that upstream lacks on
+every platform. A Windows implementation of an upstream feature, such as the
+tab overview itself, the quick terminal or the update check, does not belong
+here.
+
+The list was last checked against upstream `167acf0c4` on December 14, 2026.
+To repeat the check, compare the files that define what users can bind or
+configure, then search `macos/` and `src/apprt/gtk/` for each Windows-only
+UI feature:
+
+```bash
+git diff <upstream-commit> HEAD -- src/input/Binding.zig src/input/command.zig \
+    src/config/Config.zig src/shell-integration
+```

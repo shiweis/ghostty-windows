@@ -5,6 +5,13 @@ the underlying upstream commit when known.
 
 ## Unreleased
 
+### Windows Features
+
+- Merge tabs from the tab overview. Select two or more tabs with Ctrl+click
+  or Shift+click, then choose **Merge side by side** or **Merge stacked** to
+  combine them into one tab with splits. The sessions keep running, and the
+  splits inside each tab keep their sizes. (#53)
+
 ### Windows Fixes
 
 - Paste dropped files as a paste instead of typing them, so their paths

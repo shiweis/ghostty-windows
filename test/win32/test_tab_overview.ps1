@@ -55,6 +55,11 @@ public class OverviewTest {
     public static IntPtr Control(IntPtr h, int id) { return Check(GetDlgItem(Check(h), id)); }
     public static bool Visible(IntPtr h) { return IsWindowVisible(Check(h)); }
     public static bool Enabled(IntPtr h) { return IsWindowEnabled(Check(h)); }
+    public static int[] Rect(IntPtr h) {
+        RECT rect;
+        if (!GetWindowRect(Check(h), out rect)) throw new Exception("GetWindowRect failed");
+        return new int[] { rect.left, rect.top, rect.right, rect.bottom };
+    }
     public static long Message(IntPtr h, uint m, long w, IntPtr l) {
         IntPtr result;
         if (SendMessageTimeout(Check(h), m, new IntPtr(w), l, 3, 2000, out result) == IntPtr.Zero)
@@ -274,10 +279,43 @@ try {
     Wait-For { @(Surfaces).Count -eq 2 } 'whole split tab closes'
     Assert-True (@(Surfaces).Count -eq 2) 'one confirmation closes every split in the selected tab'
 
+    # Merge two tabs from the overview. Both sessions keep running side by
+    # side in one tab, and one confirmation later closes them together.
+    Send-Binding (Active-Surface) 0x78 # F9
+    Wait-For { @(Surfaces).Count -eq 3 } 'create tab to merge'
+    Wait-For { @(Get-ChildItem $taskDir -Filter 'child-*').Count -eq 5 } 'controlled child to merge'
+    Open-Overview
+    Assert-True ((Count) -eq 3) 'overview lists three tabs before merging'
+    $mergeSideBySide = [OverviewTest]::Control($overview, 4)
+    [OverviewTest]::Message($mergeSideBySide, 0x00F5, 0, [IntPtr]::Zero) | Out-Null # BM_CLICK
+    Assert-True ([OverviewTest]::Visible($overview) -and (Count) -eq 3) 'merging needs two selected tabs'
+    [OverviewTest]::Message($list, 0x0185, 0, [IntPtr]-1) | Out-Null # LB_SETSEL: clear all
+    foreach ($item in 1, 2) { [OverviewTest]::Message($list, 0x0185, 1, [IntPtr]$item) | Out-Null }
+    [OverviewTest]::Message($mergeSideBySide, 0x00F5, 0, [IntPtr]::Zero) | Out-Null
+    Wait-For { -not [OverviewTest]::Visible($overview) } 'merge closes the overview'
+    Wait-For {
+        $shown = @([OverviewTest]::Find('GhosttyTerminal', $window, $true))
+        if ($shown.Count -ne 2) { return $false }
+        $left = [OverviewTest]::Rect($shown[0]); $right = [OverviewTest]::Rect($shown[1])
+        if ($left[0] -gt $right[0]) { $left, $right = $right, $left }
+        # Same row, no overlap, and equal widths up to the divider.
+        $left[1] -eq $right[1] -and $left[3] -eq $right[3] -and $left[2] -le $right[0] -and
+            [Math]::Abs(($left[2] - $left[0]) - ($right[2] - $right[0])) -le 16
+    } 'merged sessions side by side in equal halves'
+    Assert-True (@(Surfaces).Count -eq 3 -and @([OverviewTest]::Find('GhosttyWindow', [IntPtr]::Zero, $true)).Count -eq 1) 'merge keeps every session side by side in one window'
+    Open-Overview ([OverviewTest]::Find('GhosttyTerminal', $window, $true)[0])
+    Assert-True ((Count) -eq 2) 'merged tab replaces the selected tabs'
+    Close-Selected $true
+    Wait-For { @(Surfaces).Count -eq 1 } 'merged tab closes'
+    Assert-True (@(Surfaces).Count -eq 1) 'one confirmation closes every session of the merged tab'
+    Send-Binding (Active-Surface) 0x78 # F9
+    Wait-For { @(Surfaces).Count -eq 2 } 'recreate second tab'
+    Wait-For { @(Get-ChildItem $taskDir -Filter 'child-*').Count -eq 6 } 'recreated controlled child'
+
     # Exit an inactive session through its own control file while overview
     # is open. The live result list must shrink without stale selection.
     Open-Overview
-    $selected = [OverviewTest]::Message($list, 0x0188, 0, [IntPtr]::Zero)
+    $selected = [OverviewTest]::Message($list, 0x019F, 0, [IntPtr]::Zero) # LB_GETCARETINDEX: the list is multi-select
     $other = if ($selected -eq 0) { 1 } else { 0 }
     $exitingId = [regex]::Match([OverviewTest]::Text($list, $other), 'Overview-(\d+)').Groups[1].Value
     [IO.File]::WriteAllText((Join-Path $taskDir ('exit-' + $exitingId)), 'exit')

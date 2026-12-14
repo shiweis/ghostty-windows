@@ -520,7 +520,8 @@ pub fn run(self: *App) !void {
                     if (win.tab_overview.handleKey(hwnd, vk)) continue :loop;
                     const ctrl = w32.GetKeyState(@as(i32, w32.VK_CONTROL)) < 0;
                     const shift = w32.GetKeyState(@as(i32, w32.VK_SHIFT)) < 0;
-                    if (ctrl and (shift or !isEditShortcutVk(vk))) {
+                    // A bare modifier press is how ctrl/shift+click starts in the list.
+                    if (ctrl and !isModifierVk(vk) and (shift or !isEditShortcutVk(vk))) {
                         win.tab_overview.hide(true);
                         if (win.getActiveSurface()) |surface|
                             surface.handleKeyEvent(msg.wParam, msg.lParam, .press);
@@ -1807,6 +1808,13 @@ pub fn exportTerminalIo(self: *App, owner: ?w32.HWND, contents: []const u8) bool
 fn isEditShortcutVk(vk: u16) bool {
     return switch (vk) {
         'A', 'C', 'V', 'X', 'Y', 'Z' => true,
+        else => false,
+    };
+}
+
+fn isModifierVk(vk: u16) bool {
+    return switch (vk) {
+        w32.VK_SHIFT, w32.VK_CONTROL, w32.VK_MENU, 0xA0...0xA5 => true,
         else => false,
     };
 }
