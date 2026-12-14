@@ -10,6 +10,7 @@
 # `publish-tip` waits for all of them:
 #
 #   build        Linux    cross-compiles the unit tests and the Debug app
+#   core-tests   Linux    tests the shared key handling without an app runtime
 #   test         Windows  runs the unit tests that `build` uploaded
 #   release      Windows  builds the stripped release natively, checks it
 #                         and packages it
@@ -472,7 +473,7 @@ jobs:
 
   publish-tip:
     name: Publish tip
-    needs: [build, test, release, scripts, fmt]
+    needs: [build, core-tests, test, release, scripts, fmt]
     # Not on a release tag: there github.ref is the tag.
     if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
