@@ -618,8 +618,8 @@ fn dispatchMessage(self: *const App, msg: *const w32.MSG) void {
 /// Whether the message loop passes `msg` to TranslateMessage.
 ///
 /// Skip TranslateMessage for keyboard events on terminal surface
-/// windows: handleKeyEvent (and sendWin32InputEvent in Win32 input
-/// mode) calls ToUnicode directly, and TranslateMessage's internal
+/// windows: handleKeyEvent (and sendWin32InputEventWithNative in Win32
+/// input mode) calls ToUnicode directly, and TranslateMessage's internal
 /// ToUnicodeEx mutates the same per-queue dead-key state — racing
 /// it broke dead-key composition on ABNT2 (`~`+`a` → `~a`). Edit
 /// controls (search, palette, tab rename) still need it.
@@ -2326,9 +2326,27 @@ pub fn surfaceWndProc(
         else => {},
     };
 
+    if (!is_surface_window) switch (msg) {
+        w32.WM_LBUTTONDOWN,
+        w32.WM_LBUTTONUP,
+        w32.WM_RBUTTONDOWN,
+        w32.WM_RBUTTONUP,
+        w32.WM_MBUTTONDOWN,
+        w32.WM_MBUTTONUP,
+        w32.WM_XBUTTONDOWN,
+        w32.WM_XBUTTONUP,
+        => return popupMouseButton(surface, hwnd, msg, lparam),
+        else => {},
+    };
+
     switch (msg) {
         Surface.WM_OPAQUE_PRESENTATION_FALLBACK => {
             if (is_surface_window) surface.completeOpaquePresentationFallback();
+            return 0;
+        },
+        Surface.WM_REPLAY_KEY_MESSAGES => {
+            // Posted when an input event ends that deferred key messages.
+            if (is_surface_window) surface.replayKeyMessages();
             return 0;
         },
         w32.WM_ENTERSIZEMOVE => {
@@ -2450,12 +2468,9 @@ pub fn surfaceWndProc(
         },
 
         w32.WM_SYSCHAR => {
-            // TranslateMessage is skipped for ordinary keys on terminal
-            // surface windows (see App.translatesMessage), so WM_SYSCHAR
-            // only arrives for a Unicode packet injected while Alt is
-            // held, or via PostMessage or another message loop. Forwarding
-            // it to DefWindowProc would treat it as an unmatched menu
-            // accelerator and ring MessageBeep. Consume it unconditionally.
+            // Forwarding it to DefWindowProc would treat it as an unmatched
+            // menu accelerator and ring MessageBeep, so always consume it.
+            surface.handleSysCharEvent(wparam);
             return 0;
         },
 
@@ -2530,11 +2545,6 @@ pub fn surfaceWndProc(
         },
 
         w32.WM_LBUTTONDOWN => {
-            if (is_palette_popup) {
-                const y: i32 = @intCast(@as(i16, @truncate((lparam >> 16) & 0xFFFF)));
-                surface.clickPalette(hwnd, y);
-                return 0;
-            }
             // Take keyboard focus on click. WS_CHILD windows don't
             // auto-focus the way top-level windows do, so without this
             // an active sibling popup edit (tab rename, search, palette)
@@ -2589,13 +2599,18 @@ pub fn surfaceWndProc(
         },
 
         w32.WM_MOUSEWHEEL => {
-            surface.handleMouseWheel(wparam, .vertical);
+            surface.handleMouseWheel(wparam, lparam, .vertical);
             return 0;
         },
 
         w32.WM_MOUSEHWHEEL => {
-            surface.handleMouseWheel(wparam, .horizontal);
+            surface.handleMouseWheel(wparam, lparam, .horizontal);
             return 0;
+        },
+
+        w32.WM_CAPTURECHANGED, w32.WM_CANCELMODE => {
+            if (is_surface_window) surface.handleMouseCaptureLost();
+            return w32.DefWindowProcW(hwnd, msg, wparam, lparam);
         },
 
         w32.WM_DROPFILES => {
@@ -2680,12 +2695,38 @@ pub fn surfaceWndProc(
     }
 }
 
+/// A mouse button message on the search bar or the command palette. They
+/// share the terminal's window class, but a click on them is not one in the
+/// pane: the core would take the popup's client position for a cell near the
+/// pane's top left, and the press would take the pane's pointer capture.
+/// The search bar's padding and its match count, a STATIC control that is
+/// transparent to clicks, send theirs here.
+fn popupMouseButton(surface: *Surface, hwnd: w32.HWND, msg: u32, lparam: isize) isize {
+    switch (msg) {
+        w32.WM_LBUTTONDOWN => if (surface.palette_hwnd == hwnd) {
+            const y: i32 = @intCast(@as(i16, @truncate((lparam >> 16) & 0xFFFF)));
+            surface.clickPalette(hwnd, y);
+        } else if (surface.search_edit) |edit| {
+            // Focus on the popup itself would end the search (EN_KILLFOCUS),
+            // so keep it in the search box.
+            _ = w32.SetFocus(edit);
+        },
+        else => {},
+    }
+    // TRUE for an X button: handled, so DefWindowProc sends no WM_APPCOMMAND.
+    return if (msg == w32.WM_XBUTTONDOWN or msg == w32.WM_XBUTTONUP) 1 else 0;
+}
+
 /// A terminal HWND that no live Surface owns. A released pane keeps its
-/// hidden HWND until its window is destroyed, and a pane whose HWND is
-/// replaced detaches the old one before destroying it. Drops can still be
-/// queued for either.
+/// hidden HWND until the message loop destroys it, or until its window is
+/// destroyed on the leak path, and a pane whose HWND is replaced detaches
+/// the old one before destroying it. Drops can still be queued for either.
 fn unownedSurfaceWndProc(hwnd: w32.HWND, msg: u32, wparam: usize, lparam: isize) isize {
     switch (msg) {
+        Surface.WM_DESTROY_RELEASED_PANE => {
+            _ = w32.DestroyWindow(hwnd);
+            return 0;
+        },
         // The receiver owns the drop handle, and DefWindowProcW does not
         // release it.
         w32.WM_DROPFILES => {
@@ -2705,12 +2746,16 @@ fn unownedSurfaceWndProc(hwnd: w32.HWND, msg: u32, wparam: usize, lparam: isize)
 /// closing the last window posts one before Win32 destroys the HWNDs of the
 /// panes it released, so post the quit again for the message loop.
 fn releaseQueuedDrops(hwnd: w32.HWND) void {
+    releaseQueuedDropsWithNative(hwnd, w32);
+}
+
+fn releaseQueuedDropsWithNative(hwnd: w32.HWND, comptime native: type) void {
     var quit_code: ?usize = null;
     var msg: w32.MSG = undefined;
     while (w32.PeekMessageW(&msg, hwnd, w32.WM_DROPFILES, w32.WM_DROPFILES, w32.PM_REMOVE) != 0) {
         if (msg.message == w32.WM_QUIT) {
             quit_code = msg.wParam;
-        } else if (msg.wParam != 0) w32.DragFinish(@ptrFromInt(msg.wParam));
+        } else if (msg.wParam != 0) native.DragFinish(@ptrFromInt(msg.wParam));
     }
     if (quit_code) |code| w32.PostQuitMessage(@bitCast(@as(u32, @truncate(code))));
 }
@@ -3368,14 +3413,29 @@ test "releasing file drops queued for a terminal window keeps a pending quit" {
         quit_code: ?usize = null,
         err: ?anyerror = null,
     };
+    // Records each handle the release passes to DragFinish, and frees only
+    // the drop. Otherwise a call with the quit's exit code shows only by
+    // chance: a zero code is skipped as an empty wParam, and the real
+    // DragFinish on a non-zero one may fail silently or corrupt the heap.
+    const Native = struct {
+        var drop: usize = 0;
+        var finished: [2]usize = undefined;
+        var finish_count: usize = 0;
+
+        fn DragFinish(hdrop: w32.HDROP) void {
+            if (finish_count < finished.len) finished[finish_count] = @intFromPtr(hdrop);
+            finish_count += 1;
+            if (@intFromPtr(hdrop) == drop) w32.DragFinish(hdrop);
+        }
+    };
     const Case = struct {
-        fn run(class_name: [*:0]const u16, inst: w32.HINSTANCE, exit_code: i32, outcome: *Outcome) void {
-            closeWindow(class_name, inst, exit_code, outcome) catch |err| {
+        fn run(class_name: [*:0]const u16, inst: w32.HINSTANCE, exit_code: i32, observe: bool, outcome: *Outcome) void {
+            closeWindow(class_name, inst, exit_code, observe, outcome) catch |err| {
                 outcome.err = err;
             };
         }
 
-        fn closeWindow(class_name: [*:0]const u16, inst: w32.HINSTANCE, exit_code: i32, outcome: *Outcome) !void {
+        fn closeWindow(class_name: [*:0]const u16, inst: w32.HINSTANCE, exit_code: i32, observe: bool, outcome: *Outcome) !void {
             const container = try Proc.create(std.unicode.utf8ToUtf16LeStringLiteral("STATIC"), 0, null, inst);
             var container_alive = true;
             defer if (container_alive) {
@@ -3389,23 +3449,44 @@ test "releasing file drops queued for a terminal window keeps a pending quit" {
             const handle = try Surface.testDropHandle(&.{"C:\\drop\\quit.txt"});
             if (w32.PostMessageW(terminal, w32.WM_DROPFILES, handle, 0) == 0) return error.Win32Error;
             w32.PostQuitMessage(exit_code);
-            if (w32.DestroyWindow(container) == 0) return error.Win32Error;
-            container_alive = false;
+            if (observe) {
+                // Release the queue as the terminal's WM_DESTROY does, with
+                // DragFinish observed. The window is destroyed only after
+                // the quit has been taken below.
+                Native.drop = handle;
+                releaseQueuedDropsWithNative(terminal, Native);
+            } else {
+                if (w32.DestroyWindow(container) == 0) return error.Win32Error;
+                container_alive = false;
+            }
             outcome.drop_flags = Proc.GlobalFlags(@ptrFromInt(handle));
             var msg: w32.MSG = undefined;
             if (w32.PeekMessageW(&msg, null, w32.WM_QUIT, w32.WM_QUIT, w32.PM_REMOVE) != 0)
                 outcome.quit_code = msg.wParam;
         }
     };
-    for ([_]i32{ 0, 7 }) |exit_code| {
-        errdefer std.debug.print("failing quit exit code: {d}\n", .{exit_code});
+    const Scenario = struct { exit_code: i32, observe: bool = false };
+    for ([_]Scenario{
+        // First, because passing the exit code to the real DragFinish can
+        // end the process with heap corruption before any assertion runs.
+        .{ .exit_code = 7, .observe = true },
+        .{ .exit_code = 0 },
+        .{ .exit_code = 7 },
+    }) |scenario| {
+        errdefer std.debug.print("failing quit exit code: {d}, DragFinish observed: {}\n", .{ scenario.exit_code, scenario.observe });
+        Native.finish_count = 0;
         var outcome: Outcome = .{};
-        const thread = try std.Thread.spawn(.{}, Case.run, .{ class, instance, exit_code, &outcome });
+        const thread = try std.Thread.spawn(.{}, Case.run, .{ class, instance, scenario.exit_code, scenario.observe, &outcome });
         thread.join();
         if (outcome.err) |err| return err;
         try testing.expectEqual(Proc.GMEM_INVALID_HANDLE, outcome.drop_flags);
-        const expected: usize = @intCast(exit_code);
+        const expected: usize = @intCast(scenario.exit_code);
         try testing.expectEqual(@as(?usize, expected), outcome.quit_code);
+        // DragFinish took the drop handle alone, never the exit code.
+        if (scenario.observe) {
+            try testing.expectEqual(@as(usize, 1), Native.finish_count);
+            try testing.expectEqual(Native.drop, Native.finished[0]);
+        }
     }
 }
 

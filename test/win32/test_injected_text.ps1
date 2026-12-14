@@ -8,6 +8,7 @@ param([Parameter(Mandatory=$true)][string]$ExePath)
 # is posted here. The app's own translation of a posted packet yields NUL,
 # which must not reach the program.
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'support.ps1')
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -73,7 +74,7 @@ $childScript = $childScript.Replace('__LOG__', $logPath.Replace("'", "''")).Repl
 $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childScript))
 $arguments = '--config-default-files=false --auto-update=off --shell-integration=none --keybind=f9=toggle_readonly' +
     ' --command="powershell.exe -NoLogo -NoProfile -EncodedCommand ' + $encoded + '"'
-$proc = Start-Process -FilePath $ExePath -ArgumentList $arguments -PassThru
+$proc = $null
 
 function Wait-For($condition, $description) {
     $deadline = (Get-Date).AddSeconds(30)
@@ -102,6 +103,7 @@ function Read-Keys {
 
 $passed = $false
 try {
+    $proc = Start-Process -FilePath $ExePath -ArgumentList $arguments -PassThru
     [InjectedTextTest]::ProcessId = $proc.Id
     Wait-For { $proc.Refresh(); $proc.MainWindowHandle -ne [IntPtr]::Zero } 'test window'
     $window = [InjectedTextTest]::Check($proc.MainWindowHandle)
@@ -167,11 +169,13 @@ try {
     Assert-Received 'read-only mode blocks injected text'
     $passed = $true
 } finally {
-    $proc.Refresh()
-    if (-not $proc.HasExited) {
-        # Only terminate the process tree created above, never other Ghostty instances.
-        & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null
+    if ($proc) {
+        $proc.Refresh()
+        if (-not $proc.HasExited) {
+            # Only terminate the process tree created above, never other Ghostty instances.
+            & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null
+        }
     }
     # A failure keeps the key log for diagnosis.
-    if ($passed) { Remove-Item -LiteralPath $taskDir -Recurse -Force -ErrorAction SilentlyContinue }
+    Complete-TestArtifacts $taskDir $passed
 }

@@ -3,6 +3,7 @@ param([Parameter(Mandatory=$true)][string]$ExePath, [switch]$DiagnosticLog)
 # This test never focuses a window or injects keyboard/mouse input. A controlled
 # child emits VT requests after a file-based handshake with this test process.
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'support.ps1')
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
@@ -65,8 +66,10 @@ while ((Get-Date) -lt `$deadline) {
         $startOptions.RedirectStandardError = Join-Path $taskDir 'stderr.log'
         Write-Host "LOG=$taskDir"
     }
-    $proc = Start-Process @startOptions
+    $proc = $null
+    $passed = $false
     try {
+        $proc = Start-Process @startOptions
         Wait-For { Test-Path (Join-Path $taskDir 'ready') } "controlled child startup"
         Wait-For { $proc.Refresh(); $proc.MainWindowHandle -ne [IntPtr]::Zero } "test window"
         $window = $proc.MainWindowHandle
@@ -137,11 +140,16 @@ while ((Get-Date) -lt `$deadline) {
         $result = [IntPtr]::Zero
         Assert-True ([ResizeTest]::SendMessageTimeout($window, 0, [IntPtr]::Zero, [IntPtr]::Zero,
             0x0003, 2000, [ref]$result) -ne [IntPtr]::Zero) "test window remains responsive"
+        $passed = $true
     } finally {
-        $proc.Refresh()
-        if (-not $proc.HasExited) {
-            # Only terminate the process tree created above, never other Ghostty instances.
-            & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null
+        if ($proc) {
+            $proc.Refresh()
+            if (-not $proc.HasExited) {
+                # Only terminate the process tree created above, never other Ghostty instances.
+                & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null
+            }
         }
+        # A requested diagnostic log is kept even when the test passes.
+        Complete-TestArtifacts $taskDir ($passed -and -not $DiagnosticLog)
     }
 }

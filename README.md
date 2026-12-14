@@ -32,6 +32,10 @@
   <a href="DEVELOPMENT.md">Build from source</a>
 </p>
 
+<p align="center">
+  <img src="images/windows/screenshot.png" width="900" alt="Ghostty for Windows with tabs for Ubuntu (WSL), PowerShell 7 and Command Prompt, and three split panes: a colored git log graph in WSL, PowerShell 7 output, and a showcase of true color, text styles, ligatures, CJK text and emoji">
+</p>
+
 ## About
 
 Ghostty for Windows brings [Ghostty](https://ghostty.org), the fast and
@@ -242,8 +246,8 @@ All keybindings are configurable via the `keybind` config option. These are the 
 | New tab | `Ctrl+Shift+T` |
 | Next tab | `Ctrl+Page Down` |
 | Previous tab | `Ctrl+Page Up` |
-| Go to tab 1–8 | `Ctrl+1` – `Ctrl+8` |
-| Go to last tab | `Ctrl+9` |
+| Go to tab 1–8 | `Alt+1` – `Alt+8` |
+| Go to last tab | `Alt+9` |
 | Move tab left | `Ctrl+Shift+Page Up` |
 | Move tab right | `Ctrl+Shift+Page Down` |
 | Drag reorder | Mouse drag on tab |

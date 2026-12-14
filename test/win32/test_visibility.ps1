@@ -3,6 +3,7 @@ param([Parameter(Mandatory = $true)][string]$ExePath)
 # No desktop-global input. All native operations validate the test process and
 # window class; controlled raw-mode children report terminal mode 2033 via files.
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'support.ps1')
 Add-Type @'
 using System;
 using System.Collections.Generic;
@@ -105,7 +106,6 @@ function Assert-True($condition, $description) {
 }
 
 $taskDir = Join-Path $env:TEMP ('ghostty-visibility-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $taskDir | Out-Null
 $linuxDir = & wsl.exe --exec wslpath -u $taskDir
 if ($LASTEXITCODE -ne 0) { throw 'Could not resolve visibility test directory in WSL.' }
 $childScript = @'
@@ -184,10 +184,13 @@ $arguments = '--config-default-files=false --auto-update=off --shell-integration
     ' --keybind=f9=new_tab --keybind=f8=new_split:right --keybind=f7=toggle_split_zoom' +
     ' --keybind=f6=toggle_visibility --keybind=f5=toggle_quick_terminal' +
     ' --command="wsl.exe --exec python3 -c ' + $bootstrap + '"'
-$proc = Start-Process -FilePath $ExePath -ArgumentList $arguments -PassThru
-$procHandle = $proc.Handle
-[VisibilityTest]::ProcessId = $proc.Id
+New-Item -ItemType Directory -Path $taskDir | Out-Null
+$proc = $null
+$passed = $false
 try {
+    $proc = Start-Process -FilePath $ExePath -ArgumentList $arguments -PassThru
+    $procHandle = $proc.Handle
+    [VisibilityTest]::ProcessId = $proc.Id
     function Children { @(Get-ChildItem -LiteralPath $taskDir -Filter 'child-*.json' | ForEach-Object { $_.BaseName }) }
     function Read-Report($id) {
         # Let the WSL child atomically replace its report while we read it.
@@ -287,14 +290,22 @@ try {
     Query-States @{ $fourth = 2 } 'animated quick terminal hide publishes not visible'
     [VisibilityTest]::Resize($quick)
     Query-States @{ $fourth = 2 } 'hidden quick terminal layout stays occluded'
+    $passed = $true
 } finally {
-    [IO.File]::WriteAllText((Join-Path $taskDir 'exit'), 'exit')
-    if (-not $proc.WaitForExit(5000)) {
-        $cleanup = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\taskkill.exe') `
-            -ArgumentList @('/PID', $proc.Id, '/T', '/F') -NoNewWindow -Wait -PassThru `
-            -RedirectStandardOutput (Join-Path $taskDir 'cleanup.stdout.log') `
-            -RedirectStandardError (Join-Path $taskDir 'cleanup.stderr.log')
-        $proc.Refresh()
-        if ($cleanup.ExitCode -ne 0 -and -not $proc.HasExited) { throw "Could not stop test process $($proc.Id)." }
+    try {
+        [IO.File]::WriteAllText((Join-Path $taskDir 'exit'), 'exit')
+        if ($proc -and -not $proc.WaitForExit(5000)) {
+            $cleanup = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\taskkill.exe') `
+                -ArgumentList @('/PID', $proc.Id, '/T', '/F') -NoNewWindow -Wait -PassThru `
+                -RedirectStandardOutput (Join-Path $taskDir 'cleanup.stdout.log') `
+                -RedirectStandardError (Join-Path $taskDir 'cleanup.stderr.log')
+            $proc.Refresh()
+            if ($cleanup.ExitCode -ne 0 -and -not $proc.HasExited) {
+                $passed = $false
+                throw "Could not stop test process $($proc.Id)."
+            }
+        }
+    } finally {
+        Complete-TestArtifacts $taskDir $passed
     }
 }

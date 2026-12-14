@@ -770,8 +770,9 @@ fn closeTabByIndex(self: *Window, idx: usize) bool {
     if (deferred) return false;
     // Cancel any in-progress rename (the edit control may belong to this tab).
     self.cancelTabRename();
-    // Releasing a pane hides and destroys its HWND, synchronously sending
-    // focus and paint messages. Publish the surviving tabs first.
+    // Releasing a pane hides its HWND and destroys its popups, synchronously
+    // sending focus and paint messages. Publish the surviving tabs first.
+    // The message loop destroys the pane's HWND later.
     var tree = self.tab_trees[idx];
     defer tree.deinit();
     var i: usize = idx;
@@ -958,7 +959,10 @@ test "native settings hover focuses visible panes only in the foreground window"
     window.tab_trees[0] = .{ .arena = undefined, .nodes = &nodes, .zoomed = null };
     window.tab_active_surface[0] = &surfaces[1];
     const right = surfaces[1].hwnd.?;
+    // USER32 can refuse keyboard focus to the whole session, for example at
+    // the lock screen. The assertions below would then measure only that.
     _ = w32.SetFocus(right);
+    if (w32.GetFocus() != right) return error.SkipZigTest;
     window.focusHoveredSurface(&surfaces[0], 0x00010001);
     try testing.expectEqual(right, w32.GetFocus());
     try testing.expect(window.last_hover_point == null);
@@ -1177,6 +1181,98 @@ test "tab reveal shows the surviving tab immediately after the displayed tab clo
     try testing.expect(window.pending_tab_reveal == null);
     try testing.expectEqual(survivor, window.displayed_tab.?);
     try testing.expect(w32.GetWindowLongW(survivor, w32.GWL_STYLE) & w32.WS_VISIBLE_STYLE != 0);
+}
+
+test "closed splits and tabs destroy their pane windows while the window stays open" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const wide = std.unicode.utf8ToUtf16LeStringLiteral;
+    const User32 = struct {
+        extern "user32" fn IsWindow(hWnd: ?w32.HWND) callconv(.winapi) i32;
+    };
+    // Pane HWNDs whose class routes to the real window procedure.
+    const instance = w32.GetModuleHandleW(null) orelse return error.Win32Error;
+    const class = wide("GhosttyPaneReleaseTest");
+    if (w32.RegisterClassExW(&.{
+        .cbSize = @sizeOf(w32.WNDCLASSEXW),
+        .style = 0,
+        .lpfnWndProc = &App.surfaceWndProc,
+        .cbClsExtra = 0,
+        .cbWndExtra = 0,
+        .hInstance = instance,
+        .hIcon = null,
+        .hCursor = null,
+        .hbrBackground = null,
+        .lpszMenuName = null,
+        .lpszClassName = class,
+        .hIconSm = null,
+    }) == 0) return error.Win32Error;
+    defer _ = w32.UnregisterClassW(class, instance);
+    const parent = w32.CreateWindowExW(0, wide("STATIC"), wide(""), 0, 0, 0, 120, 80, null, null, instance, null) orelse
+        return error.Win32Error;
+    defer _ = w32.DestroyWindow(parent);
+
+    var core: @import("../../App.zig") = undefined;
+    try core.init(alloc);
+    defer core.deinit();
+    var app: App = .{
+        .core_app = &core,
+        .hinstance = instance,
+        .config = try @import("../../config.zig").Config.default(alloc),
+    };
+    defer app.config.deinit();
+    app.config.@"window-show-tab-bar" = .never;
+    var window: Window = .{ .app = &app, .hwnd = parent };
+    defer for (window.tab_trees[0..window.tab_count]) |*tree| tree.deinit();
+
+    // The first tab splits three panes; the second holds one.
+    var panes: [4]*Surface = undefined;
+    var hwnds: [4]w32.HWND = undefined;
+    for (&panes, &hwnds, 0..) |*pane, *hwnd, i| {
+        hwnd.* = w32.CreateWindowExW(0, class, wide(""), w32.WS_CHILD, 0, 0, 120, 80, parent, null, instance, null) orelse
+            return error.Win32Error;
+        pane.* = try alloc.create(Surface);
+        pane.*.* = .{ .app = &app, .hwnd = hwnd.*, .parent_window = &window };
+        _ = w32.SetWindowLongPtrW(hwnd.*, w32.GWLP_USERDATA, @bitCast(@intFromPtr(pane.*)));
+        var leaf = SplitTree(Surface).init(alloc, pane.*) catch |err| {
+            alloc.destroy(pane.*);
+            return err;
+        };
+        if (i == 0 or i == 3) {
+            window.tab_trees[window.tab_count] = leaf;
+            window.tab_active_surface[window.tab_count] = pane.*;
+            window.tab_count += 1;
+        } else {
+            defer leaf.deinit();
+            const tree = &window.tab_trees[0];
+            const split = try tree.split(alloc, .root, .right, 0.5, &leaf);
+            tree.deinit();
+            tree.* = split;
+        }
+    }
+
+    window.closeSplitSurface(panes[0]);
+    window.closeSplitSurface(panes[1]);
+    try testing.expect(window.closeTabByIndex(1));
+    try testing.expectEqual(@as(usize, 1), window.tab_count);
+    try testing.expect(!window.tab_trees[0].isSplit());
+
+    // The message loop runs once the closes return.
+    const released = [_]w32.HWND{ hwnds[0], hwnds[1], hwnds[3] };
+    for (released) |hwnd| {
+        var msg: w32.MSG = undefined;
+        while (w32.PeekMessageW(&msg, hwnd, 0, 0, w32.PM_REMOVE) != 0) {
+            if (msg.message == w32.WM_QUIT) {
+                // A quit pending from elsewhere matches any filter.
+                w32.PostQuitMessage(@bitCast(@as(u32, @truncate(msg.wParam))));
+                return error.SkipZigTest;
+            }
+            _ = w32.DispatchMessageW(&msg);
+        }
+        try testing.expectEqual(@as(i32, 0), User32.IsWindow(hwnd));
+    }
+    try testing.expect(User32.IsWindow(hwnds[2]) != 0);
+    try testing.expect(User32.IsWindow(parent) != 0);
 }
 
 fn tabIndexForHwnd(self: *const Window, handle: ?w32.HWND) ?usize {
@@ -2026,22 +2122,39 @@ pub fn toggleSplitZoom(self: *Window) void {
 /// Navigate to a tab by GotoTab target (previous, next, last, or index).
 pub fn selectTab(self: *Window, target: apprt.action.GotoTab) bool {
     if (self.tab_count <= 1) return false;
-    const idx: usize = switch (target) {
-        .previous => if (self.active_tab > 0) self.active_tab - 1 else self.tab_count - 1,
-        .next => if (self.active_tab + 1 < self.tab_count) self.active_tab + 1 else 0,
-        .last => self.tab_count - 1,
-        _ => blk: {
-            // GotoTab carries a c_int; clamp non-negative before casting
-            // so a negative sentinel doesn't panic the @intCast.
-            const raw = @backingInt(target);
-            if (raw < 0) return false;
-            const n: usize = @intCast(raw);
-            break :blk if (n < self.tab_count) n else return false;
-        },
-    };
+    const idx = gotoTabIndex(target, self.active_tab, self.tab_count) orelse return false;
     self.selectTabIndex(idx);
     self.invalidateTabBar();
     return true;
+}
+
+/// The tab index a GotoTab target selects, or null if it selects none.
+/// Numbers are 1-based like `goto_tab:N`; a number past the last tab
+/// selects the last tab and 0 selects nothing, matching GTK.
+fn gotoTabIndex(target: apprt.action.GotoTab, active: usize, count: usize) ?usize {
+    if (count == 0) return null;
+    return switch (target) {
+        .previous => if (active > 0) active - 1 else count - 1,
+        .next => if (active + 1 < count) active + 1 else 0,
+        .last => count - 1,
+        _ => blk: {
+            // GotoTab carries a c_int; reject 0 and unknown negative values
+            // before casting so the @intCast cannot panic.
+            const raw = @backingInt(target);
+            if (raw <= 0) break :blk null;
+            const n: usize = @intCast(raw);
+            break :blk @min(n - 1, count - 1);
+        },
+    };
+}
+
+test "gotoTabIndex treats goto_tab numbers as 1-based" {
+    const testing = std.testing;
+    // Three tabs with the last one active, as in issue #49.
+    try testing.expectEqual(@as(?usize, 0), gotoTabIndex(@fromBackingInt(1), 2, 3));
+    try testing.expectEqual(@as(?usize, 2), gotoTabIndex(@fromBackingInt(3), 0, 3));
+    try testing.expectEqual(@as(?usize, 2), gotoTabIndex(@fromBackingInt(9), 0, 3));
+    try testing.expectEqual(@as(?usize, null), gotoTabIndex(@fromBackingInt(0), 2, 3));
 }
 
 /// Move the active tab by a relative offset, wrapping cyclically.
@@ -3458,7 +3571,7 @@ pub fn close(self: *Window) void {
 
 /// Deinit and free all tab trees (which unrefs and frees surfaces).
 fn cleanupAllSurfaces(self: *Window) void {
-    // Destroying the first HWND can synchronously dispatch focus and paint
+    // Releasing the first pane can synchronously dispatch focus and paint
     // while later panes are being released. Remove every tab from view first.
     const count = self.tab_count;
     self.tab_count = 0;
