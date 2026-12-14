@@ -3,6 +3,7 @@
 const Inspector = @This();
 
 const std = @import("std");
+const product = @import("product.zig");
 const imgui = @import("dcimgui");
 const CoreInspector = @import("../../inspector/Inspector.zig");
 const Surface = @import("Surface.zig");
@@ -66,7 +67,7 @@ pub fn create(surface: *Surface) !*Inspector {
     const hwnd = w32.CreateWindowExW(
         0,
         class_name,
-        std.unicode.utf8ToUtf16LeStringLiteral("Ghostty Terminal Inspector"),
+        std.unicode.utf8ToUtf16LeStringLiteral(product.name ++ " Terminal Inspector"),
         w32.WS_OVERLAPPEDWINDOW,
         w32.CW_USEDEFAULT,
         w32.CW_USEDEFAULT,

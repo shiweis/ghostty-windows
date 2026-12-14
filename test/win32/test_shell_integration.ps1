@@ -152,11 +152,12 @@ Assert-True ($hostileOutput.Contains($unicodeName)) 'directory reports preserve 
 $scratch = Join-Path $env:TEMP ('ghostty shell features ' + [guid]::NewGuid().ToString('N'))
 $originalPath = $env:PATH
 $originalBin = $env:GHOSTTY_BIN_DIR
+$originalBinName = $env:GHOSTTY_BIN_NAME
 $originalRecord = $env:GHOSTTY_TEST_SSH_RECORD
 try {
     New-Item -ItemType Directory -Path $scratch | Out-Null
     $source = Join-Path $scratch 'Arguments.cs'
-    $probe = Join-Path $scratch 'ghostty.exe'
+    $probe = Join-Path $scratch 'ghostwin.exe'
     $reference = Join-Path $scratch 'ssh-reference.exe'
     [IO.File]::WriteAllText($source, @'
 using System;
@@ -175,10 +176,13 @@ class Arguments {
 '@)
     $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
     & $csc /nologo /target:winexe "/out:$probe" $source
-    if ($LASTEXITCODE -ne 0) { throw 'Compiling the GUI-subsystem Ghostty stand-in failed.' }
+    if ($LASTEXITCODE -ne 0) { throw 'Compiling the GUI-subsystem application stand-in failed.' }
     & $csc /nologo /target:exe "/out:$reference" $source
     if ($LASTEXITCODE -ne 0) { throw 'Compiling the native argument recorder failed.' }
     $env:GHOSTTY_BIN_DIR = $scratch
+    # The application exports its own executable name; the wrapper must not
+    # assume upstream's.
+    $env:GHOSTTY_BIN_NAME = 'ghostwin'
     $env:GHOSTTY_TEST_SSH_RECORD = Join-Path $scratch 'argv'
     $nativeArgs = @('-o', 'UserKnownHostsFile=C:\known hosts', 'test-host',
         'echo "remote command"', 'path with spaces\', 'a\"b', '|&$', [string][char]0x6d4b, '')
@@ -220,9 +224,22 @@ class Arguments {
             Assert-True (('through stdin' | ssh read-stdin) -ceq 'through stdin') "$features preserves pipeline input"
         }
     }
+
+    # A build that does not export the name is upstream's, whose executable
+    # is ghostty.exe.
+    Move-Item -LiteralPath $probe -Destination (Join-Path $scratch 'ghostty.exe')
+    Remove-Item Env:GHOSTTY_BIN_NAME
+    & {
+        $env:PATH = $originalPath
+        $env:GHOSTTY_SHELL_FEATURES = 'ssh-env'
+        . $IntegrationPath
+        ssh @nativeArgs
+        Assert-True ($LASTEXITCODE -eq 37) 'the SSH wrapper falls back to ghostty.exe when no executable name is exported'
+    }
 } finally {
     $env:PATH = $originalPath
     $env:GHOSTTY_BIN_DIR = $originalBin
+    $env:GHOSTTY_BIN_NAME = $originalBinName
     $env:GHOSTTY_SHELL_FEATURES = $originalFeatures
     $env:GHOSTTY_TEST_SSH_RECORD = $originalRecord
     $global:LASTEXITCODE = $originalExitCode

@@ -185,7 +185,9 @@ extern "C" HRESULT ghostty_clipboard_bitmap_png(UINT format, HANDLE handle, HGLO
     return S_OK;
 }
 
-extern "C" int ghostty_clipboard_confirm(HWND owner, const wchar_t *title,
+// caption is the application's name, which the caller owns so that it
+// is set in one place (src/apprt/win32/product.zig).
+extern "C" int ghostty_clipboard_confirm(HWND owner, const wchar_t *caption, const wchar_t *title,
                                          const wchar_t *details, const wchar_t *extra, int remember_kind,
                                          const BYTE *pixels, int width, int height,
                                          BOOL *remember) {
@@ -194,7 +196,7 @@ extern "C" int ghostty_clipboard_confirm(HWND owner, const wchar_t *title,
     config.hwndParent = owner;
     config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW | TDF_SIZE_TO_CONTENT;
     config.dwCommonButtons = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON | TDCBF_CANCEL_BUTTON;
-    config.pszWindowTitle = L"Ghostty";
+    config.pszWindowTitle = caption;
     config.pszMainIcon = TD_WARNING_ICON;
     HICON thumbnail = nullptr;
     if (pixels && width > 0 && height > 0 && width <= 64 && height <= 64) {

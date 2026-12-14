@@ -101,7 +101,7 @@ PowerShell 7 (`pwsh.exe`). When shell integration is enabled, it adds
 `-NoExit -Command` arguments to dot-source
 `shell-integration/powershell/ghostty-shell-integration.ps1` from the discovered
 resources directory. No profile edit is needed. In a portable package this
-directory is `share/ghostty/` beside `ghostty.exe`, not the configuration
+directory is `share/ghostty/` beside `ghostwin.exe`, not the configuration
 directory under `%LOCALAPPDATA%`.
 
 The script wraps the existing `prompt` function and preserves its text and
@@ -115,7 +115,11 @@ not a substitute for Ghostty's integration setup.
 
 The `path` feature appends `GHOSTTY_BIN_DIR` to the process PATH once. When
 `ssh-env` or `ssh-terminfo` is enabled, the integration wraps `ssh` with
-`ghostty +ssh` and passes the configured forwarding and terminfo options.
+the application's `+ssh` action and passes the configured forwarding and
+terminfo options. The application exports its executable name, without an
+extension, as `GHOSTTY_BIN_NAME` (`ghostwin` in the Windows application);
+each shell's wrapper runs that name from `GHOSTTY_BIN_DIR` and falls back to
+`ghostty` when the variable is absent.
 `ghostty-ssh.ps1` waits for the Windows GUI-subsystem executable so the
 terminal and PowerShell pipelines receive the SSH session's output and exit code.
 

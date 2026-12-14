@@ -1,6 +1,6 @@
 #!/bin/bash
 # Ghostty Win32 Test Runner
-# Runs from WSL2, launches ghostty.exe on Windows side, validates behavior
+# Runs from WSL2, launches ghostwin.exe on Windows side, validates behavior
 #
 # Usage:
 #   ./ghostty_test.sh [test_name]    Run a specific test
@@ -88,7 +88,7 @@ LOCAL_EXE="$(wslpath -w "$LOCAL_STAGE")\\ghostty-test.exe"
 echo "Copying exe to local path to avoid security prompts..."
 # Keep the matching console backend beside the test executable. A unique
 # directory avoids replacing a DLL or host still used by another test run.
-if ! cp "$REPO_DIR/zig-out/bin/ghostty.exe" "$LOCAL_STAGE/ghostty-test.exe" ||
+if ! cp "$REPO_DIR/zig-out/bin/ghostwin.exe" "$LOCAL_STAGE/ghostty-test.exe" ||
     ! cp "$REPO_DIR/zig-out/bin/conpty.dll" "$REPO_DIR/zig-out/bin/OpenConsole.exe" "$LOCAL_STAGE/"; then
     rm -rf "$LOCAL_STAGE"
     exit 1

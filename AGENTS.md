@@ -55,7 +55,7 @@ A file for [guiding coding agents](https://agents.md/).
   (`GHOSTTY_ZIG_CACHE_LIMIT_MIB`), and hold the cache guard through the
   build. The desktop and packaging helpers use them automatically. Direct
   `zig build` still checks cache size but does not prune during compilation.
-- Agents must automatically refresh the **Ghostty Dev** desktop shortcut after
+- Agents must automatically refresh the **GhostWin Dev** desktop shortcut after
   every successful local Windows application build. From WSL, use
   `bash dist/windows/build-desktop.sh` (set `ZIG=/path/to/zig` when needed)
   for normal builds; it builds and publishes the executable and matching
@@ -104,14 +104,14 @@ A file for [guiding coding agents](https://agents.md/).
 - Create a local portable ZIP with `bash dist/windows/package.sh`. It builds
   and then runs `dist/windows/package.ps1`, the script CI uses. Published
   files come from CI, never from a local build.
-- Keep `ghostty.exe`, `conpty.dll`, and `OpenConsole.exe` together beside the
+- Keep `ghostwin.exe`, `conpty.dll`, and `OpenConsole.exe` together beside the
   `share/` tree in the packaged relative layout. Copy both console runtime
   files alongside staged Windows test executables too. The pinned Microsoft
   backend avoids query/reply loops in the inbox Windows console host.
   `share/terminfo/ghostty.terminfo` is the resource-directory sentinel;
   omitting it causes bundled themes and shell integration discovery to fail.
 - The package script produces
-  `dist/windows/ghostty-windows-x64-<version>.zip`.
+  `dist/windows/ghostwin-x64-<version>.zip`.
 - Windows release tags use `win-vX.Y.Z` so they do not collide with upstream
   `vX.Y.Z` tags. Local release packaging (`package.sh --release`) must run on the
   exact release tag so the binary and ZIP obtain the intended semantic

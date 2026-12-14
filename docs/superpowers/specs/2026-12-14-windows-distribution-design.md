@@ -4,6 +4,15 @@
 **Date:** 2026-12-14
 **Author:** Shiwei Song
 
+> **Renamed after this design was approved.** The project is now GhostWin
+> (see "Naming" in `DEVELOPMENT.md`). Where this document says Ghostty for
+> Windows, `ghostty.exe`, `ghostty-windows-x64-<version>` or
+> `%LOCALAPPDATA%\Programs\Ghostty`, read GhostWin, `ghostwin.exe`,
+> `ghostwin-x64-<version>` and `%LOCALAPPDATA%\Programs\GhostWin`. The
+> installer's AppId, its file name and the package-manager identifiers are
+> chosen under the new name. The configuration directory
+> `%LOCALAPPDATA%\ghostty` is unchanged.
+
 ## Problem
 
 Ghostty for Windows reaches users through one channel: a portable ZIP that a

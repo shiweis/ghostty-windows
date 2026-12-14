@@ -109,8 +109,8 @@ jobs:
           if ($manifest.version -cne $version -or $manifest.channel -cne 'stable') {
             throw "The package is $($manifest.channel) $($manifest.version), not stable $version"
           }
-          if (-not (Test-Path "package/ghostty-windows-x64-$version.zip")) {
-            throw "The package has no ghostty-windows-x64-$version.zip"
+          if (-not (Test-Path "package/ghostwin-x64-$version.zip")) {
+            throw "The package has no ghostwin-x64-$version.zip"
           }
 
       - name: Attest
@@ -131,7 +131,7 @@ jobs:
           $files = (Get-ChildItem package -File).FullName
           $draft = gh release view $tag --json isDraft --jq .isDraft 2>$null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --draft --verify-tag --title "Ghostty for Windows $version" `
+            gh release create $tag --draft --verify-tag --title "GhostWin $version" `
               --notes-file notes.md $files
             if ($LASTEXITCODE -ne 0) { throw 'Could not create the draft release.' }
           } elseif ($draft -ceq 'true') {

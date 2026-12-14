@@ -513,7 +513,7 @@ function Run-Indicators {
     Wait-For $run 'read-only pane requires confirmation after child exit' {@(Dialogs $run).Count -eq 1}
     $dialog=@(Dialogs $run)[0]
     $message=@([TabBarTestNative]::Find('Static',$dialog,$true) | ForEach-Object{[TabBarTestNative]::Text($_)})
-    Check (([TabBarTestNative]::Text($dialog) -eq 'Ghostty') -and ($message -like '*Close anyway?*') -and
+    Check (([TabBarTestNative]::Text($dialog) -eq 'GhostWin') -and ($message -like '*Close anyway?*') -and
         (Visible-Tab $run $first) -and 'Read-only' -in @(StatusLabels)) 'read-only pane retains its status pending close confirmation' @{Target=$first;Survivor=$second}
     Answer-Dialog $run 1
     Wait-For $run 'closing selected pane clears its status' {

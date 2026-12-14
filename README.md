@@ -1,25 +1,25 @@
-<p align="center">
-  <img src="https://github.com/user-attachments/assets/fe853809-ba8b-400b-83ab-a9a0da25be8a" alt="Ghostty for Windows logo" width="128">
-</p>
-
-<h1 align="center">Ghostty for Windows</h1>
+<h1 align="center">GhostWin</h1>
 
 <p align="center">
-  <strong>A fast, native, GPU-accelerated terminal emulator for Windows 10 and Windows 11.</strong>
+  <strong>An unofficial, native port of <a href="https://github.com/ghostty-org/ghostty">Ghostty</a> for Windows 10 and Windows 11.</strong>
   <br>
-  A Win32 port of <a href="https://github.com/ghostty-org/ghostty">Ghostty</a>. No WSL, Cygwin or compatibility layer required.
+  A fast, GPU-accelerated terminal emulator with tabs, split panes and a quick terminal. No WSL, Cygwin or compatibility layer required.
+  <br>
+  <sub>Formerly Ghostty for Windows. Not affiliated with the Ghostty project.</sub>
 </p>
 
 <p align="center">
-  <a href="https://github.com/shiweis/ghostty-windows/releases/latest"><img src="https://img.shields.io/github/v/release/shiweis/ghostty-windows?label=release" alt="Latest release"></a>
-  <a href="https://github.com/shiweis/ghostty-windows/releases"><img src="https://img.shields.io/github/downloads/shiweis/ghostty-windows/total" alt="Downloads"></a>
-  <a href="https://github.com/shiweis/ghostty-windows/actions/workflows/windows-ci.yml"><img src="https://github.com/shiweis/ghostty-windows/actions/workflows/windows-ci.yml/badge.svg?branch=main" alt="Windows CI"></a>
+  <a href="https://github.com/shiweis/ghostwin/releases/latest"><img src="https://img.shields.io/github/v/release/shiweis/ghostwin?label=release" alt="Latest release"></a>
+  <a href="https://github.com/shiweis/ghostwin/releases"><img src="https://img.shields.io/github/downloads/shiweis/ghostwin/total" alt="Downloads"></a>
+  <a href="https://github.com/shiweis/ghostwin/actions/workflows/windows-ci.yml"><img src="https://github.com/shiweis/ghostwin/actions/workflows/windows-ci.yml/badge.svg?branch=main" alt="Windows CI"></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6" alt="Platform: Windows 10 and 11">
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/shiweis/ghostty-windows" alt="MIT license"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/shiweis/ghostwin" alt="MIT license"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/shiweis/ghostty-windows/releases/latest"><strong>Download</strong></a>
+  <a href="https://github.com/shiweis/ghostwin/releases/latest"><strong>Download</strong></a>
+  ·
+  <a href="#goals">Goals</a>
   ·
   <a href="#features">Features</a>
   ·
@@ -33,35 +33,61 @@
 </p>
 
 <p align="center">
-  <img src="images/windows/screenshot.png" width="900" alt="Ghostty for Windows with tabs for Ubuntu (WSL), PowerShell 7 and Command Prompt, and three split panes: a colored git log graph in WSL, PowerShell 7 output, and a showcase of true color, text styles, ligatures, CJK text and emoji">
+  <img src="images/windows/screenshot.png" width="900" alt="GhostWin with tabs for Ubuntu (WSL), PowerShell 7 and Command Prompt, and three split panes: a colored git log graph in WSL, PowerShell 7 output, and a showcase of true color, text styles, ligatures, CJK text and emoji">
 </p>
 
 ## About
 
-Ghostty for Windows brings [Ghostty](https://ghostty.org), the fast and
+Looking for Ghostty for Windows? The Ghostty project ships macOS and Linux
+applications and has no Windows application. GhostWin is an independent port
+that fills that gap.
+
+GhostWin brings [Ghostty](https://ghostty.org), the fast and
 feature-rich GPU-accelerated terminal emulator, to Windows as a native
-`ghostty.exe`. It adds a Win32 application runtime alongside upstream's macOS
+`ghostwin.exe`. It adds a Win32 application runtime alongside upstream's macOS
 and Linux (GTK) apps and shares their terminal emulation, renderer and font
 system. You get Ghostty's behavior and configuration with Windows-native tabs
 and split panes, a drop-down quick terminal, IME input, acrylic blur, and
 PowerShell, cmd.exe and WSL shells through ConPTY.
 
 > [!NOTE]
-> This is an independent community fork, not an official Ghostty release.
+> GhostWin is an independent community fork. It is not an official Ghostty
+> release and is not affiliated with or endorsed by the Ghostty project.
 > Upstream Ghostty supports macOS and Linux; this fork regularly merges
-> upstream `main`. Please report Windows-specific problems in
-> [this repository's issues](https://github.com/shiweis/ghostty-windows/issues),
+> upstream `main`. Please report problems in
+> [this repository's issues](https://github.com/shiweis/ghostwin/issues),
 > not to the upstream project.
+>
+> The project was called Ghostty for Windows up to version 1.4.0. The
+> executable is now `ghostwin.exe`; your configuration stays where it was.
+
+## Goals
+
+GhostWin exists to fill one gap: Ghostty has no Windows application. It aims
+to be what a Windows application from the Ghostty project would be, and
+nothing more.
+
+- **Stay current with upstream.** The terminal emulation, renderer, font
+  system and configuration are Ghostty's, and upstream `main` is merged
+  regularly. When upstream ships something this fork did differently,
+  upstream's version replaces the fork's.
+- **No bloat.** GhostWin is not a different terminal built on Ghostty. The
+  reference is Ghostty's macOS application: the aim is that experience on
+  Windows, so changes stay in the Windows application and additions of the
+  fork's own are few and small.
+- **Native on Windows.** A Win32 application with native tabs, split panes,
+  IME input and a ConPTY backend for PowerShell, cmd.exe and WSL. No WSL,
+  Cygwin, Electron or compatibility layer underneath.
 
 ## Download and install
 
-1. Download `ghostty-windows-x64-<version>.zip` from the
-   [latest release](https://github.com/shiweis/ghostty-windows/releases/latest).
-2. Extract the ZIP to any folder, for example `%LOCALAPPDATA%\Programs\Ghostty`.
-3. Run `ghostty.exe`.
+1. Download `ghostwin-x64-<version>.zip` from the
+   [latest release](https://github.com/shiweis/ghostwin/releases/latest).
+2. Extract the ZIP to any folder, for example `%LOCALAPPDATA%\Programs\GhostWin`.
+3. Run `ghostwin.exe`.
 
-Keep `ghostty.exe`, `conpty.dll`, `OpenConsole.exe` and the `share\` folder
-together. Ghostty loads its console host, color themes and shell integration
+Keep `ghostwin.exe`, `conpty.dll`, `OpenConsole.exe` and the `share\` folder
+together. GhostWin loads its console host, color themes and shell integration
 from beside the executable.
 
 **Requirements:** 64-bit (x64) Windows 10 or Windows 11 and a graphics driver
@@ -69,18 +95,18 @@ that supports OpenGL 4.3 or later.
 
 **Tip builds:** every change on `main` that passes CI is published as a
 pre-release,
-[`ghostty-windows-x64-tip.zip`](https://github.com/shiweis/ghostty-windows/releases/download/tip/ghostty-windows-x64-tip.zip)
-([details](https://github.com/shiweis/ghostty-windows/releases/tag/tip)). A
+[`ghostwin-x64-tip.zip`](https://github.com/shiweis/ghostwin/releases/download/tip/ghostwin-x64-tip.zip)
+([details](https://github.com/shiweis/ghostwin/releases/tag/tip)). A
 tip build has the newest fixes and has had less testing. It does not announce
 newer tip builds yet, so download it again to update.
 
 The portable ZIP is the only distribution for now; MSI/MSIX installers are
-planned. Ghostty checks GitHub for a newer release at most once an hour and
+planned. GhostWin checks GitHub for a newer release at most once an hour and
 only shows a notification. It never downloads or installs updates itself.
 
 ## Highlights
 
-- **Native Win32 app**: one portable `ghostty.exe`, with no WSL, Cygwin,
+- **Native Win32 app**: one portable `ghostwin.exe`, with no WSL, Cygwin,
   MSYS2 or Electron.
 - **GPU-accelerated rendering** with OpenGL and DirectComposition, including
   translucent windows with acrylic-style background blur.
@@ -182,11 +208,11 @@ only shows a notification. It never downloads or installs updates itself.
 
 ### Ghostty 1.4 compatibility
 
-Ghostty for Windows 1.4.0 is available as a portable x64 ZIP.
+Version 1.4.0, released under the project's former name, is available as a portable x64 ZIP.
 It is based on upstream `v1.4.0` (`83fb95624`, October 27, 2026)
 and includes 456 subsequent upstream commits through `167acf0c4` in
 the `1.4.1-dev` series.
-[Windows 1.4.0 release and download](https://github.com/shiweis/ghostty-windows/releases/tag/win-v1.4.0),
+[Windows 1.4.0 release and download](https://github.com/shiweis/ghostwin/releases/tag/win-v1.4.0),
 [Candidate verification](ROADMAP.md#candidate-verification) and
 [upstream 1.4.0 release notes](https://ghostty.org/docs/install/release-notes/1-4-0)
 
@@ -195,7 +221,7 @@ the `1.4.1-dev` series.
 | Terminal parsing, reset, checksums, snapshots, and security fixes | Integrated from 1.4.0; focused core and Windows tests cover the shared behavior. ConPTY can consume some sequences before they reach Ghostty. |
 | Kitty graphics animation and relative placements | With the bundled ConPTY host, WGL capture tests verified frame selection, automatic animation, and a child image following its parent placement. |
 | Scrollback compression and memory reclamation | Native Windows tests verified pruning, search and rendering. With a 4 MiB history limit and 12,000 Git subjects, nine cold pages compressed from 3.41 MiB to 0.59 MiB. |
-| `ghostty +ssh` | Windows OpenSSH installed a usable `xterm-ghostty` entry on a live loopback server, retried a failed install, and reused the cached result. |
+| `ghostwin +ssh` | Windows OpenSSH installed a usable `xterm-ghostty` entry on a live loopback server, retried a failed install, and reused the cached result. |
 | Kitty clipboard (OSC 5522) | Reads and writes multiple MIME representations together, including JSON, JPEG and custom binary formats. Plain text, HTML and PNG also interoperate with native Windows text, rich-text and bitmap consumers. Mode 5522 lists clipboard targets and authorizes one follow-up read. Permission dialogs preview the content and can remember a client’s grant. |
 | Splits | Create, resize, zoom or equalize panes. Drag a pane by its grip to another pane, tab or window while its child keeps running. `split-preserve-zoom=navigation` moves zoom to the destination pane. |
 | Window navigation and state indicators | `goto_window:next` and `goto_window:previous` restore each window’s selected pane. `focus-follows-mouse` switches panes within the foreground window. A click-through status control shows active key sequences, key tables and read-only state. |
@@ -222,12 +248,12 @@ PowerShell prompt injection, and hidden-window visibility. See the
 - Portable release ZIP is supported; MSI/MSIX installers are not implemented
 - Terminal-supplied HTTP(S)/mailto links open directly; custom protocols require
   confirmation. Untrusted paths and `file:` URLs are blocked until Windows has
-  safe canonical-file classification. Ghostty-generated text/HTML exports still open.
+  safe canonical-file classification. GhostWin-generated text/HTML exports still open.
 - Program-requested window resizing (CSI 8 t) is disabled by default; enable
   `vt-window-resize-allowed` to allow it for a normal single-tab, unsplit window.
   Zero dimensions are preserved and oversized requests are clamped to the monitor.
   ConPTY versions can consume subsequent or zero-valued resize requests before
-  forwarding them, so Windows cannot guarantee that every CSI 8 t reaches Ghostty.
+  forwarding them, so Windows cannot guarantee that every CSI 8 t reaches GhostWin.
 
 ## Keyboard Shortcuts
 
@@ -302,21 +328,21 @@ share the merge direction equally, and splits inside each tab keep their sizes.
 | Close search | `Escape` |
 
 Set `copy-on-select=primary` to keep the most recent selection available to
-every pane and window in this Ghostty process. Middle-click and
+every pane and window in this GhostWin process. Middle-click and
 `paste_from_selection` paste that selection. The default is
 `copy-on-select=none`. Use `copy-on-select=both` to also copy to Windows.
 OSC 52's selection and primary locations and Kitty's `loc=primary` use the
 same private selection and honor clipboard permissions.
 
-Kitty OSC 5522 exposes MIME-named Windows clipboard formats. Ghostty records
+Kitty OSC 5522 exposes MIME-named Windows clipboard formats. GhostWin records
 the byte length of each custom format it writes, preserving empty payloads and
-trailing zero bytes. For data from other applications, Ghostty uses the length
+trailing zero bytes. For data from other applications, GhostWin uses the length
 of an OLE stream when available. A native memory block with no length metadata
 exposes its full allocation, which can include alignment padding.
 
 A transaction can contain up to 128 representations and 256 MiB of data.
 Windows keeps registered format names for the lifetime of its window station.
-Ghostty creates up to 64 new MIME names per process and stops creating names
+GhostWin creates up to 64 new MIME names per process and stops creating names
 when the station reaches 4,096 registered formats. Existing names remain usable.
 An invalid or over-limit write leaves the previous clipboard contents intact.
 
@@ -355,11 +381,11 @@ Shells in the quick terminal and its splits receive `GHOSTTY_QUICK_TERMINAL=1`.
 The preferred config file is `%LOCALAPPDATA%\ghostty\config.ghostty`.
 If `XDG_CONFIG_HOME` is set, use `%XDG_CONFIG_HOME%\ghostty\config.ghostty`
 instead. The legacy filename `config` is also supported. When both files
-exist, Ghostty loads `config` first, then `config.ghostty`.
+exist, GhostWin loads `config` first, then `config.ghostty`.
 
-Run `ghostty +edit-config` to open the preferred config file. Set
+Run `ghostwin +edit-config` to open the preferred config file. Set
 `VISUAL` or `EDITOR` to the editor command, quoting an executable path
-that contains spaces. Ghostty uses `VISUAL` first, passes any editor options
+that contains spaces. GhostWin uses `VISUAL` first, passes any editor options
 before the config path, and returns the editor's exit code. If neither
 variable has a value, it prints the config path.
 
@@ -399,7 +425,7 @@ off or the hourly limit has not elapsed. `auto-update-channel` is macOS-only.
 Windows PowerShell 5.1 (`powershell.exe`) and PowerShell 7 (`pwsh.exe`) load
 the bundled integration automatically when shell integration is enabled.
 No PowerShell profile edit or fixed installation path is required. Keep the
-portable `share/` tree beside `ghostty.exe`; use `shell-integration = none`
+portable `share/` tree beside `ghostwin.exe`; use `shell-integration = none`
 to disable integration. See the [implementation notes](src/shell-integration/README.md#powershell)
 for prompt markers, working-directory reporting, title, and cursor behavior.
 
@@ -442,7 +468,7 @@ The native title bar retains its existing caption color and Windows controls.
 `background-blur` requests untinted blur-behind when configured opacity is below
 1, leaving the theme's background color and `background-opacity` to supply the
 tint. This uses the checked, undocumented Windows accent API. If that request
-fails, Ghostty warns and tries Desktop Acrylic, whose additional tint is
+fails, GhostWin warns and tries Desktop Acrylic, whose additional tint is
 OS-controlled and can look brighter.
 `false` or `0` disables blur. `true` or any positive integer enables it; values
 such as `20` and `50` do not select different blur strengths on Windows.
@@ -452,23 +478,41 @@ software substitute.
 
 ## FAQ
 
+### Is there a Ghostty for Windows?
+
+Not from the Ghostty project: it publishes applications for macOS and Linux
+only. GhostWin is an unofficial port that runs Ghostty's terminal core,
+renderer and configuration in a native Windows 10 and Windows 11 application.
+Download the portable ZIP from the
+[latest release](https://github.com/shiweis/ghostwin/releases/latest); there
+is nothing to install and WSL is not required.
+
 ### Is this the official Ghostty for Windows?
 
-No. Upstream Ghostty officially supports macOS and Linux. Ghostty for Windows
+No. Upstream Ghostty officially supports macOS and Linux. GhostWin
 is a community-maintained fork that adds a native Windows application runtime
 and regularly merges upstream changes. It uses the same terminal core, so
 terminal behavior and configuration match upstream Ghostty wherever Windows
 allows.
 
+### Why is it called GhostWin?
+
+The Ghostty name and icon belong to the Ghostty project, and this fork is not
+part of it, so it has its own name. The terminal is still Ghostty's: programs
+see `TERM=xterm-ghostty` and `TERM_PROGRAM=ghostty`, the configuration file is
+still `%LOCALAPPDATA%\ghostty\config.ghostty`, and shell integration and
+themes work as before. What changed is the executable (`ghostwin.exe`), the
+window and dialog titles, and the names of the downloads.
+
 ### Does it need WSL?
 
-No. Ghostty for Windows is a native Windows program. It runs cmd.exe,
+No. GhostWin is a native Windows program. It runs cmd.exe,
 PowerShell, Git Bash and other console programs directly through ConPTY. WSL
 is optional; see the next question to open a WSL shell by default.
 
 ### How do I change the default shell?
 
-Ghostty starts the program named by the `SHELL` environment variable, or
+GhostWin starts the program named by the `SHELL` environment variable, or
 `cmd.exe` when it is unset. Set `command` in your config to use another shell.
 Double-quote paths that contain spaces:
 
@@ -486,40 +530,47 @@ command = "C:\Program Files\Git\bin\bash.exe" -i -l
 ### Where is the configuration file?
 
 `%LOCALAPPDATA%\ghostty\config.ghostty`. Press `Ctrl+,` or run
-`ghostty +edit-config` to open it, and `Ctrl+Shift+,` to reload it. See
+`ghostwin +edit-config` to open it, and `Ctrl+Shift+,` to reload it. See
 [Configuration](#configuration) for details.
 
 ### Can I reuse my Ghostty config from macOS or Linux?
 
-Yes. Ghostty for Windows reads the same configuration format and options.
+Yes. GhostWin reads the same configuration format and options.
 Options that only apply to GTK or macOS have no effect on Windows.
 
-### Ghostty does not start in a virtual machine or remote session. Why?
+### GhostWin does not start in a virtual machine or remote session. Why?
 
-Ghostty renders with OpenGL 4.3 or later. Virtual machines and remote
+GhostWin renders with OpenGL 4.3 or later. Virtual machines and remote
 sessions without GPU acceleration often provide only OpenGL 1.1, which is not
 enough. Enable GPU acceleration or install the vendor graphics driver.
 
 ## Building from source
 
-Ghostty for Windows builds with [Zig](https://ziglang.org/download/) 0.17.1,
+GhostWin builds with [Zig](https://ziglang.org/download/) 0.17.1,
 natively on Windows or cross-compiled from Linux or WSL:
 
 ```powershell
 .\dist\windows\build.ps1 -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu
 ```
 
-The executable is written to `zig-out\bin\ghostty.exe`. See
+The executable is written to `zig-out\bin\ghostwin.exe`. See
 [DEVELOPMENT.md](DEVELOPMENT.md) for cross-compiling, release builds,
 packaging, the architecture, the test suites and merging upstream changes.
 
 ## Contributing
 
 Bug reports and pull requests are welcome. Search the
-[existing issues](https://github.com/shiweis/ghostty-windows/issues) first,
-and include your Windows version, Ghostty version and steps to reproduce.
+[existing issues](https://github.com/shiweis/ghostwin/issues) first,
+and include your Windows version, GhostWin version and steps to reproduce.
 Keep pull requests focused and add a test for behavioral changes when
 practical.
+
+Feature requests are weighed against the [goals](#goals). A change to the
+Windows application, or one that brings it closer to Ghostty's macOS
+application, fits. A change to terminal behavior, the configuration format or
+anything else the platforms share belongs
+[upstream](https://github.com/ghostty-org/ghostty), and arrives here with the
+next merge.
 
 ## License
 

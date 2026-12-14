@@ -1,5 +1,7 @@
 param(
     [string]$BuildDir = (Join-Path $PSScriptRoot '..\..\zig-out'),
+    # The directory keeps its earlier name so that builds published before
+    # the application was renamed are still found and removed.
     [string]$InstallRoot = (Join-Path $env:LOCALAPPDATA 'ghostty-dev'),
     [string]$DesktopDir = [Environment]::GetFolderPath('Desktop'),
     # How many of the most recently published builds to keep, this one
@@ -18,7 +20,7 @@ if ($InstallRoot.StartsWith('\\')) {
 }
 
 $requiredFiles = @(
-    'bin\ghostty.exe', 'bin\conpty.dll', 'bin\OpenConsole.exe',
+    'bin\ghostwin.exe', 'bin\conpty.dll', 'bin\OpenConsole.exe',
     'share\terminfo\ghostty.terminfo', 'share\licenses\conpty\LICENSE.txt'
 )
 $resourceDirs = @('share\ghostty\themes', 'share\ghostty\shell-integration')
@@ -94,17 +96,23 @@ try {
 
 # Publish the link last so a failed copy leaves the previous launch intact.
 New-Item -ItemType Directory -Path $DesktopDir -Force | Out-Null
-$shortcutPath = Join-Path $DesktopDir 'Ghostty Dev.lnk'
+$shortcutPath = Join-Path $DesktopDir 'GhostWin Dev.lnk'
+# The shortcut published before the application was renamed. It points at a
+# build that this script will remove.
+$formerShortcutPath = Join-Path $DesktopDir 'Ghostty Dev.lnk'
 $temporaryLink = Join-Path $DesktopDir ('.ghostty-dev-' + [guid]::NewGuid().ToString('N') + '.lnk')
 try {
     $shell = New-Object -ComObject WScript.Shell
     $shortcut = $shell.CreateShortcut($temporaryLink)
-    $shortcut.TargetPath = Join-Path $buildPath 'ghostty.exe'
+    $shortcut.TargetPath = Join-Path $buildPath 'ghostwin.exe'
     $shortcut.WorkingDirectory = [Environment]::GetFolderPath('UserProfile')
     $shortcut.IconLocation = $shortcut.TargetPath + ',0'
-    $shortcut.Description = 'Latest successful local Ghostty development build'
+    $shortcut.Description = 'Latest successful local GhostWin development build'
     $shortcut.Save()
     Move-Item -LiteralPath $temporaryLink -Destination $shortcutPath -Force
+    if (Test-Path -LiteralPath $formerShortcutPath) {
+        Remove-Item -LiteralPath $formerShortcutPath -Force
+    }
 } finally {
     if (Test-Path -LiteralPath $temporaryLink) {
         Remove-Item -LiteralPath $temporaryLink -Force
@@ -131,7 +139,7 @@ try {
         $programs = @(
             Get-ChildItem -LiteralPath $build.FullName -File -Force |
                 Where-Object { $_.Extension -in '.exe', '.dll' } |
-                Sort-Object { $_.Name -ne 'ghostty.exe' }, Name
+                Sort-Object { $_.Name -notin 'ghostwin.exe', 'ghostty.exe' }, Name
         )
         $lastWrite = $build.LastWriteTimeUtc
         $inUse = $false
@@ -174,4 +182,4 @@ if ($removedBuilds -gt 0) {
 if ($buildsInUse -gt 0) {
     Write-Output "Kept $buildsInUse older development build(s) that are still in use."
 }
-Write-Output 'Open Ghostty Dev to use this build. Existing terminals keep running.'
+Write-Output 'Open GhostWin Dev to use this build. Existing terminals keep running.'

@@ -4,7 +4,8 @@
 $commandLine = [Environment]::GetCommandLineArgs()
 $fileOption = [Array]::IndexOf($commandLine, '-File')
 $start = New-Object System.Diagnostics.ProcessStartInfo
-$start.FileName = Join-Path $env:GHOSTTY_BIN_DIR 'ghostty.exe'
+$binName = if ($env:GHOSTTY_BIN_NAME) { $env:GHOSTTY_BIN_NAME } else { 'ghostty' }
+$start.FileName = Join-Path $env:GHOSTTY_BIN_DIR "$binName.exe"
 $start.UseShellExecute = $false
 $start.WorkingDirectory = [Environment]::CurrentDirectory
 

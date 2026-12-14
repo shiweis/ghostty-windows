@@ -1,4 +1,4 @@
-// Ghostty for Windows — application resources.
+// GhostWin — application resources.
 // LANG_NEUTRAL(0), SUBLANG_NEUTRAL(0)
 LANGUAGE 0, 0
 
@@ -37,8 +37,8 @@ BEGIN
         // 0409 = U.S. English, 04B0 = Unicode codepage 1200
         BLOCK "040904B0"
         BEGIN
-            VALUE "CompanyName",      "Ghostty Windows"
-            VALUE "FileDescription",  "Ghostty terminal emulator"
+            VALUE "CompanyName",      "GhostWin"
+            VALUE "FileDescription",  "GhostWin terminal emulator"
 #ifdef GHOSTTY_RC_DOTTED
             VALUE "FileVersion",      GHOSTTY_STRINGIFY(GHOSTTY_RC_DOTTED)
             VALUE "ProductVersion",   GHOSTTY_STRINGIFY(GHOSTTY_RC_DOTTED)
@@ -46,10 +46,10 @@ BEGIN
             VALUE "FileVersion",      "1.4.0.0"
             VALUE "ProductVersion",   "1.4.0.0"
 #endif
-            VALUE "InternalName",     "ghostty"
+            VALUE "InternalName",     "ghostwin"
             VALUE "LegalCopyright",   "Original work copyright Mitchell Hashimoto. Windows port additions copyright Shiwei Song. MIT License."
-            VALUE "OriginalFilename", "ghostty.exe"
-            VALUE "ProductName",      "Ghostty"
+            VALUE "OriginalFilename", "ghostwin.exe"
+            VALUE "ProductName",      "GhostWin"
         END
     END
     BLOCK "VarFileInfo"

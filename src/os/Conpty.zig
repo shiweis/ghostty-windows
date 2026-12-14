@@ -1,5 +1,5 @@
 //! Keep each pseudoconsole on one backend for its entire lifetime. Packaged
-//! builds use the current Microsoft redistributable beside ghostty.exe;
+//! builds use the current Microsoft redistributable beside the executable;
 //! standalone test executables can fall back to the Windows inbox backend.
 const Conpty = @This();
 
