@@ -87,6 +87,10 @@ the underlying upstream commit when known.
 - Fix builds that failed with `PathAlreadyExists` in the theme and ConPTY
   download steps after the Zig cache had been restored from an archive, as
   CI does. This had failed the release build on `main` twice.
+- Stop the cache guard from failing with `InvalidProcessAncestry` when
+  Windows has given the process ID of an exited parent to a later process.
+  The guard's own test failed this way on a hosted runner, and a build in
+  such a shell skipped cache pruning.
 - Print the upstream Ghostty version a build is based on in `ghostty +version`.
 - Keep pruned Zig cache entries within 6 GiB (`GHOSTTY_ZIG_CACHE_LIMIT_MIB`).
   `install-dev.ps1` keeps the three most recent builds, and
