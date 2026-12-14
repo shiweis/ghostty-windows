@@ -262,6 +262,13 @@ search field, list, and buttons. **Close tab** closes every split in the
 selected tab, with one confirmation if any split requires it. The overview
 shows tabs in the current normal window, not the quick terminal.
 
+To combine tabs into one tab with splits, select two or more tabs in the
+overview with Ctrl+click or Shift+click (or Shift+Up/Down in the list), then
+choose **Merge side by side** or **Merge stacked**. The sessions keep running.
+The current tab stays in place when it is selected, otherwise the first
+selected tab does, and the other tabs' panes follow in tab order. The panes
+share the merge direction equally, and splits inside each tab keep their sizes.
+
 ### Split Panes
 
 | Action | Shortcut |
