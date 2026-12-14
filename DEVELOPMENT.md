@@ -146,12 +146,15 @@ Semantic Versioning prerelease such as `bash dist/windows/package.sh --candidate
 The script appends the short Git commit to the build metadata. The executable
 and ZIP use `1.4.0-rc.1+<commit>`, and Explorer reports `1.4.0.0`.
 
-Once the parity gate is satisfied, check out the clean annotated release tag and run
-`bash dist/windows/package.sh --release`. Release packaging checks the exact tag,
-executable version, and numeric/string PE versions. Both development and release
-packaging reject incomplete resources and validate the portable layout.
+`bash dist/windows/package.sh --release` packages a clean checkout of an
+annotated release tag and checks the tag, executable version, and
+numeric/string PE versions. Published releases do not come from it: CI builds
+them (see [Releases](#releases)). Both development and release packaging
+reject incomplete resources and validate the portable layout.
 
-The ZIP is written to `dist/windows/ghostty-windows-x64-<version>.zip`.
+The ZIP is written to `dist/windows/ghostty-windows-x64-<version>.zip`, with
+`SHA256SUMS.txt` and `update.json` beside it. `package.sh` builds and then
+calls `dist/windows/package.ps1`, the script CI runs.
 Extract it anywhere, keeping `ghostty.exe`, `conpty.dll`, and `OpenConsole.exe`
 together beside the bundled `share/` tree. The pinned Microsoft ConPTY backend
 is downloaded automatically when building the Windows app; its MIT license is
@@ -159,8 +162,83 @@ included under `share/licenses/conpty/`.
 `share/terminfo/ghostty.terminfo` is the resource-directory sentinel; themes
 and automatic shell integration depend on that layout. Packaging does not
 install files under `%LOCALAPPDATA%`; that directory is used for configuration.
-Publishing a release uses an annotated `win-vX.Y.Z` tag; see
-[the release workflow](AGENTS.md#windows-resources-and-packaging).
+Publishing is described under [Releases](#releases).
+
+## Releases
+
+CI builds and publishes every release. Nothing is built or attached by hand.
+
+### Channels
+
+| Channel | Published when                                | GitHub release                     |
+| ------- | --------------------------------------------- | ---------------------------------- |
+| tip     | Windows CI passes on a push to `main`         | One rolling pre-release, tag `tip` |
+| stable  | A maintainer pushes an annotated `win-vX.Y.Z` | One release per tag                |
+
+A tip publish is skipped when a push changes only documentation, tests or
+images. Running the Windows CI workflow by hand on `main` publishes
+regardless. Do not move the `tip` tag or edit that release by hand.
+
+### Version numbers
+
+Stable versions are the fork's own semantic versions and do not mirror
+upstream:
+
+- **Minor:** the release contains an upstream merge or a new user-visible
+  feature.
+- **Patch:** fixes only.
+- **Major:** reserved for a change that breaks existing configuration.
+
+Tip versions are derived: `X.Y.(Z+1)-tip.N+<commit>`, where `X.Y.Z` is the
+newest `win-v` tag reachable from the commit and `N` is the number of commits
+since it. Every tip build is therefore older than the next stable release and
+newer than the last one. `ghostty +version` prints the upstream version the
+build is based on.
+
+### When to release
+
+Tag a commit on `main` when all of these hold:
+
+1. Its tip build, or an earlier tip build that differs from it only by fixes,
+   tests and documentation, has been published for at least 7 days. A new
+   feature or an upstream merge restarts the 7 days; a fix does not.
+2. No open issue is labelled `priority: P0` or `priority: P1`.
+3. Windows CI passed on the commit.
+4. `CHANGELOG.md` has a `## win-vX.Y.Z — YYYY-MM-DD` section for it.
+
+Aim for one stable release a month, and skip a month with no user-visible
+change.
+
+### Procedure
+
+1. Rename `## Unreleased` in `CHANGELOG.md` to `## win-vX.Y.Z — YYYY-MM-DD`,
+   add a new empty `## Unreleased` above it, and update the version fields in
+   `dist/windows/ghostty.rc`. Commit and push to `main`.
+2. Tag that commit and push the tag:
+
+   ```bash
+   git tag -a win-vX.Y.Z -m "Ghostty for Windows X.Y.Z"
+   git push origin win-vX.Y.Z
+   ```
+
+3. The Windows Release workflow checks the tag and the changelog section,
+   runs Windows CI on the tag and creates a draft release with the ZIP,
+   `SHA256SUMS.txt` and `update.json`.
+4. Read the draft and publish it. Until then no user sees it.
+
+### Hotfixes
+
+Fix a serious bug in stable on `main` first. If `main` then meets the rules
+above apart from the 7 days for that fix, tag `main`. Otherwise create
+`release/X.Y` from the stable tag, cherry-pick the fix, add the changelog
+section, tag the branch, and merge the tag back into `main` so that tip
+versions move past it. Delete the branch after the merge.
+
+### Checking a download
+
+```bash
+gh attestation verify ghostty-windows-x64-X.Y.Z.zip -R shiweis/ghostty-windows
+```
 
 ## Architecture
 

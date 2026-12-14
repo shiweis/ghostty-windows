@@ -77,6 +77,13 @@ the underlying upstream commit when known.
 
 ### Testing and Development
 
+- Build and publish releases in CI. Every change on `main` that passes
+  Windows CI is published as the rolling `tip` pre-release, and pushing a
+  `win-vX.Y.Z` tag creates a draft release for a maintainer to publish. Each
+  release carries `SHA256SUMS.txt`, an `update.json` manifest and a build
+  provenance attestation.
+- Write ZIP entry names with forward slashes on every packaging host.
+- Print the upstream Ghostty version a build is based on in `ghostty +version`.
 - Keep pruned Zig cache entries within 6 GiB (`GHOSTTY_ZIG_CACHE_LIMIT_MIB`).
   `install-dev.ps1` keeps the three most recent builds, and
   `test/win32/run_unit_tests.ps1` stages unit-test runs in `%TEMP%` and
