@@ -6,16 +6,20 @@
 # unlimited minutes on public repositories) to give every push and pull
 # request a real Windows build + test and a format check.
 #
-# The jobs run at the same time, except that `test` waits for `build`:
+# The jobs run at the same time, except that `test` waits for `build` and
+# `publish-tip` waits for all of them:
 #
-#   build    Linux    cross-compiles the unit tests and the Debug app
-#   test     Windows  runs the unit tests that `build` uploaded
-#   release  Windows  builds the stripped release natively and checks it
-#   scripts  Windows  tests the PowerShell and cache maintenance scripts
-#   fmt      Linux    zig fmt and the platform-independent script tests
+#   build        Linux    cross-compiles the unit tests and the Debug app
+#   test         Windows  runs the unit tests that `build` uploaded
+#   release      Windows  builds the stripped release natively, checks it
+#                         and packages it
+#   scripts      Windows  tests the PowerShell and cache maintenance scripts
+#   fmt          Linux    zig fmt and the platform-independent script tests
+#   publish-tip  Linux    on main, publishes the package as the `tip` release
 #
 # The release build compiles on Windows, which keeps dist/windows/build.ps1
-# and a Windows-hosted build covered.
+# and a Windows-hosted build covered. windows-release.yml runs the same jobs
+# on a release tag.
 name: Windows CI
 
 on:
@@ -24,13 +28,22 @@ on:
     branches: [main]
   # ...and on every pull request targeting the repo.
   pull_request: {}
-  # Allow manual runs from the Actions tab (once this file is on main).
+  # Allow manual runs from the Actions tab. On main, a manual run publishes
+  # the tip build even if only documentation changed.
   workflow_dispatch: {}
+  # windows-release.yml runs these jobs on a release tag.
+  workflow_call: {}
 
-# Only keep the latest run per ref; cancel superseded in-progress runs.
+# Jobs only read the repository, except publish-tip.
+permissions:
+  contents: read
+
+# Only keep the latest run per ref. A superseded run is cancelled, except on
+# main: that run publishes the tip build, so it finishes and the newest
+# waiting run starts after it.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   # dist/windows/build.sh and build.ps1 prune .zig-cache to this size before
@@ -246,6 +259,9 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          # The tip version counts the commits since the last win-v tag.
+          fetch-depth: 0
 
       # See the build job for the cache size limit.
       - name: Setup Zig
@@ -255,8 +271,36 @@ jobs:
           version: 0.17.1
           cache-size-limit: 6144
 
+      # A release tag gives the build its version, as it does locally. A
+      # build of main is a tip build: X.Y.(Z+1)-tip.N+commit, from the last
+      # win-v tag and the commits since. Anything else keeps its development
+      # version and is packaged as `dev`.
+      - name: Choose version
+        id: version
+        shell: pwsh
+        run: |
+          . .\dist\windows\release-lib.ps1
+          $buildArgs = ''
+          $asset = 'dev'
+          # The version the executable must report; empty for a development build.
+          $expected = ''
+          if ($env:GITHUB_REF -like 'refs/tags/win-v*') {
+            $expected = $env:GITHUB_REF_NAME.Substring('win-v'.Length)
+            $asset = $expected
+          } elseif ($env:GITHUB_REF -eq 'refs/heads/main') {
+            $describe = git describe --tags --long --abbrev=9 --match 'win-v[0-9]*'
+            if ($LASTEXITCODE -ne 0) { throw 'git describe found no win-v tag.' }
+            $expected = Get-TipVersion $describe
+            $buildArgs = "-Dversion-string=$expected"
+            $asset = 'tip'
+          }
+          Write-Host "Build arguments: '$buildArgs'; asset version: $asset; expected version: '$expected'"
+          "build-args=$buildArgs" >> $env:GITHUB_OUTPUT
+          "asset=$asset" >> $env:GITHUB_OUTPUT
+          "expected=$expected" >> $env:GITHUB_OUTPUT
+
       - name: Build stripped release
-        run: .\dist\windows\build.ps1 -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu -Doptimize=fast
+        run: .\dist\windows\build.ps1 -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu -Doptimize=fast ${{ steps.version.outputs.build-args }}
 
       - name: Verify portable payload and version resources (5.1 and 7)
         shell: pwsh
@@ -267,6 +311,24 @@ jobs:
               throw "Package validation failed under $engine"
             }
           }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          .\dist\windows\package.ps1 -BuildDir zig-out -OutDir package `
+            -AssetVersion '${{ steps.version.outputs.asset }}' `
+            -ExpectedVersion '${{ steps.version.outputs.expected }}' -Commit $env:GITHUB_SHA
+          Get-Content package\update.json
+
+      # publish-tip and windows-release.yml publish these files. A pull
+      # request's package is kept a few days for anyone who wants to try it.
+      - name: Upload package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-package
+          path: package/
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'pull_request' && 5 || 30 }}
 
   scripts:
     name: Script tests (Windows)
@@ -354,6 +416,16 @@ jobs:
             }
           }
 
+      - name: Test release scripts (5.1 and 7)
+        shell: pwsh
+        run: |
+          foreach ($engine in @("powershell.exe", "pwsh.exe")) {
+            & $engine -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_release_scripts.ps1
+            if ($LASTEXITCODE -ne 0) {
+              throw "Release script tests failed under $engine"
+            }
+          }
+
       - name: Test cache maintenance helpers
         run: |
           zig test src/build/cache_guard.zig -target x86_64-windows-gnu
@@ -397,3 +469,102 @@ jobs:
       # Win32 runtime file's tests.
       - name: Test Win32 test discovery
         run: python3 test/win32/test_test_discovery.py
+
+  publish-tip:
+    name: Publish tip
+    needs: [build, test, release, scripts, fmt]
+    # Not on a release tag: there github.ref is the tag.
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    # One publish at a time, never interrupted halfway.
+    concurrency:
+      group: publish-tip
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          # For the changed files and the last stable tag.
+          fetch-depth: 0
+
+      - name: Download package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-package
+          path: package
+
+      # Skip a build that is not newer than the published one, since runs can
+      # finish out of order, and a push that changed only documentation,
+      # tests or images, so tip users are not prompted for nothing. A missing or
+      # unreadable published manifest always publishes.
+      - name: Decide whether to publish
+        id: decide
+        shell: pwsh
+        run: |
+          . ./dist/windows/release-lib.ps1
+          $new = Get-Content package/update.json -Raw | ConvertFrom-Json
+          if ($new.channel -cne 'tip') { throw "Not a tip build: $($new.version)" }
+          $publish = $true
+          gh release download tip --pattern update.json --dir published 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            $old = Get-Content published/update.json -Raw | ConvertFrom-Json
+            if ((Compare-ReleaseVersion $new.version $old.version) -le 0) {
+              Write-Host "Published tip $($old.version) is not older than $($new.version)."
+              $publish = $false
+            } elseif ($env:GITHUB_EVENT_NAME -eq 'push') {
+              $changed = git diff --name-only $old.commit $env:GITHUB_SHA
+              if ($LASTEXITCODE -eq 0 -and -not (Test-TipRelevantChange @($changed))) {
+                Write-Host "Only documentation, tests or images changed since $($old.commit)."
+                $publish = $false
+              }
+            }
+          }
+          $global:LASTEXITCODE = 0
+          "publish=$("$publish".ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "version=$($new.version)" >> $env:GITHUB_OUTPUT
+
+      - name: Attest
+        if: ${{ steps.decide.outputs.publish == 'true' }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: package/*
+          create-storage-record: false
+
+      # Clients read update.json. It is removed first and uploaded last, so
+      # it never describes files that are not there; while it is missing,
+      # clients see no update.
+      - name: Publish
+        if: ${{ steps.decide.outputs.publish == 'true' }}
+        shell: pwsh
+        run: |
+          . ./dist/windows/release-lib.ps1
+          function Invoke-Gh {
+            gh @args
+            if ($LASTEXITCODE -ne 0) { throw "gh $($args -join ' ') failed" }
+          }
+          $version = '${{ steps.decide.outputs.version }}'
+          $stable = git describe --tags --abbrev=0 --match 'win-v[0-9]*'
+          $unreleased = Get-ChangelogSection -Path CHANGELOG.md -Heading Unreleased
+          New-TipReleaseNotes -Version $version -Commit $env:GITHUB_SHA -Repository $env:GITHUB_REPOSITORY `
+            -StableTag $stable -Unreleased $unreleased | Set-Content notes.md
+
+          gh release view tip *> $null
+          if ($LASTEXITCODE -ne 0) {
+            Invoke-Gh release create tip --prerelease --latest=false --target $env:GITHUB_SHA `
+              --title 'Ghostty for Windows tip' --notes 'Publishing.'
+          }
+          gh release delete-asset tip update.json --yes *> $null
+          git tag --force tip $env:GITHUB_SHA
+          git push --force origin refs/tags/tip
+          if ($LASTEXITCODE -ne 0) { throw 'Could not move the tip tag.' }
+          Invoke-Gh release upload tip (Get-Item package/*.zip).FullName package/SHA256SUMS.txt --clobber
+          Invoke-Gh release edit tip --prerelease --latest=false --title "Ghostty for Windows tip ($version)" --notes-file notes.md
+          Invoke-Gh release upload tip package/update.json --clobber
