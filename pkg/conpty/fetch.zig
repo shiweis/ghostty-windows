@@ -56,7 +56,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Only verified archive bytes reach the extractor. The build runner
     // publishes the output directory in its cache after this tool succeeds.
-    var output = try std.Io.Dir.cwd().createDirPathOpen(io, args[1], .{});
+    var output = try openEmptyDir(io, .cwd(), args[1]);
     defer output.close(io);
     const archive_name = ".conpty-package.zip";
     try output.writeFile(io, .{ .sub_path = archive_name, .data = archive });
@@ -66,6 +66,16 @@ pub fn main(init: std.process.Init) !void {
     var read_buffer: [16 * 1024]u8 = undefined;
     var reader = file.reader(io, &read_buffer);
     try std.zip.extract(output, &reader, .{});
+}
+
+/// Open the output directory, emptied. The build runner hands a rerun of
+/// this tool the directory of the run before it whenever the step's cache
+/// manifest misses while that directory is still there: after a run that
+/// failed part way, and after CI has restored the cache from an archive.
+/// Extraction refuses to replace a file, so such a rerun would always fail.
+fn openEmptyDir(io: Io, base: Io.Dir, sub_path: []const u8) !Io.Dir {
+    try base.deleteTree(io, sub_path);
+    return base.createDirPathOpen(io, sub_path, .{});
 }
 
 fn sha256Hex(bytes: []const u8) [2 * std.crypto.hash.sha2.Sha256.digest_length]u8 {
@@ -329,6 +339,26 @@ const testing = std.testing;
 test {
     // Analyze the network path too, which the other tests do not reach.
     _ = &main;
+}
+
+test "the output directory starts empty when an earlier run left files in it" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "o/package/runtimes");
+    try tmp.dir.writeFile(io, .{ .sub_path = "o/package/runtimes/conpty.dll", .data = "old" });
+
+    for ([_][]const u8{ "o/package", "o/absent/package" }) |path| {
+        var output = try openEmptyDir(io, tmp.dir, path);
+        defer output.close(io);
+        var listing = try tmp.dir.openDir(io, path, .{ .iterate = true });
+        defer listing.close(io);
+        var entries = listing.iterate();
+        try testing.expect(try entries.next(io) == null);
+        // The ZIP extractor creates each file and refuses one that exists.
+        const file = try output.createFile(io, "conpty.dll", .{ .exclusive = true });
+        file.close(io);
+    }
 }
 
 test "proxy selection follows std.http.Client.initDefaultProxies" {

@@ -445,6 +445,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Cache guard tests failed' }
           zig test src/build/cache_prune.zig -target x86_64-windows-gnu
           if ($LASTEXITCODE -ne 0) { throw 'Cache pruning tests failed' }
+          zig test src/build/windows_themes.zig -target x86_64-windows-gnu
+          if ($LASTEXITCODE -ne 0) { throw 'Theme helper tests failed' }
           python test/win32/test_cache_maintenance.py
           if ($LASTEXITCODE -ne 0) { throw 'Cache maintenance integration tests failed' }
 
@@ -470,6 +472,9 @@ jobs:
       - name: Test ConPTY download helper
         working-directory: pkg/conpty
         run: zig build test
+
+      - name: Test theme helper
+        run: zig test src/build/windows_themes.zig
 
       # Fetched package sources in zig-pkg/ are not ours to format.
       - name: zig fmt

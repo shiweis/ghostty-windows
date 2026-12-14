@@ -84,6 +84,9 @@ the underlying upstream commit when known.
   files have a build provenance attestation that `gh attestation verify`
   checks.
 - Write ZIP entry names with forward slashes on every packaging host.
+- Fix builds that failed with `PathAlreadyExists` in the theme and ConPTY
+  download steps after the Zig cache had been restored from an archive, as
+  CI does. This had failed the release build on `main` twice.
 - Print the upstream Ghostty version a build is based on in `ghostty +version`.
 - Keep pruned Zig cache entries within 6 GiB (`GHOSTTY_ZIG_CACHE_LIMIT_MIB`).
   `install-dev.ps1` keeps the three most recent builds, and
