@@ -26,6 +26,8 @@ const lb_getsel = 0x0187;
 const lb_gettopindex = 0x018E;
 const lb_getselitems = 0x0191;
 const lb_settopindex = 0x0197;
+const lb_setanchorindex = 0x019C;
+const lb_getanchorindex = 0x019D;
 const lb_setcaretindex = 0x019E;
 const lb_getcaretindex = 0x019F;
 const wm_setredraw = 0x000B;
@@ -162,11 +164,12 @@ fn create(self: *TabOverview, owner: *Window) !void {
     // LBS_EXTENDEDSEL (0x0800) lets ctrl/shift+click pick several tabs to merge.
     self.list = try self.control(std.unicode.utf8ToUtf16LeStringLiteral("LISTBOX"), empty, w32.WS_BORDER | w32.WS_VSCROLL | ws_tabstop | 0x0001 | 0x0100 | 0x0800, list_id);
     self.status = try self.control(static, empty, 0, 1004);
+    // Tab moves through the controls in creation order: the merge row is above.
+    self.merge_right_button = try self.control(button, std.unicode.utf8ToUtf16LeStringLiteral("Merge side by side"), ws_tabstop, merge_right_id);
+    self.merge_down_button = try self.control(button, std.unicode.utf8ToUtf16LeStringLiteral("Merge stacked"), ws_tabstop, merge_down_id);
     self.open_button = try self.control(button, std.unicode.utf8ToUtf16LeStringLiteral("&Switch"), ws_tabstop | 0x0001, open_id);
     self.close_button = try self.control(button, std.unicode.utf8ToUtf16LeStringLiteral("&Close tab"), ws_tabstop, close_id);
     self.cancel_button = try self.control(button, std.unicode.utf8ToUtf16LeStringLiteral("Cancel"), ws_tabstop, cancel_id);
-    self.merge_right_button = try self.control(button, std.unicode.utf8ToUtf16LeStringLiteral("Merge side by side"), ws_tabstop, merge_right_id);
-    self.merge_down_button = try self.control(button, std.unicode.utf8ToUtf16LeStringLiteral("Merge stacked"), ws_tabstop, merge_down_id);
     _ = w32.SendMessageW(self.edit.?, 0x00C5, 255, 0); // EM_SETLIMITTEXT
     self.updateAppearance();
     self.layout();
@@ -363,6 +366,8 @@ pub fn refresh(self: *TabOverview) void {
             if (i != selected and std.mem.indexOfScalar(u64, previous_ids[0..previous_count], id) != null)
                 _ = w32.SendMessageW(list, lb_setsel, 1, @intCast(i));
         }
+        // LB_SETSEL moves the anchor that shift+click extends from.
+        _ = w32.SendMessageW(list, lb_setanchorindex, selected, 0);
         _ = w32.SendMessageW(list, lb_setcaretindex, selected, 0);
         // Preserve manual scrolling on title-only updates. After reordering
         // or filtering, let LB_SETCARETINDEX keep the new selection in view.
@@ -639,6 +644,8 @@ test "tab overview native controls filtering stable selection DPI and teardown" 
     try testing.expectEqual(@as(usize, 2), overview.selectedTabIndices(&picked));
     try testing.expectEqualSlices(usize, &.{ 0, 2 }, picked[0..2]);
     try testing.expectEqual(@as(?u64, 12), overview.selectedID());
+    // Shift+click extends from the focused tab, not from the last one restored.
+    try testing.expectEqual(@as(isize, 2), w32.SendMessageW(overview.list.?, lb_getanchorindex, 0, 0));
 
     // Remove the selected session before activation. It must not activate
     // whichever tab later occupies its stale list position.
