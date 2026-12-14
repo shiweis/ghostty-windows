@@ -42,7 +42,9 @@ lib_version: std.SemanticVersion = .{ .major = 0, .minor = 0, .patch = 0 },
 
 /// The application version from build.zig.zon or the VERSION file. That
 /// file follows upstream, so in the Windows fork, which has its own version
-/// numbers, it names the upstream version the build is based on.
+/// numbers, it names the upstream version the build is based on. A source
+/// tarball made by `zig build dist` is the exception: its VERSION file holds
+/// the version of the build that made it.
 base_version: []const u8 = "",
 
 /// The absolute path the Ghostty executable is installed at, for the Linux

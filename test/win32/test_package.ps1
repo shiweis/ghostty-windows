@@ -159,7 +159,8 @@ try {
     }
     # The fork has its own version numbers, so the build names its upstream base.
     # The executable is a GUI program, so PowerShell waits for it only when its output is piped.
-    $about = (& (Join-Path $work 'ghostty\ghostty.exe') --version | Out-String) -replace "`r`n", "`n"
+    $about = & (Join-Path $work 'ghostty\ghostty.exe') --version | Out-String
+    if ($LASTEXITCODE -ne 0 -or -not $about.Trim()) { throw "The packaged ghostty --version failed (exit $LASTEXITCODE)." }
     if ($about -notmatch '(?m)^  - upstream: \d+\.\d+\.\d+') { throw 'ghostty --version does not name the upstream version.' }
 
     $rejected = $false
