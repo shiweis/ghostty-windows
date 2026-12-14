@@ -27,8 +27,16 @@ on:
   # Run after merges land on main...
   push:
     branches: [main]
+    # The project site has its own workflow, site.yml. A change that touches
+    # nothing else builds no Windows binary and publishes no tip build.
+    paths-ignore:
+      - "site/**"
+      - ".github/workflows/site.yml"
   # ...and on every pull request targeting the repo.
-  pull_request: {}
+  pull_request:
+    paths-ignore:
+      - "site/**"
+      - ".github/workflows/site.yml"
   # Allow manual runs from the Actions tab. On main, a manual run publishes
   # the tip build even if only documentation changed.
   workflow_dispatch: {}
@@ -522,8 +530,8 @@ jobs:
 
       # Skip a build that is not newer than the published one, since runs can
       # finish out of order, and a push that changed only documentation,
-      # tests or images, so tip users are not prompted for nothing. A missing or
-      # unreadable published manifest always publishes.
+      # tests, images or the project site, so tip users are not prompted for
+      # nothing. A missing or unreadable published manifest always publishes.
       - name: Decide whether to publish
         id: decide
         shell: pwsh
@@ -548,7 +556,7 @@ jobs:
             } elseif ($old -and "$($old.commit)" -cmatch '^[0-9a-f]{40}$' -and $env:GITHUB_EVENT_NAME -eq 'push') {
               $changed = git diff --name-only $old.commit $env:GITHUB_SHA
               if ($LASTEXITCODE -eq 0 -and -not (Test-TipRelevantChange @($changed))) {
-                Write-Host "Only documentation, tests or images changed since $($old.commit)."
+                Write-Host "Only documentation, tests, images or the site changed since $($old.commit)."
                 $publish = $false
               }
             }

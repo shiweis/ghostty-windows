@@ -1,0 +1,16 @@
+{
+  "name": "ghostwin-site",
+  "private": true,
+  "type": "module",
+  "description": "Static project site for GhostWin",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node check.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "markdown-it": "15.0.3"
+  }
+}

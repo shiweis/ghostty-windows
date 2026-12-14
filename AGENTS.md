@@ -37,6 +37,7 @@ A file for [guiding coding agents](https://agents.md/).
 - Native Windows app: `src/apprt/win32/`
 - Windows integration tests: `test/win32/`
 - Windows resources and packaging: `dist/windows/`
+- Project site (ghostwin.dev): `site/`, see `site/README.md`
 
 ## Windows Development
 
@@ -123,8 +124,12 @@ A file for [guiding coding agents](https://agents.md/).
   the GitHub release, or leaves a draft when asked to. Starting a release is a maintainer operation; keep
   `## Unreleased` in `CHANGELOG.md` current so that it can be cut at any time.
 - Every push to `main` that passes Windows CI and changes more than
-  documentation, tests or images is published as the rolling `tip`
-  pre-release. Do not move the `tip` tag or edit that release by hand.
+  documentation, tests, images or the project site is published as the
+  rolling `tip` pre-release. Do not move the `tip` tag or edit that release
+  by hand.
+- A change that touches only `site/` or `.github/workflows/site.yml` does
+  not run Windows CI. After changing the site, run `npm run build` and
+  `npm run check` in `site/`.
 
 ### Win32 Implementation Notes
 

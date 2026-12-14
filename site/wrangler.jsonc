@@ -1,0 +1,19 @@
+// The site is a Cloudflare Worker that serves only static assets: there is
+// no Worker script. `npm run build` writes dist/, and .github/workflows/site.yml
+// deploys it.
+{
+  "name": "ghostwin-site",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page",
+  },
+  // The first deploy attaches this host name and creates its DNS record in
+  // the zone. It must be the host of "origin" in site.config.json.
+  "routes": [{ "pattern": "ghostwin.dev", "custom_domain": true }],
+  // Only the custom domain serves the site. Pull request previews get a
+  // workers.dev address, which Cloudflare marks noindex.
+  "workers_dev": false,
+  "preview_urls": true,
+}

@@ -59,6 +59,10 @@ try {
 $quiet = @('README.md', 'docs/a/b.md', 'test/win32/x.ps1', 'images/x.png', 'docs\x.txt')
 Assert-Equal $false (Test-TipRelevantChange $quiet) 'documentation, tests and images'
 Assert-Equal $true (Test-TipRelevantChange @('.github/workflows/windows-ci.yml')) 'workflow change'
+$site = @('site/content/index.md', 'site/build.mjs', 'site\wrangler.jsonc', '.github/workflows/site.yml')
+Assert-Equal $false (Test-TipRelevantChange $site) 'project site and its workflow'
+Assert-Equal $true (Test-TipRelevantChange @('site/build.mjs', 'src/main.zig')) 'site and source change'
+Assert-Equal $true (Test-TipRelevantChange @('website/index.html', 'sites/x')) 'a path that only starts like the site'
 Assert-Equal $true (Test-TipRelevantChange @('README.md', 'src/main.zig')) 'source change'
 Assert-Equal $true (Test-TipRelevantChange @('dist/windows/package.ps1')) 'packaging change'
 Assert-Equal $false (Test-TipRelevantChange @()) 'no change'

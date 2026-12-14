@@ -277,8 +277,8 @@ All keybindings are configurable via the `keybind` config option. These are the 
 | Action | Shortcut |
 |--------|----------|
 | New tab | `Ctrl+Shift+T` |
-| Next tab | `Ctrl+Page Down` |
-| Previous tab | `Ctrl+Page Up` |
+| Next tab | `Ctrl+Tab` or `Ctrl+Page Down` |
+| Previous tab | `Ctrl+Shift+Tab` or `Ctrl+Page Up` |
 | Go to tab 1–8 | `Alt+1` – `Alt+8` |
 | Go to last tab | `Alt+9` |
 | Move tab left | `Ctrl+Shift+Page Up` |
@@ -308,11 +308,12 @@ share the merge direction equally, and splits inside each tab keep their sizes.
 |--------|----------|
 | Split right | `Ctrl+Shift+O` |
 | Split down | `Ctrl+Shift+E` |
-| Focus next pane | `Ctrl+Shift+]` |
-| Focus previous pane | `Ctrl+Shift+[` |
+| Focus pane in a direction | `Ctrl+Alt+Arrow` |
+| Focus next pane | `Win+Ctrl+]` |
+| Focus previous pane | `Win+Ctrl+[` |
+| Toggle split zoom | `Ctrl+Shift+Enter` |
+| Resize split | `Win+Ctrl+Shift+Arrow`, or mouse drag on divider |
 | Equalize splits | Configurable (`equalize_splits`) |
-| Toggle split zoom | Configurable (`toggle_split_zoom`) |
-| Resize split | Mouse drag on divider |
 | Equalize split | Double-click divider |
 
 ### Text & Clipboard

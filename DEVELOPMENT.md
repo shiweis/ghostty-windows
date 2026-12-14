@@ -212,9 +212,11 @@ publish. Nothing is built or attached by hand.
 | tip     | Windows CI passes on a push to `main`                                                            | One rolling pre-release, tag `tip` |
 | stable  | A maintainer runs Windows Promote, or publishes the draft that a pushed `win-vX.Y.Z` tag creates | One release per tag                |
 
-A tip publish is skipped when a push changes only documentation, tests or
-images. Running the Windows CI workflow by hand on `main` publishes even
-then, unless that commit is already the published tip. Windows Promote
+A tip publish is skipped when a push changes only documentation, tests,
+images or the project site in `site/`. A push that touches nothing but the
+site and its workflow does not run Windows CI at all. Running the Windows CI
+workflow by hand on `main` publishes even then, unless that commit is already
+the published tip. Windows Promote
 starts such a run after it has tagged a release, so that tip moves past the
 new stable version. Do not move the `tip` tag or edit that release by hand.
 
