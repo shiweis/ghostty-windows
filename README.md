@@ -1,9 +1,9 @@
 <h1 align="center">GhostWin</h1>
 
 <p align="center">
-  <strong>A fast, native, GPU-accelerated terminal emulator for Windows 10 and Windows 11.</strong>
+  <strong>An unofficial, native port of <a href="https://github.com/ghostty-org/ghostty">Ghostty</a> for Windows 10 and Windows 11.</strong>
   <br>
-  An unofficial Windows port of <a href="https://github.com/ghostty-org/ghostty">Ghostty</a>. No WSL, Cygwin or compatibility layer required.
+  A fast, GPU-accelerated terminal emulator with tabs, split panes and a quick terminal. No WSL, Cygwin or compatibility layer required.
   <br>
   <sub>Formerly Ghostty for Windows. Not affiliated with the Ghostty project.</sub>
 </p>
@@ -18,6 +18,8 @@
 
 <p align="center">
   <a href="https://github.com/shiweis/ghostwin/releases/latest"><strong>Download</strong></a>
+  ·
+  <a href="#goals">Goals</a>
   ·
   <a href="#features">Features</a>
   ·
@@ -35,6 +37,10 @@
 </p>
 
 ## About
+
+Looking for Ghostty for Windows? The Ghostty project ships macOS and Linux
+applications and has no Windows application. GhostWin is an independent port
+that fills that gap.
 
 GhostWin brings [Ghostty](https://ghostty.org), the fast and
 feature-rich GPU-accelerated terminal emulator, to Windows as a native
@@ -54,6 +60,24 @@ PowerShell, cmd.exe and WSL shells through ConPTY.
 >
 > The project was called Ghostty for Windows up to version 1.4.0. The
 > executable is now `ghostwin.exe`; your configuration stays where it was.
+
+## Goals
+
+GhostWin exists to fill one gap: Ghostty has no Windows application. It aims
+to be what a Windows application from the Ghostty project would be, and
+nothing more.
+
+- **Stay current with upstream.** The terminal emulation, renderer, font
+  system and configuration are Ghostty's, and upstream `main` is merged
+  regularly. When upstream ships something this fork did differently,
+  upstream's version replaces the fork's.
+- **No bloat.** GhostWin is not a different terminal built on Ghostty. The
+  reference is Ghostty's macOS application: the aim is that experience on
+  Windows, so changes stay in the Windows application and additions of the
+  fork's own are few and small.
+- **Native on Windows.** A Win32 application with native tabs, split panes,
+  IME input and a ConPTY backend for PowerShell, cmd.exe and WSL. No WSL,
+  Cygwin, Electron or compatibility layer underneath.
 
 ## Download and install
 
@@ -454,6 +478,15 @@ software substitute.
 
 ## FAQ
 
+### Is there a Ghostty for Windows?
+
+Not from the Ghostty project: it publishes applications for macOS and Linux
+only. GhostWin is an unofficial port that runs Ghostty's terminal core,
+renderer and configuration in a native Windows 10 and Windows 11 application.
+Download the portable ZIP from the
+[latest release](https://github.com/shiweis/ghostwin/releases/latest); there
+is nothing to install and WSL is not required.
+
 ### Is this the official Ghostty for Windows?
 
 No. Upstream Ghostty officially supports macOS and Linux. GhostWin
@@ -531,6 +564,13 @@ Bug reports and pull requests are welcome. Search the
 and include your Windows version, GhostWin version and steps to reproduce.
 Keep pull requests focused and add a test for behavioral changes when
 practical.
+
+Feature requests are weighed against the [goals](#goals). A change to the
+Windows application, or one that brings it closer to Ghostty's macOS
+application, fits. A change to terminal behavior, the configuration format or
+anything else the platforms share belongs
+[upstream](https://github.com/ghostty-org/ghostty), and arrives here with the
+next merge.
 
 ## License
 
