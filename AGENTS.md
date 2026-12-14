@@ -116,11 +116,12 @@ A file for [guiding coding agents](https://agents.md/).
   `vX.Y.Z` tags. Local release packaging (`package.sh --release`) must run on the
   exact release tag so the binary and ZIP obtain the intended semantic
   version; CI builds published releases from the tag by itself.
-- For a release, follow "Releases" in `DEVELOPMENT.md`: update `CHANGELOG.md`
-  and all numeric/string version fields in `dist/windows/ghostty.rc`, commit,
-  then create and push the annotated `win-vX.Y.Z` tag. The Windows Release
-  workflow tests the tag and creates a draft GitHub release. Publishing the
-  draft is a maintainer operation.
+- For a release, follow "Releases" in `DEVELOPMENT.md`. The Windows Promote
+  workflow, run on `main`, updates `CHANGELOG.md` and the version fields in
+  `dist/windows/ghostty.rc`, commits, pushes the annotated `win-vX.Y.Z` tag
+  and starts the Windows Release workflow, which tests the tag and publishes
+  the GitHub release, or leaves a draft when asked to. Starting a release is a maintainer operation; keep
+  `## Unreleased` in `CHANGELOG.md` current so that it can be cut at any time.
 - Every push to `main` that passes Windows CI and changes more than
   documentation, tests or images is published as the rolling `tip`
   pre-release. Do not move the `tip` tag or edit that release by hand.

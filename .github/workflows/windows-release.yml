@@ -5,12 +5,23 @@
 # the package that CI built. A maintainer reads the draft and publishes it.
 # Until then no client sees the release: `releases/latest` skips drafts.
 #
+# windows-promote.yml starts this workflow on the tag it has just pushed,
+# since a tag pushed with a workflow's token starts nothing by itself. That
+# run publishes the release unless it was asked for a draft.
+#
 # The release policy is in DEVELOPMENT.md under "Releases".
 name: Windows Release
 
 on:
   push:
     tags: ["win-v*"]
+  # Run on a win-v tag, not on a branch.
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: Stop at a draft release instead of publishing it
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -25,6 +36,9 @@ jobs:
     name: Validate tag
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -37,6 +51,11 @@ jobs:
           . ./dist/windows/release-lib.ps1
           $tag = $env:GITHUB_REF_NAME
           if ($tag -cnotmatch '^win-v[0-9]+\.[0-9]+\.[0-9]+$') { throw "Release tags are win-vX.Y.Z, not $tag" }
+          # Before anything is built: a published release is never replaced.
+          # A draft is invisible to this job's token and is refreshed later.
+          $draft = gh release view $tag --json isDraft --jq .isDraft 2>$null
+          if ($LASTEXITCODE -eq 0 -and $draft -cne 'true') { throw "$tag is already published." }
+          $global:LASTEXITCODE = 0
           # The checkout can leave the pushed tag pointing straight at its
           # commit. Fetch the tag object itself before checking its type.
           git fetch --force origin "refs/tags/${tag}:refs/tags/${tag}"
@@ -59,7 +78,7 @@ jobs:
       attestations: write
 
   publish:
-    name: Draft release
+    name: Release
     needs: ci
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -70,6 +89,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      # A pushed tag always stops at a draft.
+      KEEP_DRAFT: ${{ github.event_name == 'push' || inputs.draft }}
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -98,7 +119,9 @@ jobs:
           subject-path: package/*
           create-storage-record: false
 
-      - name: Create draft release
+      # The release is a draft until every file is attached, so it is
+      # never public while incomplete.
+      - name: Create release
         shell: pwsh
         run: |
           . ./dist/windows/release-lib.ps1
@@ -119,4 +142,14 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Could not update the draft release notes.' }
           } else {
             throw "$tag is already published. A published release is not replaced."
+          }
+          if ($env:KEEP_DRAFT -cne 'true') {
+            # Latest unless a newer release tag exists, so that a hotfix for
+            # an older line does not displace a newer release.
+            $newer = @(git ls-remote --tags --refs origin 'refs/tags/win-v*' |
+                ForEach-Object { ($_ -split '/')[-1] } |
+                Where-Object { $_ -cmatch '^win-v[0-9]+\.[0-9]+\.[0-9]+$' -and (Compare-ReleaseVersion $_.Substring(5) $version) -gt 0 })
+            $latest = if ($newer.Count -gt 0) { '--latest=false' } else { '--latest' }
+            gh release edit $tag --draft=false $latest
+            if ($LASTEXITCODE -ne 0) { throw 'The draft release is complete but could not be published.' }
           }
