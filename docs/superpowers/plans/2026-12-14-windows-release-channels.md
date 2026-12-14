@@ -1572,6 +1572,10 @@ repository is authoritative where it differs from the listings above.
   listing of `Test-TipRelevantChange` and its test above still show the
   earlier rule. The test also covers two more orderings and the exact notes
   text.
+- **Tasks 1 and 2:** `Get-ReleaseChannel` returns `dev` for a version that
+  is neither `X.Y.Z` nor `X.Y.Z-tip.N`, and such a package's `update.json`
+  names a `dev` release, so a pull request or local package cannot pass for
+  a tip build.
 - **Task 2:** `package.ps1` checks `-Commit` before writing anything, rejects
   a version-shaped `-AssetVersion` that differs from the executable's
   version, and no longer lets cleanup hide an error. Its test changes a
@@ -1590,8 +1594,10 @@ repository is authoritative where it differs from the listings above.
   also passes `-ExpectedVersion` for tag and tip builds, hands step outputs
   to scripts through environment variables, fetches full history only where
   the version needs it, waits for `core-tests`, publishes when the published
-  manifest cannot be read, and moves the `tip` tag before it removes
-  `update.json`.
+  manifest cannot be read, and moves the `tip` tag before it creates the
+  release or removes `update.json`. The repository inherited a `tip` tag
+  from upstream, so the first publish moves that tag from an upstream commit
+  to `main`.
 - **Task 6:** the tag check is case-sensitive and ASCII-only, and a rerun
   refreshes an existing draft and refuses to touch a published release.
 - **Task 7:** the documentation says that a maintainer publishes the stable

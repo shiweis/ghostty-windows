@@ -204,6 +204,9 @@ Every release carries `update.json`. It is the only file the updater reads.
 }
 ```
 
+`channel` is `stable`, `tip`, or `dev` for a package that is neither, such
+as a pull request build or a local one. A `dev` manifest is never published.
+
 `assets.installer` is absent until phase 2. The manifest is fetched from
 release download URLs instead of the REST API, which allows an address only
 60 unauthenticated requests an hour. A test on 2026-12-14 showed that
@@ -234,15 +237,17 @@ returns the newest `win-v` tag.
    they hold the build's flags and the Zig version.
 2. Stop if the published `update.json` already has a version that is not
    older than this one. Runs can finish out of order.
-3. Delete `update.json` from the `tip` release.
-4. Move the `tip` tag to the commit and replace the ZIP, installer and
-   `SHA256SUMS.txt`.
+3. Move the `tip` tag to the commit, and create the `tip` release if it
+   does not exist yet. The tag moves before anything else changes, so a
+   refused push leaves the published build untouched.
+4. Delete `update.json` from the `tip` release and replace the ZIP,
+   installer and `SHA256SUMS.txt`.
 5. Rewrite the release body: version, commit, the `Unreleased` section of
    `CHANGELOG.md` and a compare link to the last stable tag.
 6. Upload the new `update.json`.
 
 Uploading the manifest last means a client never sees a manifest that
-describes files that are not there. During steps 3 to 6 the manifest is
+describes files that are not there. During steps 4 to 6 the manifest is
 missing, which the updater treats as "no update".
 
 The job has its own concurrency group and does not cancel a run in
@@ -257,8 +262,9 @@ A new workflow, `windows-release.yml`, runs when a `win-v*` tag is pushed.
 2. Run Windows CI on the tag. `windows-ci.yml` gains `workflow_call` so the
    release workflow reuses the same jobs. Its `release` job takes the
    version from the tag, as the build already does, packages with
-   `AssetVersion` set to that version, and uploads the staged files and the
-   packaged files as two artifacts.
+   `AssetVersion` set to that version, and uploads the packaged files as
+   the `windows-package` artifact. From phase 3 it also uploads the staged
+   files, so that signing can sit between staging and packing.
 3. With signing off, use the packaged files as they are. With signing on
    (phase 3), sign the staged `ghostty.exe`, run `pack`, sign the installer
    and run `manifest`. Either way, nothing is compiled a second time.
