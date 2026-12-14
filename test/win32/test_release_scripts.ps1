@@ -29,6 +29,8 @@ Assert-Equal 1 (Compare-ReleaseVersion '1.5.1-tip.1+aaa' '1.5.0') 'tip after a r
 Assert-Equal 0 (Compare-ReleaseVersion '1.4.1-tip.49+aaa' '1.4.1-tip.49+bbb') 'build metadata is ignored'
 Assert-Equal 1 (Compare-ReleaseVersion '1.10.0' '1.9.0') 'numbers compare as numbers'
 Assert-Equal 0 (Compare-ReleaseVersion '1.4.0' '1.4.0') 'equal versions'
+Assert-Equal 1 (Compare-ReleaseVersion '1.4.1' '1.4.1-tip.49+aaa') 'the patch release follows its tip builds'
+Assert-Equal 1 (Compare-ReleaseVersion '1.4.1-tip.10+aaa' '1.4.1-tip.9+bbb') 'a higher tip number is newer'
 Assert-Throws { Compare-ReleaseVersion '1.4.1-main+abc' '1.4.0' } 'Not a release version' 'development version'
 
 Assert-Equal 'stable' (Get-ReleaseChannel '1.5.0') 'stable channel'
@@ -50,8 +52,9 @@ try {
 }
 
 # Tip users are not prompted for changes that cannot reach them.
-$quiet = @('README.md', 'docs/a/b.md', 'test/win32/x.ps1', '.github/workflows/windows-ci.yml', 'images/x.png', 'docs\x.txt')
-Assert-Equal $false (Test-TipRelevantChange $quiet) 'documentation, tests and CI'
+$quiet = @('README.md', 'docs/a/b.md', 'test/win32/x.ps1', 'images/x.png', 'docs\x.txt')
+Assert-Equal $false (Test-TipRelevantChange $quiet) 'documentation, tests and images'
+Assert-Equal $true (Test-TipRelevantChange @('.github/workflows/windows-ci.yml')) 'workflow change'
 Assert-Equal $true (Test-TipRelevantChange @('README.md', 'src/main.zig')) 'source change'
 Assert-Equal $true (Test-TipRelevantChange @('dist/windows/package.ps1')) 'packaging change'
 Assert-Equal $false (Test-TipRelevantChange @()) 'no change'
@@ -61,5 +64,18 @@ $notes = New-TipReleaseNotes -Version '1.4.1-tip.49+51f30742d' -Commit ('5' * 40
 foreach ($expected in '1.4.1-tip.49+51f30742d', "https://github.com/owner/repo/compare/win-v1.4.0...$('5' * 40)", '- One fix.', 'not signed') {
     if (-not $notes.Contains($expected)) { throw "Tip release notes do not contain '$expected'." }
 }
+
+$plain = New-TipReleaseNotes -Version '1.4.1-tip.2+abcdef012' -Commit ('a' * 40) -Repository 'owner/repo' -StableTag 'win-v1.4.0'
+$expectedPlain = @(
+    'Pre-release build of `main`, replaced by every change that passes CI. It is not signed.',
+    '',
+    '- Version: `1.4.1-tip.2+abcdef012`',
+    "- Commit: [aaaaaaaaa](https://github.com/owner/repo/commit/$('a' * 40))",
+    "- Changes since win-v1.4.0: [compare](https://github.com/owner/repo/compare/win-v1.4.0...$('a' * 40))",
+    '',
+    'Download `ghostty-windows-x64-tip.zip`, extract it and run `ghostty.exe`.',
+    'Check a download with `gh attestation verify <file> -R owner/repo`.'
+) -join "`n"
+Assert-Equal $expectedPlain $plain 'tip release notes without changelog text'
 
 Write-Output "PowerShell $($PSVersionTable.PSVersion) release script checks passed."
