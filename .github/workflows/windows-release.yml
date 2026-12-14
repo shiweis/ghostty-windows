@@ -36,7 +36,7 @@ jobs:
         run: |
           . ./dist/windows/release-lib.ps1
           $tag = $env:GITHUB_REF_NAME
-          if ($tag -notmatch '^win-v\d+\.\d+\.\d+$') { throw "Release tags are win-vX.Y.Z, not $tag" }
+          if ($tag -cnotmatch '^win-v[0-9]+\.[0-9]+\.[0-9]+$') { throw "Release tags are win-vX.Y.Z, not $tag" }
           # The checkout can leave the pushed tag pointing straight at its
           # commit. Fetch the tag object itself before checking its type.
           git fetch --force origin "refs/tags/${tag}:refs/tags/${tag}"
@@ -105,6 +105,18 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           $version = $tag.Substring('win-v'.Length)
           Get-ChangelogSection -Path CHANGELOG.md -Heading $tag | Set-Content notes.md
-          gh release create $tag --draft --verify-tag --title "Ghostty for Windows $version" `
-            --notes-file notes.md (Get-ChildItem package -File).FullName
-          if ($LASTEXITCODE -ne 0) { throw 'Could not create the draft release.' }
+          $files = (Get-ChildItem package -File).FullName
+          $draft = gh release view $tag --json isDraft --jq .isDraft 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --draft --verify-tag --title "Ghostty for Windows $version" `
+              --notes-file notes.md $files
+            if ($LASTEXITCODE -ne 0) { throw 'Could not create the draft release.' }
+          } elseif ($draft -ceq 'true') {
+            # A rerun: refresh the draft instead of creating a second one.
+            gh release upload $tag $files --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'Could not update the draft release.' }
+            gh release edit $tag --notes-file notes.md
+            if ($LASTEXITCODE -ne 0) { throw 'Could not update the draft release notes.' }
+          } else {
+            throw "$tag is already published. A published release is not replaced."
+          }
