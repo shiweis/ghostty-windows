@@ -87,8 +87,9 @@ only when the repository variable `SITE_DEPLOY` is `true`:
 
 1. Publish a release under the GhostWin name first. The download page names
    `ghostwin-x64-<version>.zip`, which no release has before that.
-2. In the Cloudflare dashboard, create an API token from the "Edit Cloudflare
-   Workers" template, limited to this account and the `ghostwin.dev` zone.
+2. In the Cloudflare dashboard, under Manage account, Account API tokens,
+   create a token with two policies: Workers Scripts Edit on the account, and
+   Workers Routes Edit on the `ghostwin.dev` domain only.
 3. Store it and the account ID as repository secrets:
 
    ```bash
