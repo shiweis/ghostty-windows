@@ -67,6 +67,128 @@ try {
     if ((& $verify -BuildDir $testRoot -Portable -ExpectedVersion $version) -cne $version) {
         throw 'Portable layout failed verification.'
     }
+    # Package the real build and check what would be published.
+    . (Join-Path $PSScriptRoot '..\..\dist\windows\release-lib.ps1')
+    $package = Join-Path $PSScriptRoot '..\..\dist\windows\package.ps1'
+    $commit = 'a' * 40
+    $published = '2026-01-02T03:04:05Z'
+    $out = Join-Path $testRoot 'out'
+    $packaged = & $package -BuildDir $BuildDir -OutDir $out -AssetVersion 'tip' -Commit $commit -PublishedAt $published
+    if ($packaged -cne $version) { throw "package.ps1 reported '$packaged', expected $version." }
+
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zipPath = Join-Path $out 'ghostty-windows-x64-tip.zip'
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+    try {
+        $entries = @($archive.Entries | ForEach-Object { $_.FullName })
+        $reader = New-Object System.IO.StreamReader ($archive.GetEntry('ghostty/README.txt').Open())
+        try { $readme = $reader.ReadToEnd() } finally { $reader.Dispose() }
+    } finally { $archive.Dispose() }
+    foreach ($entry in $entries) {
+        # Some extractors treat a backslash as part of a file name.
+        if ($entry.Contains('\') -or -not $entry.StartsWith('ghostty/')) { throw "Bad ZIP entry name: $entry" }
+    }
+    foreach ($expected in 'ghostty.exe', 'conpty.dll', 'OpenConsole.exe', 'LICENSE', 'README.txt',
+        'share/terminfo/ghostty.terminfo', 'share/licenses/conpty/LICENSE.txt',
+        'share/ghostty/shell-integration/powershell/ghostty-shell-integration.ps1') {
+        if ($entries -cnotcontains "ghostty/$expected") { throw "ZIP is missing $expected" }
+    }
+    if (-not ($entries | Where-Object { $_.StartsWith('ghostty/share/ghostty/themes/') })) { throw 'ZIP has no themes.' }
+    $terminfo = @($entries | Where-Object { $_.StartsWith('ghostty/share/terminfo/') })
+    if ($terminfo.Count -ne 1 -or $terminfo[0] -cne 'ghostty/share/terminfo/ghostty.terminfo') {
+        throw 'ZIP has terminfo entries other than the source file.'
+    }
+    if (-not $readme.Contains($version)) { throw 'README.txt does not name the version.' }
+
+    $channel = Get-ReleaseChannel $version
+    $tag = if ($channel -eq 'stable') { "win-v$version" } else { $channel }
+    $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $raw = [System.IO.File]::ReadAllText((Join-Path $out 'update.json'))
+    # PowerShell 7 turns date strings into dates when it parses JSON.
+    if ($raw -notmatch '"published_at":\s*"2026-01-02T03:04:05Z"') { throw 'update.json has the wrong published_at.' }
+    $manifest = $raw | ConvertFrom-Json
+    $releases = 'https://github.com/shiweis/ghostty-windows/releases'
+    $fields = [ordered]@{
+        schema = '1'; channel = $channel; version = $version; commit = $commit
+        notes_url = "$releases/tag/$tag"
+    }
+    foreach ($key in $fields.Keys) {
+        if ("$($manifest.$key)" -cne $fields[$key]) {
+            throw "update.json $key is '$($manifest.$key)', expected '$($fields[$key])'."
+        }
+    }
+    if ($manifest.assets.zip.url -cne "$releases/download/$tag/ghostty-windows-x64-tip.zip" -or
+        $manifest.assets.zip.sha256 -cne $zipHash -or
+        $manifest.assets.zip.size -ne (Get-Item -LiteralPath $zipPath).Length) {
+        throw 'update.json does not describe the ZIP.'
+    }
+    if ($manifest.assets.PSObject.Properties.Name -contains 'installer') { throw 'update.json lists an installer.' }
+    $sums = [System.IO.File]::ReadAllText((Join-Path $out 'SHA256SUMS.txt'))
+    if ($sums -cne "$zipHash  ghostty-windows-x64-tip.zip`n") { throw 'SHA256SUMS.txt does not match the ZIP.' }
+
+    # The release workflow runs the stages one at a time, with signing between them.
+    $work = Join-Path $testRoot 'work'
+    $stagedOut = Join-Path $testRoot 'staged-out'
+    & $package -BuildDir $BuildDir -OutDir $stagedOut -WorkDir $work -Stage stage -Commit $commit | Out-Null
+    # Stand in for signing: `pack` must take the staged files as it finds them.
+    [System.IO.File]::AppendAllText((Join-Path $work 'ghostty\README.txt'), "`nchanged after staging`n")
+    foreach ($step in 'pack', 'manifest') {
+        & $package -OutDir $stagedOut -WorkDir $work -Stage $step -Commit $commit | Out-Null
+    }
+    $stagedZip = Join-Path $stagedOut "ghostty-windows-x64-$version.zip"
+    $stagedRaw = [System.IO.File]::ReadAllText((Join-Path $stagedOut 'update.json'))
+    $stagedManifest = $stagedRaw | ConvertFrom-Json
+    if ($stagedManifest.assets.zip.sha256 -cne (Get-FileHash -LiteralPath $stagedZip -Algorithm SHA256).Hash.ToLowerInvariant()) {
+        throw 'Staged packaging wrote a manifest that does not match its ZIP.'
+    }
+    if ($stagedRaw -notmatch '"published_at":\s*"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"') {
+        throw 'The default published_at is not a UTC timestamp.'
+    }
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($stagedZip)
+    try {
+        $reader = New-Object System.IO.StreamReader ($archive.GetEntry('ghostty/README.txt').Open())
+        try { $stagedReadme = $reader.ReadToEnd() } finally { $reader.Dispose() }
+    } finally { $archive.Dispose() }
+    if (-not $stagedReadme.Contains('changed after staging')) { throw 'pack did not use the staged files as they were.' }
+
+    & $package -OutDir $stagedOut -WorkDir $work -Stage manifest -Commit $commit -Tag 'win-v9.9.9' | Out-Null
+    $tagged = [System.IO.File]::ReadAllText((Join-Path $stagedOut 'update.json')) | ConvertFrom-Json
+    if ($tagged.notes_url -cne "$releases/tag/win-v9.9.9" -or
+        $tagged.assets.zip.url -cne "$releases/download/win-v9.9.9/ghostty-windows-x64-$version.zip") {
+        throw 'update.json does not use the given tag.'
+    }
+    # The fork has its own version numbers, so the build names its upstream base.
+    # The executable is a GUI program, so PowerShell waits for it only when its output is piped.
+    $about = & (Join-Path $work 'ghostty\ghostty.exe') --version | Out-String
+    if ($LASTEXITCODE -ne 0 -or -not $about.Trim()) { throw "The packaged ghostty --version failed (exit $LASTEXITCODE)." }
+    if ($about -notmatch '(?m)^  - upstream: \d+\.\d+\.\d+') { throw 'ghostty --version does not name the upstream version.' }
+
+    $rejected = $false
+    try { & $package -BuildDir $BuildDir -OutDir $stagedOut -Stage pack -Commit $commit | Out-Null }
+    catch { $rejected = $_ -match '-WorkDir is required' }
+    if (-not $rejected) { throw 'A single stage without -WorkDir was not rejected.' }
+
+    $rejectedOut = Join-Path $testRoot 'rejected-out'
+    $rejected = $false
+    try { & $package -BuildDir $BuildDir -OutDir $rejectedOut -Commit $commit -ExpectedVersion '0.0.0-unexpected' | Out-Null }
+    catch { $rejected = $_ -match 'does not match expected version' }
+    if (-not $rejected -or (Test-Path (Join-Path $rejectedOut '*.zip'))) {
+        throw 'A mismatched version was packaged.'
+    }
+
+    $rejected = $false
+    try { & $package -BuildDir $BuildDir -OutDir $rejectedOut -AssetVersion '0.0.1' -Commit $commit | Out-Null }
+    catch { $rejected = $_ -match 'names a version other than' }
+    if (-not $rejected -or (Test-Path (Join-Path $rejectedOut '*.zip'))) {
+        throw 'A mismatched -AssetVersion was packaged.'
+    }
+
+    $rejected = $false
+    try { & $package -BuildDir $BuildDir -OutDir $rejectedOut | Out-Null }
+    catch { $rejected = $_ -match '-Commit must be' }
+    if (-not $rejected -or (Test-Path (Join-Path $rejectedOut '*.zip'))) {
+        throw 'Packaging without -Commit was not rejected up front.'
+    }
     Write-Output "PowerShell $($PSVersionTable.PSVersion) package validation checks passed ($version)."
 } finally {
     if (Test-Path -LiteralPath $testRoot) { Remove-Item -LiteralPath $testRoot -Recurse -Force }

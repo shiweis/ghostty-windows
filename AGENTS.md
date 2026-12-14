@@ -101,7 +101,9 @@ A file for [guiding coding agents](https://agents.md/).
 
 ### Windows Resources and Packaging
 
-- Create the portable release ZIP with `bash dist/windows/package.sh`.
+- Create a local portable ZIP with `bash dist/windows/package.sh`. It builds
+  and then runs `dist/windows/package.ps1`, the script CI uses. Published
+  files come from CI, never from a local build.
 - Keep `ghostty.exe`, `conpty.dll`, and `OpenConsole.exe` together beside the
   `share/` tree in the packaged relative layout. Copy both console runtime
   files alongside staged Windows test executables too. The pinned Microsoft
@@ -111,12 +113,17 @@ A file for [guiding coding agents](https://agents.md/).
 - The package script produces
   `dist/windows/ghostty-windows-x64-<version>.zip`.
 - Windows release tags use `win-vX.Y.Z` so they do not collide with upstream
-  `vX.Y.Z` tags. Build from the exact release tag so the binary and ZIP obtain
-  the intended semantic version.
-- For a release, update `CHANGELOG.md` and all numeric/string version fields in
-  `dist/windows/ghostty.rc`, commit those changes, create and push the annotated
-  `win-vX.Y.Z` tag, package and test that tagged commit, then attach the ZIP to
-  the matching GitHub release. Publishing is a maintainer operation.
+  `vX.Y.Z` tags. Local release packaging (`package.sh --release`) must run on the
+  exact release tag so the binary and ZIP obtain the intended semantic
+  version; CI builds published releases from the tag by itself.
+- For a release, follow "Releases" in `DEVELOPMENT.md`: update `CHANGELOG.md`
+  and all numeric/string version fields in `dist/windows/ghostty.rc`, commit,
+  then create and push the annotated `win-vX.Y.Z` tag. The Windows Release
+  workflow tests the tag and creates a draft GitHub release. Publishing the
+  draft is a maintainer operation.
+- Every push to `main` that passes Windows CI and changes more than
+  documentation, tests or images is published as the rolling `tip`
+  pre-release. Do not move the `tip` tag or edit that release by hand.
 
 ### Win32 Implementation Notes
 

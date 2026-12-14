@@ -17,6 +17,10 @@ pub const ReleaseChannel = BuildConfig.ReleaseChannel;
 pub const version = options.app_version;
 pub const version_string = options.app_version_string;
 
+/// The application version that build.zig.zon declares. See
+/// `base_version` in build/Config.zig.
+pub const base_version: []const u8 = options.app_base_version;
+
 /// The release channel for this build.
 pub const release_channel = std.meta.stringToEnum(ReleaseChannel, @tagName(options.release_channel)).?;
 

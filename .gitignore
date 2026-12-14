@@ -34,6 +34,8 @@ glad.zip
 vgcore.*
 
 dist/windows/ghostty-windows-x64-*.zip
+dist/windows/SHA256SUMS.txt
+dist/windows/update.json
 
 # Claude Code session state (local only)
 .claude/

@@ -67,6 +67,13 @@ from beside the executable.
 **Requirements:** 64-bit (x64) Windows 10 or Windows 11 and a graphics driver
 that supports OpenGL 4.3 or later.
 
+**Tip builds:** every change on `main` that passes CI is published as a
+pre-release,
+[`ghostty-windows-x64-tip.zip`](https://github.com/shiweis/ghostty-windows/releases/download/tip/ghostty-windows-x64-tip.zip)
+([details](https://github.com/shiweis/ghostty-windows/releases/tag/tip)). A
+tip build has the newest fixes and has had less testing. It does not announce
+newer tip builds yet, so download it again to update.
+
 The portable ZIP is the only distribution for now; MSI/MSIX installers are
 planned. Ghostty checks GitHub for a newer release at most once an hour and
 only shows a notification. It never downloads or installs updates itself.

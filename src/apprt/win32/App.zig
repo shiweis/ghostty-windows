@@ -3604,6 +3604,18 @@ test "open URL frees undelivered requests" {
     }));
 }
 
+test "update versions order tip builds by number and before the next stable" {
+    // The release channels rely on this: a tip build is X.Y.(Z+1)-tip.N.
+    const parse = std.SemanticVersion.parse;
+    const tip9 = try parse("1.4.1-tip.9+aaaaaaaaa");
+    const tip10 = try parse("1.4.1-tip.10+bbbbbbbbb");
+    try std.testing.expectEqual(std.math.Order.lt, tip9.order(tip10));
+    try std.testing.expectEqual(std.math.Order.gt, tip9.order(try parse("1.4.0")));
+    try std.testing.expectEqual(std.math.Order.gt, (try parse("1.4.1")).order(tip10));
+    try std.testing.expectEqual(std.math.Order.gt, (try parse("1.5.0")).order(tip10));
+    try std.testing.expectEqual(std.math.Order.gt, (try parse("1.5.1-tip.1+ccccccccc")).order(try parse("1.5.0")));
+}
+
 test "update check off skips startup before accessing application state" {
     var app: App = undefined;
     app.config.@"auto-update" = .off;
