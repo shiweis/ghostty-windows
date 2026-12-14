@@ -1542,7 +1542,7 @@ Download the artifact, extract the inner ZIP on Windows and start `ghostty.exe` 
 
 - [ ] **Step 4: After the merge, check the first tip publish**
 
-The maintainer merges. On the `main` run, expect `release` to log a build argument such as `-Dversion-string=1.4.1-tip.<N>+<commit>` and `publish-tip` to succeed. Then:
+The maintainer merges. On the `main` run, expect `release` to log `Version string: '1.4.1-tip.<N>+<commit>'` and `publish-tip` to succeed. Then:
 
 ```bash
 gh release view tip -R shiweis/ghostty-windows --json isPrerelease,name,assets --jq '{isPrerelease, name, assets: [.assets[].name]}'
@@ -1553,6 +1553,8 @@ gh api repos/shiweis/ghostty-windows/releases/latest --jq .tag_name
 Expected: `isPrerelease` is `true` and the assets are `SHA256SUMS.txt`, `ghostty-windows-x64-tip.zip` and `update.json`; the manifest has `"channel": "tip"` and the version from the log; the latest release is still `win-v1.4.0`.
 
 Download the ZIP and run `gh attestation verify ghostty-windows-x64-tip.zip -R shiweis/ghostty-windows`. Expected: `Verification succeeded!`
+
+Watch the second tip publish too, since it is the first that moves an existing `tip` tag. If `git push --force origin refs/tags/tip` is refused with a message about the `workflows` permission, the job token may not move a tag across commits that change workflow files; the published tip is untouched in that case, because the tag moves before anything else. The fix is a token with workflow permission for that push (a GitHub App token or a fine-grained personal access token stored as a secret).
 
 - [ ] **Step 5: At the next stable release, check the draft**
 
@@ -1575,5 +1577,23 @@ repository is authoritative where it differs from the listings above.
   version, and no longer lets cleanup hide an error. Its test changes a
   staged file between `stage` and `pack`, and checks the `-Tag` override,
   the default timestamp and the terminfo entries.
-- **Task 5:** the `release` job passes `-ExpectedVersion` for tag and tip
-  builds, so a build that reports the wrong version fails there.
+- **Task 3:** the stub `powershell.exe` in `test_package.py` prints a line
+  of other output and CRLF line ends, as Windows PowerShell does, and can
+  fail; the stub `bash` records the build arguments. The tests now fail when
+  the wrapper stops trimming that output.
+- **Task 4:** the `upstream` check pipes the executable's output through
+  `Out-String`, because PowerShell does not wait for a GUI-subsystem program
+  whose output is only assigned, and reports a failed run separately.
+- **Task 5:** the listings above pass the tip version to `build.ps1` on a
+  bare command line, where PowerShell splits `-Dversion-string=1.4.1-tip...`
+  at the first dot. The workflow passes it as an array element instead. It
+  also passes `-ExpectedVersion` for tag and tip builds, hands step outputs
+  to scripts through environment variables, fetches full history only where
+  the version needs it, waits for `core-tests`, publishes when the published
+  manifest cannot be read, and moves the `tip` tag before it removes
+  `update.json`.
+- **Task 6:** the tag check is case-sensitive and ASCII-only, and a rerun
+  refreshes an existing draft and refuses to touch a published release.
+- **Task 7:** the documentation says that a maintainer publishes the stable
+  draft, when a tip publish is skipped, and that the attestation is checked
+  with `gh attestation verify` rather than shipped as a file.
