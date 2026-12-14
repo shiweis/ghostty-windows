@@ -1,0 +1,164 @@
+# Builds, checks and deploys the project site in site/.
+#
+# Every pull request and push that touches the site builds it and checks the
+# result: titles, descriptions, canonical URLs, internal links, structured
+# data and the sitemap. Nothing is published until the repository variable
+# SITE_DEPLOY is "true" and the secrets CLOUDFLARE_API_TOKEN and
+# CLOUDFLARE_ACCOUNT_ID exist. Then a push to main deploys the Worker of
+# site/wrangler.jsonc, and a pull request from this repository gets a
+# Preview. site/README.md has the setup.
+#
+# windows-ci.yml ignores the paths that only this workflow builds, so a
+# change to the site does not run the Windows build or publish a tip build.
+name: Site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "CHANGELOG.md"
+      - "images/windows/screenshot.png"
+      - ".github/workflows/site.yml"
+  pull_request:
+    # closed: remove the pull request's Preview.
+    types: [opened, synchronize, reopened, closed]
+    paths:
+      - "site/**"
+      - "CHANGELOG.md"
+      - "images/windows/screenshot.png"
+      - ".github/workflows/site.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+# A newer run for the same ref replaces an older one, except on main, where
+# a deploy is never interrupted halfway.
+concurrency:
+  group: site-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  WRANGLER_VERSION: 4.173.1
+  WRANGLER_SEND_METRICS: "false"
+
+jobs:
+  build:
+    name: Build and check
+    if: ${{ github.event.action != 'closed' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      # The sitemap takes each page's date from git, so the build needs the
+      # commit history, but not every old file.
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Check
+        run: npm run check
+
+      - name: Upload site
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site
+          path: site/dist/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    name: Deploy
+    needs: build
+    if: ${{ vars.SITE_DEPLOY == 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # One deploy at a time, never interrupted halfway.
+    concurrency:
+      group: site-deploy
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Download site
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site
+          path: site/dist
+
+      - name: Deploy
+        working-directory: site
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes "wrangler@$WRANGLER_VERSION" deploy
+
+  # A pull request from a fork has no access to the secrets and gets no
+  # Preview; its build and check still run.
+  preview:
+    name: Preview
+    needs: build
+    if: ${{ vars.SITE_DEPLOY == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Download site
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site
+          path: site/dist
+
+      # The address is on a workers.dev host, which Cloudflare serves with
+      # "X-Robots-Tag: noindex".
+      - name: Create or update the Preview
+        working-directory: site
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PREVIEW_NAME: pr-${{ github.event.pull_request.number }}
+        run: |
+          set -o pipefail
+          output="$(npx --yes "wrangler@$WRANGLER_VERSION" preview --name "$PREVIEW_NAME" --json)"
+          printf '%s\n' "$output"
+          url="$(printf '%s' "$output" | jq -er '.preview.urls[0]')"
+          echo "Preview: $url" >> "$GITHUB_STEP_SUMMARY"
+
+  remove-preview:
+    name: Remove preview
+    if: ${{ vars.SITE_DEPLOY == 'true' && github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Delete the Preview
+        working-directory: site
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PREVIEW_NAME: pr-${{ github.event.pull_request.number }}
+        run: npx --yes "wrangler@$WRANGLER_VERSION" preview delete --name "$PREVIEW_NAME" --skip-confirmation

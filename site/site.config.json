@@ -1,0 +1,32 @@
+{
+  "name": "GhostWin",
+  "origin": "https://ghostwin.dev",
+  "language": "en",
+  "repository": "shiweis/ghostwin",
+  "branch": "main",
+  "upstreamRepository": "ghostty-org/ghostty",
+  "upstreamSite": "https://ghostty.org",
+  "upstreamDocs": "https://ghostty.org/docs",
+  "exe": "ghostwin.exe",
+  "cli": "ghostwin",
+  "asset": "ghostwin-x64-<version>.zip",
+  "tipAsset": "ghostwin-x64-tip.zip",
+  "formerName": "Ghostty for Windows",
+  "formerExe": "ghostty.exe",
+  "formerAsset": "ghostty-windows-x64-<version>.zip",
+  "lastFormerVersion": "1.4.0",
+  "configPath": "%LOCALAPPDATA%\\ghostty\\config.ghostty",
+  "changelog": "../CHANGELOG.md",
+  "screenshot": {
+    "source": "../images/windows/screenshot.png",
+    "alt": "GhostWin window with tabs for Ubuntu (WSL), PowerShell 7 and Command Prompt, and three split panes: a colored git log graph in WSL, PowerShell 7 output, and a showcase of true color, text styles, ligatures, CJK text and emoji"
+  },
+  "nav": [
+    "/download/",
+    "/configuration/",
+    "/shells/",
+    "/keyboard-shortcuts/",
+    "/faq/",
+    "/changelog/"
+  ]
+}
