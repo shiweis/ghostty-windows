@@ -48,16 +48,17 @@ const Process = struct {
     pid: u32,
     parent: u32,
     is_zig: bool,
+    /// When the process started, in a unit that orders the processes of one
+    /// snapshot. Null when the host does not say.
+    started: ?u64 = null,
 };
 
 fn containsOtherZig(allocator: Allocator, processes: []const Process, self_pid: u32) !bool {
     var ancestors: std.ArrayList(u32) = .empty;
     defer ancestors.deinit(allocator);
     var pid = self_pid;
+    var child_started: ?u64 = null;
     while (pid != 0) {
-        if (std.mem.containsAtLeastScalar(u32, ancestors.items, pid, 1))
-            return error.InvalidProcessAncestry;
-        try ancestors.append(allocator, pid);
         const process = for (processes) |process| {
             if (process.pid == pid) break process;
         } else {
@@ -67,6 +68,20 @@ fn containsOtherZig(allocator: Allocator, processes: []const Process, self_pid: 
             // a conservative skip rather than allowing maintenance to proceed.
             break;
         };
+        // Windows also gives that PID to a later process. A process that
+        // started after its supposed child is such a stranger: the parent
+        // has exited, and neither the stranger nor its ancestors are ours.
+        // Without this a stranger that descends from this process closes a
+        // loop, and one that does not lends its ancestors to this process.
+        if (child_started) |child| {
+            if (process.started) |started| {
+                if (started > child) break;
+            }
+        }
+        if (std.mem.containsAtLeastScalar(u32, ancestors.items, pid, 1))
+            return error.InvalidProcessAncestry;
+        try ancestors.append(allocator, pid);
+        child_started = process.started;
         pid = process.parent;
     }
     for (processes) |process| {
@@ -134,6 +149,25 @@ const ProcessEntry = extern struct {
 extern "kernel32" fn CreateToolhelp32Snapshot(flags: windows.DWORD, pid: windows.DWORD) callconv(.winapi) windows.HANDLE;
 extern "kernel32" fn Process32FirstW(snapshot: windows.HANDLE, process: *ProcessEntry) callconv(.winapi) windows.BOOL;
 extern "kernel32" fn Process32NextW(snapshot: windows.HANDLE, process: *ProcessEntry) callconv(.winapi) windows.BOOL;
+extern "kernel32" fn OpenProcess(access: windows.DWORD, inherit: windows.BOOL, pid: windows.DWORD) callconv(.winapi) ?windows.HANDLE;
+extern "kernel32" fn GetProcessTimes(
+    process: windows.HANDLE,
+    creation: *windows.FILETIME,
+    exit: *windows.FILETIME,
+    kernel: *windows.FILETIME,
+    user: *windows.FILETIME,
+) callconv(.winapi) windows.BOOL;
+
+/// When a process was created, or null when Windows does not let this
+/// process ask, as for the idle and system processes.
+fn windowsStartTime(pid: windows.DWORD) ?u64 {
+    const process = OpenProcess(0x1000, .FALSE, pid) orelse return null; // PROCESS_QUERY_LIMITED_INFORMATION
+    defer windows.CloseHandle(process);
+    var creation: windows.FILETIME = undefined;
+    var unused: windows.FILETIME = undefined;
+    if (!GetProcessTimes(process, &creation, &unused, &unused, &unused).toBool()) return null;
+    return (@as(u64, creation.dwHighDateTime) << 32) | creation.dwLowDateTime;
+}
 
 fn enumerateWindows(allocator: Allocator, processes: *std.ArrayList(Process)) !void {
     const snapshot = CreateToolhelp32Snapshot(0x00000002, 0); // TH32CS_SNAPPROCESS
@@ -148,6 +182,9 @@ fn enumerateWindows(allocator: Allocator, processes: *std.ArrayList(Process)) !v
             .pid = process.pid,
             .parent = process.parent,
             .is_zig = isWindowsZig(process.executable[0..length]),
+            // A PID that changed hands since the snapshot reports a later
+            // start, which can only end the ancestry early: a skip.
+            .started = windowsStartTime(process.pid),
         });
         if (Process32NextW(snapshot, &process).toBool()) continue;
         if (windows.GetLastError() != .NO_MORE_FILES) return error.ProcessSnapshotFailed;
@@ -197,6 +234,35 @@ test "cache guard stops ancestry at an exited parent" {
     }, 11));
 }
 
+test "cache guard stops ancestry at a parent PID that a later process reused" {
+    const allocator = std.testing.allocator;
+    // The parent of 11 exited and its PID went to a process that 11 then
+    // started, so the two name each other as parent. Process 10 started
+    // after 11 and cannot be its parent: it is another Zig.
+    var processes = [_]Process{
+        .{ .pid = 11, .parent = 10, .is_zig = false, .started = 200 },
+        .{ .pid = 10, .parent = 11, .is_zig = true, .started = 300 },
+    };
+    try std.testing.expect(try containsOtherZig(allocator, &processes, 11));
+    processes[1].is_zig = false;
+    try std.testing.expect(!try containsOtherZig(allocator, &processes, 11));
+
+    // A reused PID need not close a loop. The stranger's own ancestors are
+    // not ours either, so its Zig parent still counts as another Zig.
+    try std.testing.expect(try containsOtherZig(allocator, &.{
+        .{ .pid = 11, .parent = 10, .is_zig = false, .started = 200 },
+        .{ .pid = 10, .parent = 9, .is_zig = false, .started = 300 },
+        .{ .pid = 9, .parent = 0, .is_zig = true, .started = 100 },
+    }, 11));
+
+    // Parents that started first are ancestors, as before.
+    try std.testing.expect(!try containsOtherZig(allocator, &.{
+        .{ .pid = 1, .parent = 0, .is_zig = false, .started = 10 },
+        .{ .pid = 10, .parent = 1, .is_zig = true, .started = 100 },
+        .{ .pid = 11, .parent = 10, .is_zig = true, .started = 200 },
+    }, 11));
+}
+
 test "cache guard parses Linux process names and parents" {
     const process = try parseLinuxStatus(42, "Name:\tzig\nState:\tS (sleeping)\nPPid:\t12\n");
     try std.testing.expectEqual(@as(u32, 42), process.pid);
@@ -213,6 +279,22 @@ test "cache guard recognizes Windows compiler names without matching other progr
 test "cache guard can enumerate the host process snapshot" {
     if (builtin.os.tag != .linux and builtin.os.tag != .windows) return error.SkipZigTest;
     _ = try isOtherZigRunning(std.testing.io, std.testing.allocator);
+}
+
+test "cache guard reads when this process started on Windows" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const started = windowsStartTime(windows.GetCurrentProcessId()) orelse return error.TestExpectedStartTime;
+    // FILETIME counts from 1601, so any real start time is far from zero.
+    try std.testing.expect(started > 0);
+    var processes: std.ArrayList(Process) = .empty;
+    defer processes.deinit(std.testing.allocator);
+    try enumerateWindows(std.testing.allocator, &processes);
+    for (processes.items) |process| {
+        if (process.pid != windows.GetCurrentProcessId()) continue;
+        try std.testing.expectEqual(started, process.started.?);
+        return;
+    }
+    return error.TestExpectedOwnProcess;
 }
 
 test "cache guard holds an exclusive lock until release" {
