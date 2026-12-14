@@ -229,8 +229,9 @@ returns the newest `win-v` tag.
 `publish-tip` does this, in order:
 
 1. Stop if every file changed since the published tip commit matches
-   `*.md`, `docs/**`, `test/**`, `images/**` or `.github/**`. Tip users are
-   not prompted for changes that cannot affect them.
+   `*.md`, `docs/**`, `test/**` or `images/**`. Tip users are not prompted
+   for changes that cannot affect them. Workflow files count as changes:
+   they hold the build's flags and the Zig version.
 2. Stop if the published `update.json` already has a version that is not
    older than this one. Runs can finish out of order.
 3. Delete `update.json` from the `tip` release.

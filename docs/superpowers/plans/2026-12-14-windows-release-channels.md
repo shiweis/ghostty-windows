@@ -993,17 +993,22 @@ Replace the `Build stripped release` step with:
     . .\dist\windows\release-lib.ps1
     $buildArgs = ''
     $asset = 'dev'
+    # The version the executable must report; empty for a development build.
+    $expected = ''
     if ($env:GITHUB_REF -like 'refs/tags/win-v*') {
-      $asset = $env:GITHUB_REF_NAME.Substring('win-v'.Length)
+      $expected = $env:GITHUB_REF_NAME.Substring('win-v'.Length)
+      $asset = $expected
     } elseif ($env:GITHUB_REF -eq 'refs/heads/main') {
       $describe = git describe --tags --long --abbrev=9 --match 'win-v[0-9]*'
       if ($LASTEXITCODE -ne 0) { throw 'git describe found no win-v tag.' }
-      $buildArgs = "-Dversion-string=$(Get-TipVersion $describe)"
+      $expected = Get-TipVersion $describe
+      $buildArgs = "-Dversion-string=$expected"
       $asset = 'tip'
     }
-    Write-Host "Build arguments: '$buildArgs'; asset version: $asset"
+    Write-Host "Build arguments: '$buildArgs'; asset version: $asset; expected version: '$expected'"
     "build-args=$buildArgs" >> $env:GITHUB_OUTPUT
     "asset=$asset" >> $env:GITHUB_OUTPUT
+    "expected=$expected" >> $env:GITHUB_OUTPUT
 
 - name: Build stripped release
   run: .\dist\windows\build.ps1 -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu -Doptimize=fast ${{ steps.version.outputs.build-args }}
@@ -1016,7 +1021,8 @@ After the `Verify portable payload and version resources (5.1 and 7)` step, add:
   shell: pwsh
   run: |
     .\dist\windows\package.ps1 -BuildDir zig-out -OutDir package `
-      -AssetVersion '${{ steps.version.outputs.asset }}' -Commit $env:GITHUB_SHA
+      -AssetVersion '${{ steps.version.outputs.asset }}' `
+      -ExpectedVersion '${{ steps.version.outputs.expected }}' -Commit $env:GITHUB_SHA
     Get-Content package\update.json
 
 # publish-tip and windows-release.yml publish these files. A pull
@@ -1084,7 +1090,7 @@ publish-tip:
 
     # Skip a build that is not newer than the published one, since runs can
     # finish out of order, and a push that changed only documentation,
-    # tests or CI, so tip users are not prompted for nothing. A missing or
+    # tests or images, so tip users are not prompted for nothing. A missing or
     # unreadable published manifest always publishes.
     - name: Decide whether to publish
       id: decide
@@ -1103,7 +1109,7 @@ publish-tip:
           } elseif ($env:GITHUB_EVENT_NAME -eq 'push') {
             $changed = git diff --name-only $old.commit $env:GITHUB_SHA
             if ($LASTEXITCODE -eq 0 -and -not (Test-TipRelevantChange @($changed))) {
-              Write-Host "Only documentation, tests or CI changed since $($old.commit)."
+              Write-Host "Only documentation, tests or images changed since $($old.commit)."
               $publish = $false
             }
           }
@@ -1371,9 +1377,9 @@ CI builds and publishes every release. Nothing is built or attached by hand.
 | tip     | Windows CI passes on a push to `main`         | One rolling pre-release, tag `tip` |
 | stable  | A maintainer pushes an annotated `win-vX.Y.Z` | One release per tag                |
 
-A tip publish is skipped when a push changes only documentation, tests,
-images or CI configuration. Running the Windows CI workflow by hand on `main`
-publishes regardless. Do not move the `tip` tag or edit that release by hand.
+A tip publish is skipped when a push changes only documentation, tests or
+images. Running the Windows CI workflow by hand on `main` publishes
+regardless. Do not move the `tip` tag or edit that release by hand.
 
 ### Version numbers
 
@@ -1551,3 +1557,23 @@ Download the ZIP and run `gh attestation verify ghostty-windows-x64-tip.zip -R s
 - [ ] **Step 5: At the next stable release, check the draft**
 
 The first `win-vX.Y.Z` tag pushed after this merges is the first run of `windows-release.yml`. Expect a draft release with the changelog section as its notes and three assets, and `update.json` with `"channel": "stable"`. If the workflow fails, the tag can be deleted and pushed again after the fix; nothing is public until the draft is published.
+
+---
+
+## Changes made during execution
+
+Code review of the finished tasks changed these points. The code in the
+repository is authoritative where it differs from the listings above.
+
+- **Task 1:** a change under `.github/` now counts as relevant to tip users,
+  because workflow files hold the build's flags and the Zig version. The
+  listing of `Test-TipRelevantChange` and its test above still show the
+  earlier rule. The test also covers two more orderings and the exact notes
+  text.
+- **Task 2:** `package.ps1` checks `-Commit` before writing anything, rejects
+  a version-shaped `-AssetVersion` that differs from the executable's
+  version, and no longer lets cleanup hide an error. Its test changes a
+  staged file between `stage` and `pack`, and checks the `-Tag` override,
+  the default timestamp and the terminfo entries.
+- **Task 5:** the `release` job passes `-ExpectedVersion` for tag and tip
+  builds, so a build that reports the wrong version fails there.
