@@ -261,8 +261,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          # The tip version counts the commits since the last win-v tag.
-          fetch-depth: 0
+          # The tip version counts the commits since the last win-v tag. A
+          # pull request build needs no history.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
 
       # See the build job for the cache size limit.
       - name: Setup Zig
@@ -281,7 +282,7 @@ jobs:
         shell: pwsh
         run: |
           . .\dist\windows\release-lib.ps1
-          $buildArgs = ''
+          $versionString = ''
           $asset = 'dev'
           # The version the executable must report; empty for a development build.
           $expected = ''
@@ -292,16 +293,24 @@ jobs:
             $describe = git describe --tags --long --abbrev=9 --match 'win-v[0-9]*'
             if ($LASTEXITCODE -ne 0) { throw 'git describe found no win-v tag.' }
             $expected = Get-TipVersion $describe
-            $buildArgs = "-Dversion-string=$expected"
+            $versionString = $expected
             $asset = 'tip'
           }
-          Write-Host "Build arguments: '$buildArgs'; asset version: $asset; expected version: '$expected'"
-          "build-args=$buildArgs" >> $env:GITHUB_OUTPUT
+          Write-Host "Version string: '$versionString'; asset version: $asset; expected version: '$expected'"
+          "version-string=$versionString" >> $env:GITHUB_OUTPUT
           "asset=$asset" >> $env:GITHUB_OUTPUT
           "expected=$expected" >> $env:GITHUB_OUTPUT
 
+      # The version goes in as one array element: on a bare command line
+      # PowerShell would split -Dversion-string=1.4.1-tip.2+abc at the first dot.
       - name: Build stripped release
-        run: .\dist\windows\build.ps1 -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu -Doptimize=fast ${{ steps.version.outputs.build-args }}
+        shell: pwsh
+        env:
+          VERSION_STRING: ${{ steps.version.outputs.version-string }}
+        run: |
+          $extra = @()
+          if ($env:VERSION_STRING) { $extra += "-Dversion-string=$($env:VERSION_STRING)" }
+          .\dist\windows\build.ps1 -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu -Doptimize=fast @extra
 
       - name: Verify portable payload and version resources (5.1 and 7)
         shell: pwsh
@@ -315,10 +324,13 @@ jobs:
 
       - name: Package
         shell: pwsh
+        env:
+          ASSET_VERSION: ${{ steps.version.outputs.asset }}
+          EXPECTED_VERSION: ${{ steps.version.outputs.expected }}
         run: |
           .\dist\windows\package.ps1 -BuildDir zig-out -OutDir package `
-            -AssetVersion '${{ steps.version.outputs.asset }}' `
-            -ExpectedVersion '${{ steps.version.outputs.expected }}' -Commit $env:GITHUB_SHA
+            -AssetVersion $env:ASSET_VERSION `
+            -ExpectedVersion $env:EXPECTED_VERSION -Commit $env:GITHUB_SHA
           Get-Content package\update.json
 
       # publish-tip and windows-release.yml publish these files. A pull
@@ -516,11 +528,18 @@ jobs:
           $publish = $true
           gh release download tip --pattern update.json --dir published 2>$null
           if ($LASTEXITCODE -eq 0) {
-            $old = Get-Content published/update.json -Raw | ConvertFrom-Json
-            if ((Compare-ReleaseVersion $new.version $old.version) -le 0) {
+            $old = $null
+            try {
+              $old = Get-Content published/update.json -Raw | ConvertFrom-Json
+              $order = Compare-ReleaseVersion $new.version $old.version
+            } catch {
+              Write-Host "The published manifest is unreadable ($_); publishing."
+              $old = $null
+            }
+            if ($old -and $order -le 0) {
               Write-Host "Published tip $($old.version) is not older than $($new.version)."
               $publish = $false
-            } elseif ($env:GITHUB_EVENT_NAME -eq 'push') {
+            } elseif ($old -and "$($old.commit)" -cmatch '^[0-9a-f]{40}$' -and $env:GITHUB_EVENT_NAME -eq 'push') {
               $changed = git diff --name-only $old.commit $env:GITHUB_SHA
               if ($LASTEXITCODE -eq 0 -and -not (Test-TipRelevantChange @($changed))) {
                 Write-Host "Only documentation, tests or images changed since $($old.commit)."
@@ -539,21 +558,26 @@ jobs:
           subject-path: package/*
           create-storage-record: false
 
-      # Clients read update.json. It is removed first and uploaded last, so
-      # it never describes files that are not there; while it is missing,
-      # clients see no update.
+      # Clients read update.json. The tag moves first: if that fails, the
+      # published build is untouched. Then update.json is removed and
+      # uploaded last, so it never describes files that are not there;
+      # while it is missing, clients see no update.
       - name: Publish
         if: ${{ steps.decide.outputs.publish == 'true' }}
         shell: pwsh
+        env:
+          TIP_VERSION: ${{ steps.decide.outputs.version }}
         run: |
           . ./dist/windows/release-lib.ps1
           function Invoke-Gh {
             gh @args
             if ($LASTEXITCODE -ne 0) { throw "gh $($args -join ' ') failed" }
           }
-          $version = '${{ steps.decide.outputs.version }}'
+          $version = $env:TIP_VERSION
           $stable = git describe --tags --abbrev=0 --match 'win-v[0-9]*'
-          $unreleased = Get-ChangelogSection -Path CHANGELOG.md -Heading Unreleased
+          # The notes can do without the changelog text; a publish cannot wait for it.
+          try { $unreleased = Get-ChangelogSection -Path CHANGELOG.md -Heading Unreleased }
+          catch { Write-Host "::warning::$_"; $unreleased = '' }
           New-TipReleaseNotes -Version $version -Commit $env:GITHUB_SHA -Repository $env:GITHUB_REPOSITORY `
             -StableTag $stable -Unreleased $unreleased | Set-Content notes.md
 
@@ -562,10 +586,10 @@ jobs:
             Invoke-Gh release create tip --prerelease --latest=false --target $env:GITHUB_SHA `
               --title 'Ghostty for Windows tip' --notes 'Publishing.'
           }
-          gh release delete-asset tip update.json --yes *> $null
           git tag --force tip $env:GITHUB_SHA
           git push --force origin refs/tags/tip
           if ($LASTEXITCODE -ne 0) { throw 'Could not move the tip tag.' }
+          gh release delete-asset tip update.json --yes *> $null
           Invoke-Gh release upload tip (Get-Item package/*.zip).FullName package/SHA256SUMS.txt --clobber
           Invoke-Gh release edit tip --prerelease --latest=false --title "Ghostty for Windows tip ($version)" --notes-file notes.md
           Invoke-Gh release upload tip package/update.json --clobber
