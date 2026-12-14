@@ -166,18 +166,21 @@ Publishing is described under [Releases](#releases).
 
 ## Releases
 
-CI builds and publishes every release. Nothing is built or attached by hand.
+CI builds every release and publishes tip builds; a stable release is a
+CI-built draft that a maintainer publishes. Nothing is built or attached by
+hand.
 
 ### Channels
 
-| Channel | Published when                                | GitHub release                     |
-| ------- | --------------------------------------------- | ---------------------------------- |
-| tip     | Windows CI passes on a push to `main`         | One rolling pre-release, tag `tip` |
-| stable  | A maintainer pushes an annotated `win-vX.Y.Z` | One release per tag                |
+| Channel | Published when                                                              | GitHub release                     |
+| ------- | --------------------------------------------------------------------------- | ---------------------------------- |
+| tip     | Windows CI passes on a push to `main`                                       | One rolling pre-release, tag `tip` |
+| stable  | A maintainer publishes the draft that an annotated `win-vX.Y.Z` tag creates | One release per tag                |
 
 A tip publish is skipped when a push changes only documentation, tests or
-images. Running the Windows CI workflow by hand on `main` publishes
-regardless. Do not move the `tip` tag or edit that release by hand.
+images. Running the Windows CI workflow by hand on `main` publishes even
+then, unless that commit is already the published tip. Do not move the `tip`
+tag or edit that release by hand.
 
 ### Version numbers
 
@@ -214,7 +217,7 @@ change.
 1. Rename `## Unreleased` in `CHANGELOG.md` to `## win-vX.Y.Z — YYYY-MM-DD`,
    add a new empty `## Unreleased` above it, and update the version fields in
    `dist/windows/ghostty.rc`. Commit and push to `main`.
-2. Tag that commit and push the tag:
+2. When Windows CI has passed on that commit, tag it and push the tag:
 
    ```bash
    git tag -a win-vX.Y.Z -m "Ghostty for Windows X.Y.Z"
