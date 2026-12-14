@@ -1794,7 +1794,25 @@ fn endDividerDrag(self: *Window) void {
     _ = w32.ReleaseCapture();
 }
 
-/// Build a new split tree from multiple existing tabs.
+/// The number of panes `tree` lays out along `layout`, counted as
+/// SplitTree.equalize counts them: a split across the other axis is one pane.
+fn panesAlong(
+    tree: *const SplitTree(Surface),
+    handle: SplitTree(Surface).Node.Handle,
+    layout: SplitTree(Surface).Split.Layout,
+) usize {
+    return switch (tree.nodes[handle.idx()]) {
+        .leaf => 1,
+        .split => |s| if (s.layout == layout)
+            panesAlong(tree, s.left, layout) + panesAlong(tree, s.right, layout)
+        else
+            1,
+    };
+}
+
+/// Build a new split tree from multiple existing tabs. The panes along the
+/// merge direction share it equally, and the splits inside each tab keep
+/// the sizes the user gave them.
 fn buildMergedTabTree(
     self: *Window,
     indices: []const usize,
@@ -1820,14 +1838,25 @@ fn buildMergedTabTree(
         if (owns_merged) merged.deinit();
     }
 
+    const layout: SplitTree(Surface).Split.Layout, const insert_first = switch (direction) {
+        .left => .{ .horizontal, true },
+        .right => .{ .horizontal, false },
+        .up => .{ .vertical, true },
+        .down => .{ .vertical, false },
+    };
+
     // Split at the root so panes keep the order of the selected tabs.
     for (indices[1..]) |idx| {
+        const insert = &self.tab_trees[idx];
+        // A split's ratio is the share of its left or top side.
+        const kept: f16 = @floatFromInt(panesAlong(&merged, .root, layout));
+        const added: f16 = @floatFromInt(panesAlong(insert, .root, layout));
         const next = try merged.split(
             alloc,
             .root,
             direction,
-            0.5,
-            &self.tab_trees[idx],
+            (if (insert_first) added else kept) / (kept + added),
+            insert,
         );
 
         if (owns_merged) merged.deinit();
@@ -1836,11 +1865,7 @@ fn buildMergedTabTree(
         owns_merged = true;
     }
 
-    // Every split above was made at 0.5, so give each pane an equal share.
-    const equalized = try merged.equalize(alloc);
-    merged.deinit();
-    owns_merged = false;
-    return equalized;
+    return merged;
 }
 
 /// Merge selected tabs while preserving their existing split trees.
@@ -1913,6 +1938,128 @@ pub fn mergeTabs(
     self.app.requestPaletteRefresh();
 
     return true;
+}
+
+test "merging tabs keeps every pane, the tab order and the split sizes inside each tab" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const Tree = SplitTree(Surface);
+    const class = std.unicode.utf8ToUtf16LeStringLiteral("STATIC");
+    const title = std.unicode.utf8ToUtf16LeStringLiteral("");
+    // Hidden test-owned HWNDs only: no foreground activation or global input.
+    const parent = w32.CreateWindowExW(0, class, title, 0, 0, 0, 900, 600, null, null, null, null) orelse return error.Win32Error;
+    defer _ = w32.DestroyWindow(parent);
+
+    var core: @import("../../App.zig") = undefined;
+    try core.init(alloc);
+    defer core.deinit();
+    var app: App = .{
+        .core_app = &core,
+        .hinstance = w32.GetModuleHandleW(null) orelse return error.Win32Error,
+        .config = try @import("../../config.zig").Config.default(alloc),
+    };
+    defer app.config.deinit();
+    app.config.@"window-show-tab-bar" = .never;
+    var window: Window = .{ .app = &app, .hwnd = parent };
+    defer for (window.tab_trees[0..window.tab_count]) |*tree| tree.deinit();
+
+    // Four tabs: A, B above C, D and E.
+    var panes: [5]*Surface = undefined;
+    for (&panes, 0..) |*pane, i| {
+        const child = w32.CreateWindowExW(0, class, title, w32.WS_CHILD, 0, 0, 120, 80, parent, null, null, null) orelse return error.Win32Error;
+        pane.* = try alloc.create(Surface);
+        pane.*.* = .{ .app = &app, .hwnd = child, .parent_window = &window };
+        var leaf = Tree.init(alloc, pane.*) catch |err| {
+            alloc.destroy(pane.*);
+            return err;
+        };
+        if (i == 2) {
+            defer leaf.deinit();
+            const tree = &window.tab_trees[1];
+            const split = try tree.split(alloc, .root, .down, 0.75, &leaf);
+            tree.deinit();
+            tree.* = split;
+            continue;
+        }
+        window.tab_trees[window.tab_count] = leaf;
+        window.tab_active_surface[window.tab_count] = pane.*;
+        window.tab_labels[window.tab_count] = .{ .id = 100 + i };
+        window.tab_count += 1;
+    }
+    const a, const b, const c, const d, const e = panes;
+    window.tab_labels[2].color = 0x123456;
+    _ = w32.ShowWindow(a.hwnd.?, w32.SW_SHOW);
+    window.displayed_tab = a.hwnd;
+
+    const Probe = struct {
+        fn rect(pane: *const Surface) !w32.RECT {
+            var result: w32.RECT = undefined;
+            if (w32.GetWindowRect(pane.hwnd.?, &result) == 0) return error.Win32Error;
+            return result;
+        }
+        fn shown(pane: *const Surface) bool {
+            return w32.GetWindowLongW(pane.hwnd.?, w32.GWL_STYLE) & w32.WS_VISIBLE_STYLE != 0;
+        }
+    };
+
+    // Rejected selections leave the tabs as they were.
+    try testing.expect(!try window.mergeTabs(&.{1}, .right));
+    try testing.expect(!try window.mergeTabs(&.{ 1, 1 }, .right));
+    try testing.expect(!try window.mergeTabs(&.{ 1, 4 }, .right));
+    try testing.expectEqual(@as(usize, 4), window.tab_count);
+
+    // Merge D, B above C, and E while the unselected tab A is on screen. The
+    // first index stays as the tab, and the panes follow the given order.
+    try testing.expect(try window.mergeTabs(&.{ 2, 1, 3 }, .right));
+    try testing.expectEqual(@as(usize, 2), window.tab_count);
+    try testing.expectEqual(@as(usize, 1), window.active_tab);
+    try testing.expectEqual(a, window.tab_active_surface[0]);
+    try testing.expectEqual(d, window.tab_active_surface[1]);
+    try testing.expectEqual(@as(u64, 100), window.tab_labels[0].id);
+    try testing.expectEqual(@as(u64, 103), window.tab_labels[1].id);
+    try testing.expectEqual(@as(?u32, 0x123456), window.tab_labels[1].color);
+    for (panes) |pane| try testing.expectEqual(@as(u32, 1), pane.ref_count);
+
+    // No renderer presents a frame here, so the reveal waits for input.
+    try testing.expectEqual(d.hwnd, window.pending_tab_reveal);
+    window.revealBeforeInput(d.hwnd.?);
+    try testing.expect(window.pending_tab_reveal == null);
+    try testing.expect(!Probe.shown(a));
+    for (panes[1..]) |pane| try testing.expect(Probe.shown(pane));
+
+    var area: w32.RECT = undefined;
+    try testing.expect(w32.GetClientRect(parent, &area) != 0);
+    const third = @divTrunc(area.right, 3);
+    const rd = try Probe.rect(d);
+    const rb = try Probe.rect(b);
+    const rc = try Probe.rect(c);
+    const re = try Probe.rect(e);
+    try testing.expect(rd.right <= rb.left and rb.right <= re.left);
+    try testing.expectEqual(rb.left, rc.left);
+    try testing.expect(rb.bottom <= rc.top);
+    // Three tabs take a third each, less the dividers.
+    for ([_]w32.RECT{ rd, rb, rc, re }) |r| try testing.expect(@abs(r.right - r.left - third) <= 8);
+    // B keeps its three quarters of the tab it came from.
+    const upper = rb.bottom - rb.top;
+    const lower = rc.bottom - rc.top;
+    try testing.expect(@abs(upper - 3 * lower) <= 16);
+
+    // Merge the result above A. The displayed tab is the one that stays.
+    try testing.expect(try window.mergeTabs(&.{ 1, 0 }, .down));
+    try testing.expectEqual(@as(usize, 1), window.tab_count);
+    try testing.expectEqual(@as(usize, 0), window.active_tab);
+    try testing.expectEqual(d, window.tab_active_surface[0]);
+    try testing.expectEqual(@as(u64, 103), window.tab_labels[0].id);
+    try testing.expect(window.pending_tab_reveal == null);
+    for (panes) |pane| {
+        try testing.expectEqual(@as(u32, 1), pane.ref_count);
+        try testing.expect(Probe.shown(pane));
+    }
+    const ra = try Probe.rect(a);
+    const top = try Probe.rect(d);
+    try testing.expect(top.bottom <= ra.top);
+    try testing.expect(@abs((ra.bottom - ra.top) - (top.bottom - top.top)) <= 8);
+    try testing.expect(@abs((ra.right - ra.left) - area.right) <= 2);
 }
 
 /// Create a new split in the active tab.
