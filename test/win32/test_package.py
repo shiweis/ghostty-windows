@@ -26,7 +26,7 @@ class WindowsPackage(unittest.TestCase):
         (self.root / ".gitignore").write_text("zig-out/\ndist/windows/_stage/\ndist/windows/*.zip\n")
         self.payload = self.root / "zig-out"
         self.files = (
-            "bin/ghostty.exe", "bin/conpty.dll", "bin/OpenConsole.exe",
+            "bin/ghostwin.exe", "bin/conpty.dll", "bin/OpenConsole.exe",
             "share/terminfo/ghostty.terminfo", "share/licenses/conpty/LICENSE.txt",
             "share/ghostty/themes/Fixture Theme",
             "share/ghostty/shell-integration/powershell/ghostty-shell-integration.ps1",
@@ -55,7 +55,7 @@ class WindowsPackage(unittest.TestCase):
                 "    exit 1\n"
                 "fi\n"
                 'if [ -n "$PACKAGE_TEST_VERSION" ]; then\n'
-                '    : > "$PACKAGE_TEST_OUT/ghostty-windows-x64-$PACKAGE_TEST_VERSION.zip"\n'
+                '    : > "$PACKAGE_TEST_OUT/ghostwin-x64-$PACKAGE_TEST_VERSION.zip"\n'
                 "fi\n"
                 'printf "host output\\r\\n%s\\r\\n" "$PACKAGE_TEST_VERSION"\n'
             ),
@@ -94,9 +94,9 @@ class WindowsPackage(unittest.TestCase):
         self.assertEqual(self.logged_argument("-OutDir"), str(self.scripts))
         self.assertEqual(self.logged_argument("-Commit"), self.git("rev-parse", "HEAD").stdout.strip())
         self.assertNotIn("-ExpectedVersion", self.log.read_text().splitlines())
-        self.assertIn("ghostty-windows-x64-1.4.0-dev+abc1234.zip", result.stdout)
+        self.assertIn("ghostwin-x64-1.4.0-dev+abc1234.zip", result.stdout)
         self.assertEqual([path.name for path in self.scripts.glob("*.zip")],
-                         ["ghostty-windows-x64-1.4.0-dev+abc1234.zip"])
+                         ["ghostwin-x64-1.4.0-dev+abc1234.zip"])
         self.assertIn("-Doptimize=fast", self.build_log.read_text().splitlines())
 
     def test_candidate_expects_the_version_with_the_commit(self):
@@ -160,7 +160,7 @@ class WindowsPackage(unittest.TestCase):
         self.env["PACKAGE_TEST_VERSION"] = "1.4.0"
         result = self.package("--release")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((self.scripts / "ghostty-windows-x64-1.4.0.zip").is_file())
+        self.assertTrue((self.scripts / "ghostwin-x64-1.4.0.zip").is_file())
         self.assertEqual(self.logged_argument("-ExpectedVersion"), "1.4.0")
 
     def test_release_rejects_debug_optimization(self):

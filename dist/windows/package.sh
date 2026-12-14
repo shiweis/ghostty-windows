@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build and package Ghostty for Windows as a portable ZIP.
+# Build and package GhostWin as a portable ZIP.
 #
 # Usage:
 #   ./dist/windows/package.sh              # fast, x86_64
@@ -7,7 +7,7 @@
 #   ./dist/windows/package.sh --candidate 1.4.0-rc.1  # local prerelease + commit
 #   ./dist/windows/package.sh --release    # exact, clean annotated win-vX.Y.Z
 #
-# Output: dist/windows/ghostty-windows-x64-<version>.zip, with SHA256SUMS.txt
+# Output: dist/windows/ghostwin-x64-<version>.zip, with SHA256SUMS.txt
 # and update.json beside it. Both describe only the latest ZIP and are not
 # for publishing: published releases are built by CI, and this script is for
 # local builds and release candidates.
@@ -98,10 +98,10 @@ windows_path() {
     fi
 }
 
-echo "Building ghostty (optimize=$OPTIMIZE)..."
+echo "Building GhostWin (optimize=$OPTIMIZE)..."
 bash "$SCRIPT_DIR/build.sh" "${BUILD_ARGS[@]}"
 
-for resource in bin/ghostty.exe bin/conpty.dll bin/OpenConsole.exe share/terminfo/ghostty.terminfo share/licenses/conpty/LICENSE.txt share/ghostty/shell-integration/powershell/ghostty-shell-integration.ps1; do
+for resource in bin/ghostwin.exe bin/conpty.dll bin/OpenConsole.exe share/terminfo/ghostty.terminfo share/licenses/conpty/LICENSE.txt share/ghostty/shell-integration/powershell/ghostty-shell-integration.ps1; do
     if [ ! -f "zig-out/$resource" ]; then
         echo "ERROR: Incomplete Windows build — zig-out/$resource not found" >&2
         exit 1
@@ -139,7 +139,7 @@ if [ -n "$CANDIDATE_VERSION" ] && [ "$VERSION" != "$CANDIDATE_VERSION" ]; then
     exit 1
 fi
 
-ZIP_NAME="ghostty-windows-x64-${VERSION}.zip"
+ZIP_NAME="ghostwin-x64-${VERSION}.zip"
 if [ ! -f "$SCRIPT_DIR/$ZIP_NAME" ]; then
     echo 'ERROR: Failed to create ZIP' >&2
     exit 1

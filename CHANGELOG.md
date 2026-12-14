@@ -1,9 +1,28 @@
 # Changelog
 
-All notable changes to the Ghostty Windows fork. Each release line includes
-the underlying upstream commit when known.
+All notable changes to GhostWin, the unofficial Windows port of Ghostty that
+was called Ghostty for Windows up to version 1.4.0. Each release line
+includes the underlying upstream commit when known.
 
 ## Unreleased
+
+### Renamed to GhostWin
+
+- The project is now called GhostWin. The Ghostty name and icon belong to
+  the Ghostty project, which this fork is not part of.
+- The executable is `ghostwin.exe`, and the portable package is
+  `ghostwin-x64-<version>.zip` with a top-level `ghostwin` folder. Update
+  shortcuts, scripts and `PATH` entries that name `ghostty.exe`.
+- Window, dialog, notification and tray titles say GhostWin, and
+  `ghostwin --version` reports that name.
+- Nothing about the terminal changed. The configuration stays at
+  `%LOCALAPPDATA%\ghostty\config.ghostty`, programs still see
+  `TERM=xterm-ghostty` and `TERM_PROGRAM=ghostty`, and the window class
+  names that automation tools match (`GhosttyWindow` and the others) are
+  the same.
+- Shells now receive `GHOSTTY_BIN_NAME`, the executable's name without an
+  extension, so the bundled `ssh` wrappers of every shell find the
+  executable.
 
 ### Windows Features
 

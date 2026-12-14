@@ -13,6 +13,14 @@ const adw_version = @import("../apprt/gtk/adw_version.zig");
 
 pub const Options = struct {};
 
+/// The native Windows application is distributed under its own name and
+/// from its own repository. A build commit is the fork's, so the commit
+/// link has to lead there too.
+const windows_app = build_config.app_runtime == .win32;
+const product = @import("../apprt/win32/product.zig");
+const app_name = if (windows_app) product.name else "Ghostty";
+const repository = if (windows_app) product.repository else "ghostty-org/ghostty";
+
 /// The `version` command is used to display information about Ghostty. Recognized as
 /// either `+version` or `--version`.
 pub fn run(alloc: Allocator) !u8 {
@@ -28,11 +36,11 @@ pub fn run(alloc: Allocator) !u8 {
 
     if (tty) if (build_config.version.build) |commit_hash| {
         try stdout.print(
-            "\x1b]8;;https://github.com/ghostty-org/ghostty/commit/{s}\x1b\\",
-            .{commit_hash},
+            "\x1b]8;;https://github.com/{s}/commit/{s}\x1b\\",
+            .{ repository, commit_hash },
         );
     };
-    try stdout.print("Ghostty {s}\n\n", .{build_config.version_string});
+    try stdout.print("{s} {s}\n\n", .{ app_name, build_config.version_string });
     if (tty) try stdout.print("\x1b]8;;\x1b\\", .{});
 
     try stdout.print("Version\n", .{});

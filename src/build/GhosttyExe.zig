@@ -10,9 +10,19 @@ exe: *std.Build.Step.Compile,
 /// The install step for the executable.
 install_step: *std.Build.Step.InstallArtifact,
 
+/// The file name of the executable, without an extension. The native
+/// Windows application is distributed as GhostWin, so its executable is
+/// `ghostwin.exe`. Every other build keeps upstream's name.
+///
+/// Keep this in step with `exe_name` in `src/apprt/win32/product.zig` and
+/// with `OriginalFilename` in `dist/windows/ghostty.rc`.
+pub fn exeName(cfg: *const Config) []const u8 {
+    return if (cfg.app_runtime == .win32) "ghostwin" else "ghostty";
+}
+
 pub fn init(b: *std.Build, cfg: *const Config, deps: *const SharedDeps) !Ghostty {
     const exe: *std.Build.Step.Compile = b.addExecutable(.{
-        .name = "ghostty",
+        .name = exeName(cfg),
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = cfg.target,

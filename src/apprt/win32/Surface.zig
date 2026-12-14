@@ -3,6 +3,7 @@
 const Surface = @This();
 
 const std = @import("std");
+const product = @import("product.zig");
 const Allocator = std.mem.Allocator;
 const apprt = @import("../../apprt.zig");
 const configpkg = @import("../../config.zig");
@@ -1174,7 +1175,7 @@ fn closeWithNative(self: *Surface, process_active: bool, comptime native: type) 
             std.unicode.utf8ToUtf16LeStringLiteral(
                 "A process is still running in this terminal.\nClose anyway?",
             ),
-            std.unicode.utf8ToUtf16LeStringLiteral("Ghostty"),
+            product.name_w,
             w32.MB_OKCANCEL | w32.MB_ICONWARNING | w32.MB_DEFBUTTON2,
         );
         // A child can exit while the modal prompt pumps messages and free

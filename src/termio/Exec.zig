@@ -811,6 +811,11 @@ const Subprocess = struct {
             // running in Ghostty.
             try env.put("GHOSTTY_BIN_DIR", exe_dir);
 
+            // The executable is not named "ghostty" in every build (the
+            // Windows application is ghostwin.exe), so shell integration
+            // reads the name from here instead of assuming it.
+            try env.put("GHOSTTY_BIN_NAME", std.fs.path.stem(exe_bin_path));
+
             // Append if we have a path. We want to append so that ghostty is
             // the last priority in the path. If we don't have a path set
             // then we just set it to the directory of the binary.

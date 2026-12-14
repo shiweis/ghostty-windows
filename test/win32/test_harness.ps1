@@ -2,7 +2,7 @@
 # Usage from WSL: powershell.exe -ExecutionPolicy Bypass -File test_harness.ps1 -Action <action> [args]
 #
 # Actions:
-#   launch      — Start ghostty.exe, output PID and HWND
+#   launch      — Start ghostwin.exe, output PID and HWND
 #   screenshot  — Capture ghostty window to PNG file
 #   sendkeys    — Send keystrokes to ghostty window
 #   sendtext    — Type text into ghostty window
@@ -176,11 +176,11 @@ function Find-GhosttyWindow {
 
 function Invoke-Launch {
     $exe = if ($ExePath) { $ExePath } else {
-        # Default: find ghostty.exe relative to this script
+        # Default: find ghostwin.exe relative to this script
         $scriptDir = Split-Path -Parent $MyInvocation.ScriptName
-        $candidate = Join-Path (Split-Path -Parent (Split-Path -Parent $scriptDir)) "zig-out\bin\ghostty.exe"
+        $candidate = Join-Path (Split-Path -Parent (Split-Path -Parent $scriptDir)) "zig-out\bin\ghostwin.exe"
         if (Test-Path $candidate) { $candidate }
-        else { throw "ghostty.exe not found. Specify -ExePath." }
+        else { throw "ghostwin.exe not found. Specify -ExePath." }
     }
 
     # Use Start-Process -PassThru instead of ProcessStartInfo with

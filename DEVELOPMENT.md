@@ -1,13 +1,47 @@
-# Developing Ghostty for Windows
+# Developing GhostWin
 
 How to build, test, package and maintain the native Windows port of
 [Ghostty](https://github.com/ghostty-org/ghostty). For installing and using
 the terminal, see the [README](README.md).
 
+- [Naming](#naming)
 - [Building](#building)
 - [Architecture](#architecture)
 - [Testing](#testing)
 - [Syncing with upstream](#syncing-with-upstream)
+
+## Naming
+
+The application is distributed as GhostWin. The Ghostty name and icon belong
+to the Ghostty project, so nothing a person reads as this application's own
+name may say Ghostty: the executable, window and dialog titles, package and
+release names, shortcuts and the documentation's name for the project.
+Describing the project as a Windows port of Ghostty is fine.
+
+The terminal itself is upstream's and keeps upstream's identifiers, because
+programs and existing setups depend on them and because changing them would
+make every upstream merge harder:
+
+- `TERM=xterm-ghostty`, `TERM_PROGRAM=ghostty` and the `GHOSTTY_*`
+  environment variables
+- the configuration directory `%LOCALAPPDATA%\ghostty` and `config.ghostty`
+- the `share\ghostty` resource directory and the shell integration scripts
+- the window class names (`GhosttyWindow`, `GhosttyTerminal` and the others),
+  which automation tools match
+- the test executable `ghostty-test.exe`, build variables and file names in
+  the source tree such as `dist/windows/ghostty.rc`
+
+The name is set in these places, which must change together:
+
+- `src/apprt/win32/product.zig`: the name shown by the application, the
+  executable name and the repository that publishes releases
+- `exeName` in `src/build/GhosttyExe.zig`: the executable's file name
+- `dist/windows/ghostty.rc`: the file properties Explorer shows
+- the scripts under `dist/windows/` and the Windows workflows: package,
+  folder, shortcut and release names
+
+Shells learn the executable's name from `GHOSTTY_BIN_NAME`, which
+`src/termio/Exec.zig` sets from the running executable.
 
 ## Building
 
@@ -19,7 +53,7 @@ Requires [Zig](https://ziglang.org/download/) 0.17.1.
 .\dist\windows\build.ps1 -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu
 ```
 
-The executable is at `zig-out/bin/ghostty.exe`. Building with the native
+The executable is at `zig-out/bin/ghostwin.exe`. Building with the native
 Windows Zig toolchain is the most reliable path and is also the
 authoritative compile check.
 
@@ -29,7 +63,7 @@ target selects the MSVC ABI, which requires an installed Visual Studio /
 Windows SDK and otherwise fails every C dependency with
 `error: failed to find libc installation: WindowsSdkNotFound`.
 
-To replace a `ghostty.exe` that is currently running, rename the old file
+To replace a `ghostwin.exe` that is currently running, rename the old file
 aside first — Windows write-locks a running executable against overwrite
 but still allows it to be renamed.
 
@@ -67,7 +101,7 @@ bash dist/windows/build-desktop.sh
 ```
 
 It builds the current working tree in release mode and, only after a successful
-build, refreshes **Ghostty Dev** on the Windows desktop. Use that shortcut for
+build, refreshes **GhostWin Dev** on the Windows desktop. Use that shortcut for
 development instead of manually copied executables. Set `ZIG=/path/to/zig` if
 Zig 0.17.1 is not on your `PATH` or under `~/.local/zig-versions`. Pass `debug`,
 `safe`, or `small` as the optional argument to select another optimization mode.
@@ -152,10 +186,10 @@ numeric/string PE versions. Published releases do not come from it: CI builds
 them (see [Releases](#releases)). Both development and release packaging
 reject incomplete resources and validate the portable layout.
 
-The ZIP is written to `dist/windows/ghostty-windows-x64-<version>.zip`, with
+The ZIP is written to `dist/windows/ghostwin-x64-<version>.zip`, with
 `SHA256SUMS.txt` and `update.json` beside it. `package.sh` builds and then
 calls `dist/windows/package.ps1`, the script CI runs.
-Extract it anywhere, keeping `ghostty.exe`, `conpty.dll`, and `OpenConsole.exe`
+Extract it anywhere, keeping `ghostwin.exe`, `conpty.dll`, and `OpenConsole.exe`
 together beside the bundled `share/` tree. The pinned Microsoft ConPTY backend
 is downloaded automatically when building the Windows app; its MIT license is
 included under `share/licenses/conpty/`.
@@ -260,7 +294,7 @@ To do the same by hand, make the changes of step 2 yourself, wait for Windows
 CI to pass on that commit, then tag it and push the tag:
 
 ```bash
-git tag -a win-vX.Y.Z -m "Ghostty for Windows X.Y.Z"
+git tag -a win-vX.Y.Z -m "GhostWin X.Y.Z"
 git push origin win-vX.Y.Z
 ```
 
@@ -278,7 +312,7 @@ branch after the merge.
 ### Checking a download
 
 ```bash
-gh attestation verify ghostty-windows-x64-X.Y.Z.zip -R shiweis/ghostty-windows
+gh attestation verify ghostwin-x64-X.Y.Z.zip -R shiweis/ghostwin
 ```
 
 ## Architecture
@@ -430,7 +464,7 @@ The standalone tab-strip regression test runs directly under PowerShell 7:
 
 ```powershell
 pwsh.exe -NoProfile -ExecutionPolicy Bypass -File test/win32/test_tab_bar.ps1 `
-  -ExePath "$PWD/zig-out/bin/ghostty.exe" `
+  -ExePath "$PWD/zig-out/bin/ghostwin.exe" `
   -ResourcesPath "$PWD/zig-out/share" `
   -OutputDirectory "$env:TEMP/ghostty-tab-bar-proof" -Case all
 ```
@@ -452,7 +486,7 @@ desktop-composited pixels, not PrintWindow output.
 
 ```powershell
 pwsh.exe -NoProfile -ExecutionPolicy Bypass -File test/win32/test_composition.ps1 `
-  -ExePath "$PWD/zig-out/bin/ghostty.exe" `
+  -ExePath "$PWD/zig-out/bin/ghostwin.exe" `
   -ResourcesPath "$PWD/zig-out/share/ghostty" `
   -OutputDirectory "$env:TEMP/ghostty-composition-proof" -Case all
 ```
@@ -523,8 +557,8 @@ The standalone tab and split scripts have the same guard. Run from Windows
 PowerShell with an app executable on a local Windows path:
 
 ```powershell
-powershell.exe -ExecutionPolicy Bypass -File test/win32/test_tabs.ps1 -ExePath path\to\ghostty.exe
-powershell.exe -ExecutionPolicy Bypass -File test/win32/test_splits.ps1 -ExePath path\to\ghostty.exe
+powershell.exe -ExecutionPolicy Bypass -File test/win32/test_tabs.ps1 -ExePath path\to\ghostwin.exe
+powershell.exe -ExecutionPolicy Bypass -File test/win32/test_splits.ps1 -ExePath path\to\ghostwin.exe
 ```
 
 ## Syncing with upstream

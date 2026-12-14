@@ -117,7 +117,7 @@ public static class PrivateClipboardTests {
                                 GetWindowText(hwnd,text,text.Capacity);
                                 observed[hwnd] = cls + " / " + text.ToString();
                                 if (cls != "#32770") return true;
-                                if (text.ToString() != "Ghostty" || seen >= buttons.Length) return true;
+                                if (text.ToString() != "GhostWin" || seen >= buttons.Length) return true;
                                 if (seen == 0) Check(PostMessage(hwnd,0x0400+113,(IntPtr)1,IntPtr.Zero));
                                 Check(PostMessage(hwnd,0x0400+102,(IntPtr)buttons[seen++],IntPtr.Zero));
                                 last = hwnd;

@@ -9,7 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $BuildDir = (Get-Item -LiteralPath $BuildDir).FullName
 $binaryDir = if ($Portable) { $BuildDir } else { Join-Path $BuildDir 'bin' }
-$binaries = @('ghostty.exe', 'conpty.dll', 'OpenConsole.exe')
+$binaries = @('ghostwin.exe', 'conpty.dll', 'OpenConsole.exe')
 foreach ($name in $binaries) {
     if (-not (Test-Path -LiteralPath (Join-Path $binaryDir $name) -PathType Leaf)) {
         throw "Incomplete Windows payload: missing $name"
@@ -45,7 +45,7 @@ try {
         Copy-Item -LiteralPath (Join-Path $binaryDir $name) -Destination (Join-Path $versionDir $name)
     }
     $start = New-Object System.Diagnostics.ProcessStartInfo
-    $start.FileName = Join-Path $versionDir 'ghostty.exe'
+    $start.FileName = Join-Path $versionDir 'ghostwin.exe'
     $start.Arguments = '--version'
     $start.WorkingDirectory = $versionDir
     $start.UseShellExecute = $false
@@ -54,17 +54,17 @@ try {
     $start.RedirectStandardError = $true
     $child = New-Object System.Diagnostics.Process
     $child.StartInfo = $start
-    if (-not $child.Start()) { throw 'Could not start ghostty --version.' }
+    if (-not $child.Start()) { throw 'Could not start ghostwin --version.' }
     $stdout = $child.StandardOutput.ReadToEndAsync()
     $stderr = $child.StandardError.ReadToEndAsync()
     if (-not $child.WaitForExit(30000)) {
         $child.Kill()
         $child.WaitForExit()
-        throw 'ghostty --version timed out.'
+        throw 'ghostwin --version timed out.'
     }
-    if ($child.ExitCode -ne 0) { throw "ghostty --version failed: $($stderr.Result)" }
-    $match = [regex]::Match($stdout.Result, '(?m)^Ghostty ([^\r\n]+)\r?$')
-    if (-not $match.Success) { throw 'ghostty --version did not report a version.' }
+    if ($child.ExitCode -ne 0) { throw "ghostwin --version failed: $($stderr.Result)" }
+    $match = [regex]::Match($stdout.Result, '(?m)^GhostWin ([^\r\n]+)\r?$')
+    if (-not $match.Success) { throw 'ghostwin --version did not report a version.' }
     $version = $match.Groups[1].Value
     $semantic = [regex]::Match($version, '^(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.+-]+)?$')
     if (-not $semantic.Success) { throw "Invalid executable version: $version" }

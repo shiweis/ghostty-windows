@@ -2,6 +2,7 @@
 //! queue callbacks after removal, so IDs are never recycled in this process.
 const Notifications = @This();
 const std = @import("std");
+const product = @import("product.zig");
 const w32 = @import("win32.zig");
 const Allocator = std.mem.Allocator;
 pub const callback = w32.WM_APP + 3;
@@ -106,11 +107,11 @@ pub const Shell = struct {
         info.uFlags = w32.NIF_ICON | w32.NIF_TIP | w32.NIF_MESSAGE;
         info.uCallbackMessage = callback;
         info.hIcon = w32.LoadIconW(self.instance, w32.IDI_GHOSTTY) orelse w32.LoadIconW(null, w32.IDI_APPLICATION);
-        copyText(&info.szTip, "Ghostty");
+        copyText(&info.szTip, product.name);
         if (self.notify(w32.NIM_ADD, &info) == 0) return false;
         info.uFlags = w32.NIF_INFO;
         info.dwInfoFlags = w32.NIIF_INFO;
-        copyText(&info.szInfoTitle, if (title.len == 0) "Ghostty" else title);
+        copyText(&info.szInfoTitle, if (title.len == 0) product.name else title);
         copyText(&info.szInfo, body);
         if (self.notify(w32.NIM_MODIFY, &info) == 0) return false;
         // Match the upstream focused-pane timeout. Explorer sends its

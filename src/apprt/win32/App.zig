@@ -3,6 +3,7 @@
 const App = @This();
 
 const std = @import("std");
+const product = @import("product.zig");
 const Allocator = std.mem.Allocator;
 const apprt = @import("../../apprt.zig");
 const configpkg = @import("../../config.zig");
@@ -745,8 +746,8 @@ fn confirmQuitIfNeeded(self: *App) bool {
         // A task-modal dialog with no owner disables all of our windows.
         return w32.MessageBoxW(
             null,
-            std.unicode.utf8ToUtf16LeStringLiteral("Quit Ghostty and close all terminal sessions?"),
-            std.unicode.utf8ToUtf16LeStringLiteral("Ghostty"),
+            std.unicode.utf8ToUtf16LeStringLiteral("Quit " ++ product.name ++ " and close all terminal sessions?"),
+            product.name_w,
             w32.MB_OKCANCEL | w32.MB_ICONWARNING | w32.MB_DEFBUTTON2 | w32.MB_TASKMODAL,
         ) == w32.IDOK;
     }
@@ -1216,7 +1217,7 @@ pub fn performAction(
                             _ = w32.MessageBoxW(
                                 hwnd_val,
                                 std.unicode.utf8ToUtf16LeStringLiteral("The shell process exited unexpectedly."),
-                                std.unicode.utf8ToUtf16LeStringLiteral("Ghostty"),
+                                product.name_w,
                                 w32.MB_ICONWARNING,
                             );
                             return true;
@@ -1225,7 +1226,7 @@ pub fn performAction(
                         _ = w32.MessageBoxW(
                             hwnd_val,
                             @ptrCast(&utf16_buf),
-                            std.unicode.utf8ToUtf16LeStringLiteral("Ghostty"),
+                            product.name_w,
                             w32.MB_ICONWARNING,
                         );
                     }
@@ -1751,7 +1752,7 @@ fn openConfigInNewWindow(self: *App, path: [:0]const u8) !bool {
 /// before returning from the action callback.
 pub fn exportTerminalIo(self: *App, owner: ?w32.HWND, contents: []const u8) bool {
     var file_buf: [32768]u16 = std.mem.zeroes([32768]u16);
-    const default_name = std.unicode.utf8ToUtf16LeStringLiteral("ghostty-terminal-io.txt");
+    const default_name = std.unicode.utf8ToUtf16LeStringLiteral(product.exe_name ++ "-terminal-io.txt");
     @memcpy(file_buf[0..default_name.len], default_name);
 
     // The common-dialog filter is a sequence of NUL-terminated label/pattern
@@ -1990,7 +1991,7 @@ fn keyToVk(key: @import("../../input/key.zig").Key) ?u32 {
 // -----------------------------------------------------------------------
 
 /// GitHub releases API URL for this fork.
-const UPDATE_URL = "https://api.github.com/repos/shiweis/ghostty-windows/releases/latest";
+const UPDATE_URL = "https://api.github.com/repos/" ++ product.repository ++ "/releases/latest";
 
 /// Custom message posted from the update thread to the message loop.
 const WM_APP_UPDATE_AVAILABLE: u32 = w32.WM_APP + 2;
@@ -2000,7 +2001,7 @@ const WM_APP_UPDATE_AVAILABLE: u32 = w32.WM_APP + 2;
 const WM_APP_TRAY: u32 = Notifications.callback;
 
 /// User-facing GitHub releases page that the update balloon links to.
-const RELEASES_URL = "https://github.com/shiweis/ghostty-windows/releases/latest";
+const RELEASES_URL = "https://github.com/" ++ product.repository ++ "/releases/latest";
 
 /// The updater has its own tray ID and timer, separate from the quick
 /// terminal animation timer and the per-delivery desktop notification IDs.
@@ -2150,7 +2151,7 @@ fn showUpdateNotification(self: *App, ver: []const u8) void {
     nid.uVersion_or_uTimeout = 10000;
 
     // Title
-    const title = std.unicode.utf8ToUtf16LeStringLiteral("Ghostty Update Available");
+    const title = std.unicode.utf8ToUtf16LeStringLiteral(product.name ++ " Update Available");
     @memcpy(nid.szInfoTitle[0..title.len], title);
     nid.szInfoTitle[title.len] = 0;
 
@@ -2162,7 +2163,7 @@ fn showUpdateNotification(self: *App, ver: []const u8) void {
     @memcpy(nid.szInfo[0..wlen], body_utf16[0..wlen]);
     nid.szInfo[wlen] = 0;
 
-    const tip = std.unicode.utf8ToUtf16LeStringLiteral("Ghostty");
+    const tip = product.name_w;
     @memcpy(nid.szTip[0..tip.len], tip);
     nid.szTip[tip.len] = 0;
 
@@ -2175,7 +2176,7 @@ const VersionResult = struct { tag: [128]u8, len: usize };
 
 /// Fetch the latest release tag from GitHub. Returns the tag string.
 fn fetchLatestVersion() !VersionResult {
-    const agent = std.unicode.utf8ToUtf16LeStringLiteral("Ghostty-UpdateCheck/1.0");
+    const agent = std.unicode.utf8ToUtf16LeStringLiteral(product.name ++ "-UpdateCheck/1.0");
     const inet = w32.InternetOpenW(agent, w32.INTERNET_OPEN_TYPE_PRECONFIG, null, null, 0) orelse
         return error.InternetOpenFailed;
     defer _ = w32.InternetCloseHandle(inet);
@@ -3788,7 +3789,7 @@ test "native desktop notifications replace by pane and content, route clicks, an
 
     // A noisy pane evicts only its own oldest notice.
     Mock.fail = false;
-    app.showDesktopNotification(.app, "Ghostty", "Persistent");
+    app.showDesktopNotification(.app, product.name, "Persistent");
     const independent = Mock.last;
     var oldest: u32 = 0;
     for (0..65) |i| {

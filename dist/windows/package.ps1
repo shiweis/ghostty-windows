@@ -6,8 +6,8 @@ Turns a Windows build into the files a release publishes.
 Three stages, run in order:
 
   stage     check the build with verify-build.ps1 and copy the files to ship
-            into <WorkDir>\ghostty in the portable layout
-  pack      write ghostty-windows-x64-<AssetVersion>.zip from the staged files
+            into <WorkDir>\ghostwin in the portable layout
+  pack      write ghostwin-x64-<AssetVersion>.zip from the staged files
   manifest  write SHA256SUMS.txt and update.json from the final files
 
 Without -Stage all three run. They are separate so that a release workflow
@@ -28,7 +28,7 @@ param(
     [string]$ExpectedVersion = '',
     [string]$Commit = '',
     [string]$Tag = '',
-    [string]$Repository = 'shiweis/ghostty-windows',
+    [string]$Repository = 'shiweis/ghostwin',
     [string]$PublishedAt = ''
 )
 
@@ -52,7 +52,7 @@ if ($ownsWorkDir) {
 New-Item -ItemType Directory -Force -Path $WorkDir, $OutDir | Out-Null
 $WorkDir = (Get-Item -LiteralPath $WorkDir).FullName
 $OutDir = (Get-Item -LiteralPath $OutDir).FullName
-$stageDir = Join-Path $WorkDir 'ghostty'
+$stageDir = Join-Path $WorkDir 'ghostwin'
 
 function Invoke-Stage {
     if (-not $BuildDir) { throw '-BuildDir is required for the stage step.' }
@@ -64,7 +64,7 @@ function Invoke-Stage {
     if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
     New-Item -ItemType Directory -Path $stageDir | Out-Null
     # Keep the matching console runtime pair beside the executable.
-    foreach ($name in 'ghostty.exe', 'conpty.dll', 'OpenConsole.exe') {
+    foreach ($name in 'ghostwin.exe', 'conpty.dll', 'OpenConsole.exe') {
         Copy-Item -LiteralPath (Join-Path $build "bin\$name") -Destination $stageDir
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\..\LICENSE') -Destination $stageDir
@@ -106,7 +106,7 @@ function Invoke-Pack {
             # ZIP entry names use forward slashes. Compress-Archive on Windows
             # PowerShell 5.1 writes backslashes, which some extractors keep
             # as part of the file name.
-            $entry = 'ghostty/' + $file.FullName.Substring($prefix.Length).Replace('\', '/')
+            $entry = 'ghostwin/' + $file.FullName.Substring($prefix.Length).Replace('\', '/')
             [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
                 $archive, $file.FullName, $entry, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
         }
@@ -154,7 +154,7 @@ try {
         if ($AssetVersion -match '^\d+\.\d+\.\d+' -and $AssetVersion -cne $version) {
             throw "-AssetVersion $AssetVersion names a version other than the executable's, $version."
         }
-        $zipName = 'ghostty-windows-x64-{0}.zip' -f $(if ($AssetVersion) { $AssetVersion } else { $version })
+        $zipName = 'ghostwin-x64-{0}.zip' -f $(if ($AssetVersion) { $AssetVersion } else { $version })
         if ($Stage -in 'all', 'pack') { Invoke-Pack }
         if ($Stage -in 'all', 'manifest') { Invoke-Manifest }
     }

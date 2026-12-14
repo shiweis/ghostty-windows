@@ -4,6 +4,7 @@
 const Window = @This();
 
 const std = @import("std");
+const product = @import("product.zig");
 const Allocator = std.mem.Allocator;
 const apprt = @import("../../apprt.zig");
 
@@ -360,7 +361,7 @@ pub fn init(self: *Window, app: *App, options: InitOptions) !void {
     const hwnd = w32.CreateWindowExW(
         ex_style,
         App.WINDOW_CLASS_NAME,
-        std.unicode.utf8ToUtf16LeStringLiteral("Ghostty"),
+        product.name_w,
         style,
         cx,
         cy,
@@ -733,7 +734,7 @@ pub fn requestCloseTab(self: *Window, id: u64) void {
     const result = w32.MessageBoxW(
         owner_hwnd,
         std.unicode.utf8ToUtf16LeStringLiteral("Processes are still running in this tab.\nClose the tab and all its splits?"),
-        std.unicode.utf8ToUtf16LeStringLiteral("Ghostty"),
+        product.name_w,
         w32.MB_OKCANCEL | w32.MB_ICONWARNING | w32.MB_DEFBUTTON2,
     );
     if (result != w32.IDOK) return;
@@ -2560,7 +2561,7 @@ pub fn setTabTitle(self: *Window, idx: usize, title: []const u8) void {
 
 fn refreshTabTitle(self: *Window, idx: usize) void {
     const caption = &self.tab_labels[idx].caption;
-    if (!caption.overridden) caption.set(self.tab_active_surface[idx].effectiveTitle() orelse "Ghostty");
+    if (!caption.overridden) caption.set(self.tab_active_surface[idx].effectiveTitle() orelse product.name);
     if (idx == self.active_tab) self.updateWindowTitle();
     self.invalidateTabBar();
 }
@@ -3667,7 +3668,7 @@ pub fn confirmCloseIfNeeded(self: *Window) bool {
         std.unicode.utf8ToUtf16LeStringLiteral(
             "Processes are still running in this window.\nClose anyway?",
         ),
-        std.unicode.utf8ToUtf16LeStringLiteral("Ghostty"),
+        product.name_w,
         w32.MB_OKCANCEL | w32.MB_ICONWARNING | w32.MB_DEFBUTTON2,
     );
     return result == w32.IDOK;

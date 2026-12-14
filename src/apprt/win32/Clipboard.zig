@@ -1,4 +1,5 @@
 const std = @import("std");
+const product = @import("product.zig");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const apprt = @import("../../apprt.zig");
@@ -683,11 +684,11 @@ pub fn confirm(alloc: Allocator, owner: ?w32.HWND, state: apprt.ClipboardRequest
     const title: [*:0]const u16 = switch (state) {
         .paste => std.unicode.utf8ToUtf16LeStringLiteral("Paste text that could execute commands?"),
         .osc_52_read, .kitty_read => if (selection)
-            std.unicode.utf8ToUtf16LeStringLiteral("Allow this application to read the Ghostty selection?")
+            std.unicode.utf8ToUtf16LeStringLiteral("Allow this application to read the " ++ product.name ++ " selection?")
         else
             std.unicode.utf8ToUtf16LeStringLiteral("Allow this application to read the clipboard?"),
         .osc_52_write, .kitty_write => if (selection)
-            std.unicode.utf8ToUtf16LeStringLiteral("Allow this application to replace the Ghostty selection?")
+            std.unicode.utf8ToUtf16LeStringLiteral("Allow this application to replace the " ++ product.name ++ " selection?")
         else
             std.unicode.utf8ToUtf16LeStringLiteral("Allow this application to replace the clipboard?"),
         .list => unreachable,

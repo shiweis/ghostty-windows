@@ -330,7 +330,8 @@ jobs:
         run: |
           .\dist\windows\package.ps1 -BuildDir zig-out -OutDir package `
             -AssetVersion $env:ASSET_VERSION `
-            -ExpectedVersion $env:EXPECTED_VERSION -Commit $env:GITHUB_SHA
+            -ExpectedVersion $env:EXPECTED_VERSION -Commit $env:GITHUB_SHA `
+            -Repository $env:GITHUB_REPOSITORY
           Get-Content package\update.json
 
       # publish-tip and windows-release.yml publish these files. A pull
@@ -595,9 +596,9 @@ jobs:
           gh release view tip *> $null
           if ($LASTEXITCODE -ne 0) {
             Invoke-Gh release create tip --prerelease --latest=false --verify-tag `
-              --title 'Ghostty for Windows tip' --notes 'Publishing.'
+              --title 'GhostWin tip' --notes 'Publishing.'
           }
           gh release delete-asset tip update.json --yes *> $null
           Invoke-Gh release upload tip (Get-Item package/*.zip).FullName package/SHA256SUMS.txt --clobber
-          Invoke-Gh release edit tip --prerelease --latest=false --title "Ghostty for Windows tip ($version)" --notes-file notes.md
+          Invoke-Gh release edit tip --prerelease --latest=false --title "GhostWin tip ($version)" --notes-file notes.md
           Invoke-Gh release upload tip package/update.json --clobber

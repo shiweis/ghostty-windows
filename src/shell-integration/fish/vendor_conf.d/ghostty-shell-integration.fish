@@ -130,7 +130,9 @@ function __ghostty_setup --on-event fish_prompt -d "Setup ghostty integration"
             set -l flags
             contains ssh-env $features; or set -a flags --forward-env=false
             contains ssh-terminfo $features; or set -a flags --terminfo=false
-            "$GHOSTTY_BIN_DIR/ghostty" +ssh $flags -- $argv
+            set -l bin ghostty
+            set -q GHOSTTY_BIN_NAME; and set bin $GHOSTTY_BIN_NAME
+            "$GHOSTTY_BIN_DIR/$bin" +ssh $flags -- $argv
         end
     end
 

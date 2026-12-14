@@ -26,6 +26,7 @@ test {
     _ = @import("win32/Clipboard.zig");
     _ = @import("win32/ClipboardMime.zig");
     _ = @import("win32/UntrustedUrl.zig");
+    _ = @import("win32/product.zig");
 }
 
 const internal_os = @import("../os/main.zig");

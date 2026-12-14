@@ -130,9 +130,9 @@ jobs:
 
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit --quiet -m "Release Ghostty for Windows $version" -- CHANGELOG.md dist/windows/ghostty.rc
+          git commit --quiet -m "Release GhostWin $version" -- CHANGELOG.md dist/windows/ghostty.rc
           if ($LASTEXITCODE -ne 0) { throw 'Could not commit the release.' }
-          git tag -a $tag -m "Ghostty for Windows $version"
+          git tag -a $tag -m "GhostWin $version"
           if ($LASTEXITCODE -ne 0) { throw "Could not create $tag." }
           git push --atomic origin HEAD:refs/heads/main "refs/tags/$tag"
           if ($LASTEXITCODE -ne 0) {

@@ -81,7 +81,11 @@
   # Wrap `ssh` with `ghostty +ssh` and translate the shell-integration
   # feature flags into command options.
   fn ssh-integration {|@args|
-    var ghostty = $E:GHOSTTY_BIN_DIR/"ghostty"
+    var name = ghostty
+    if (has-env GHOSTTY_BIN_NAME) {
+      set name = $E:GHOSTTY_BIN_NAME
+    }
+    var ghostty = $E:GHOSTTY_BIN_DIR/$name
     var flags = []
     if (not (has-value $features ssh-env)) {
       set flags = (conj $flags --forward-env=false)
