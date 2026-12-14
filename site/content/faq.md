@@ -117,3 +117,9 @@ differences and the roadmap tracks them.
 In the [{{name}} issue tracker]({{issues_url}}). Search the existing issues
 first, and include your Windows version, the {{name}} version and steps to
 reproduce the problem.
+
+Feature requests are weighed against the
+[project's goals](/#goals). A change to the Windows
+application fits. A change to terminal behavior, the configuration format or
+anything else that all platforms share belongs
+[upstream]({{upstream_url}}), and arrives here with the next merge.

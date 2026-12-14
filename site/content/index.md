@@ -32,6 +32,22 @@ Until version {{last_former_version}} the project was published as
 "{{former_name}}". The Ghostty name and icon belong to the Ghostty project, so
 the port now has a name of its own. [The FAQ](/faq/) has the details.
 
+## What {{name}} aims to be {#goals}
+
+{{name}} exists to fill one gap: Ghostty has no Windows application. It aims
+to be what such an application would be, and nothing more.
+
+- **Current with upstream.** The terminal emulation, renderer, font system
+  and configuration are Ghostty's, and upstream changes are merged regularly.
+  When upstream ships something the port did differently, upstream's version
+  replaces the port's.
+- **No bloat.** {{name}} is not a different terminal built on Ghostty. The
+  reference is Ghostty's macOS application, and additions of the port's own
+  are few and small.
+- **Native on Windows.** A Win32 application with native tabs, split panes,
+  IME input and a ConPTY backend. No WSL, Cygwin, Electron or compatibility
+  layer underneath.
+
 ## What you get
 
 <ul class="panes">
