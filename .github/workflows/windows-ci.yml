@@ -581,14 +581,17 @@ jobs:
           New-TipReleaseNotes -Version $version -Commit $env:GITHUB_SHA -Repository $env:GITHUB_REPOSITORY `
             -StableTag $stable -Unreleased $unreleased | Set-Content notes.md
 
-          gh release view tip *> $null
-          if ($LASTEXITCODE -ne 0) {
-            Invoke-Gh release create tip --prerelease --latest=false --target $env:GITHUB_SHA `
-              --title 'Ghostty for Windows tip' --notes 'Publishing.'
-          }
+          # The tag is in place before the release exists. The repository
+          # inherited a `tip` tag from upstream, and a release created while
+          # the tag is elsewhere would sit on that commit.
           git tag --force tip $env:GITHUB_SHA
           git push --force origin refs/tags/tip
           if ($LASTEXITCODE -ne 0) { throw 'Could not move the tip tag.' }
+          gh release view tip *> $null
+          if ($LASTEXITCODE -ne 0) {
+            Invoke-Gh release create tip --prerelease --latest=false --verify-tag `
+              --title 'Ghostty for Windows tip' --notes 'Publishing.'
+          }
           gh release delete-asset tip update.json --yes *> $null
           Invoke-Gh release upload tip (Get-Item package/*.zip).FullName package/SHA256SUMS.txt --clobber
           Invoke-Gh release edit tip --prerelease --latest=false --title "Ghostty for Windows tip ($version)" --notes-file notes.md
