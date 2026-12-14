@@ -1,0 +1,598 @@
+# Windows Distribution — Design
+
+**Status:** Design approved, ready for implementation plans
+**Date:** 2026-12-14
+**Author:** Shiwei Song
+
+## Problem
+
+Ghostty for Windows reaches users through one channel: a portable ZIP that a
+maintainer builds by hand in WSL and attaches to a `win-vX.Y.Z` GitHub
+release. That leaves five gaps.
+
+1. **Releases have no definition.** Six releases shipped between 2026-03-31
+   and 2026-11-24 at irregular intervals, and nothing says when a build is
+   ready or what a version number means. Fixes wait on `main` in the
+   meantime: 49 commits have landed since win-v1.4.0 and no user can get
+   them without building from source.
+2. **Releases are hand-built.** Windows CI compiles and checks the release
+   payload on every push to `main` but uploads nothing. The published ZIP
+   comes from one developer's machine.
+3. **Installing is manual.** The user extracts a ZIP and keeps four items
+   together. There is no Start menu entry, `PATH` entry, uninstaller or
+   package-manager listing.
+4. **Nothing is signed.** A downloaded build names no publisher and can
+   trigger the Microsoft Defender SmartScreen warning before first launch.
+5. **The update check only notifies.** It reads the GitHub REST API, shows a
+   tray balloon and opens the releases page. The user then repeats the
+   manual install.
+
+## Goals
+
+- Two release channels with written rules: **tip** for every change on
+  `main`, **stable** for a tip build that has been promoted.
+- Every published file is built, checked and published by CI from a commit
+  on GitHub.
+- A per-user installer that needs no administrator rights, alongside the
+  portable ZIP.
+- Updating never closes a running terminal session.
+- An in-app updater that follows the user's channel and can install the
+  update, not just announce it.
+- Listings on winget and Scoop that stay current without manual work.
+
+## Non-goals
+
+- MSIX, Microsoft Store and MSI packages.
+- An all-users (administrator) install.
+- ARM64 builds. Asset names keep the `x64` part so ARM64 can be added later.
+- Delta updates and a self-hosted update server.
+- A Chocolatey package. Revisit if users ask for it.
+- A title bar or tab bar "update available" indicator. The tray notification
+  stays the only prompt.
+
+## Overview
+
+The work is five phases. Each one ships on its own and gets its own
+implementation plan. Later phases depend on earlier ones as shown.
+
+| Phase | Delivers                                         | Depends on |
+| ----- | ------------------------------------------------ | ---------- |
+| 1     | Release model, CI-built tip and stable releases  |            |
+| 2     | Per-user installer and the installed layout      | 1          |
+| 3     | Code signing in the release workflow             | 1          |
+| 4     | Channel-aware updater that can install           | 1, 2       |
+| 5     | winget and Scoop listings, README, announcements | 2          |
+
+Phase 3 has an external lead time, so its application starts when phase 1
+does.
+
+## 1. Release model
+
+### Channels
+
+| Channel | Published when                                | GitHub release                     |
+| ------- | --------------------------------------------- | ---------------------------------- |
+| tip     | Windows CI passes on a push to `main`         | One rolling pre-release, tag `tip` |
+| stable  | A maintainer pushes an annotated `win-vX.Y.Z` | One release per tag                |
+
+The build already has both channels: `build_config.release_channel` is
+`tip` when the version has a pre-release part and `stable` otherwise, and
+the version code in `src/build/Config.zig` ignores a tag named `tip`.
+
+### Version numbers
+
+Stable versions are the fork's own semantic versions. They do not mirror
+upstream, because the fork follows upstream `main` and is never exactly an
+upstream release.
+
+- **Minor** (`1.4.0` to `1.5.0`): the release contains an upstream merge or
+  a new user-visible feature.
+- **Patch** (`1.4.0` to `1.4.1`): fixes only.
+- **Major:** reserved for a change that breaks existing configuration.
+
+Tip versions are derived, never chosen:
+
+```
+<stable X.Y.(Z+1)>-tip.<N>+<short commit hash>
+```
+
+`X.Y.Z` is the newest `win-v` tag reachable from the commit and `N` is the
+number of commits since that tag, both taken from
+`git describe --tags --long --match 'win-v*'`. CI passes the result as
+`-Dversion-string`. Today's `main` (`win-v1.4.0-49-g51f30742d`) becomes
+`1.4.1-tip.49+51f30742d`.
+
+This form gives the ordering the updater needs, using plain semantic-version
+precedence:
+
+- Tip builds order by `N`, which is compared as a number.
+- Every tip build is older than the next stable release, whether that turns
+  out to be `1.4.1` or `1.5.0`.
+- After `win-v1.5.0` is tagged, tip continues as `1.5.1-tip.1`, which is
+  newer than `1.5.0`.
+
+`ghostty +version` gains one line, `upstream`, that prints the application
+version from `build.zig.zon` (currently `1.4.1-dev`). That file tracks
+upstream, so the line tells users which upstream Ghostty the build is based
+on.
+
+### Promotion policy
+
+A commit on `main` may be tagged stable when all of these hold:
+
+1. Its tip build, or an earlier tip build that differs from it only by
+   fixes, tests and documentation, has been published for at least 7 days.
+2. No open issue is labelled `priority: P0` or `priority: P1`.
+3. Windows CI passed on the commit.
+4. `CHANGELOG.md` has a `## win-vX.Y.Z — YYYY-MM-DD` section for it.
+
+Rule 1 means a new feature or an upstream merge restarts the 7 days, and a
+fix does not. The maintainer applies it by reading the changelog; there is
+no tooling for it.
+
+Rule 4 means the tagged commit is normally the changelog commit at the head
+of `main`. Releasing an older commit uses a release branch (see Hotfixes).
+
+The target cadence is one stable release a month. A month with no
+user-visible change gets no release.
+
+### Hotfixes
+
+A serious bug in stable is fixed on `main` first. If `main` then meets the
+promotion policy apart from the 7 days for that fix, tag `main`. Otherwise
+create `release/X.Y` from the stable tag, cherry-pick the fix, tag the
+branch, and merge the tag back into `main` so tip versions move past it.
+Release branches are the exception and are deleted after the merge.
+
+## 2. Release pipeline
+
+### Packaging script
+
+Packaging moves into `dist/windows/package.ps1`, which runs natively on
+Windows under PowerShell 5.1 and 7. It has three stages:
+
+| Stage      | Reads                 | Writes                                            |
+| ---------- | --------------------- | ------------------------------------------------- |
+| `stage`    | the build prefix      | the files to ship, checked by `verify-build.ps1`  |
+| `pack`     | the staged files      | the ZIP and, from phase 2, the installer          |
+| `manifest` | the ZIP and installer | `SHA256SUMS.txt` and `update.json` (next section) |
+
+Run without a stage, it does all three. The stages exist so that the stable
+workflow can sign `ghostty.exe` between `stage` and `pack`, and the
+installer between `pack` and `manifest` (phase 3). Hashes are always taken
+from the final files.
+
+A release publishes four files:
+
+- `ghostty-windows-x64-<AssetVersion>.zip`
+- `ghostty-windows-x64-<AssetVersion>-setup.exe` (from phase 2)
+- `SHA256SUMS.txt`
+- `update.json`
+
+ZIP entries use forward slashes. Today's fallback through `Compress-Archive`
+on PowerShell 5.1 writes backslashes, which some extractors mishandle, so
+the script builds the archive with `System.IO.Compression` and explicit
+entry names, and a test asserts the separator.
+
+`dist/windows/package.sh` keeps its interface (`--release`, `--candidate`)
+and becomes a wrapper: it builds, then calls `package.ps1` through
+`powershell.exe`. Local packaging and CI share one implementation.
+
+`AssetVersion` is the version for stable (`1.5.0`) and the literal `tip`
+for tip, so tip assets have permanent URLs.
+
+### Release manifest
+
+Every release carries `update.json`. It is the only file the updater reads.
+
+```json
+{
+  "schema": 1,
+  "channel": "tip",
+  "version": "1.4.1-tip.49+51f30742d",
+  "commit": "<40 hex digits>",
+  "published_at": "2026-12-14T09:30:00Z",
+  "notes_url": "https://github.com/shiweis/ghostty-windows/releases/tag/tip",
+  "assets": {
+    "zip": { "url": "<download URL>", "sha256": "<hex>", "size": 19110712 },
+    "installer": {
+      "url": "<download URL>",
+      "sha256": "<hex>",
+      "size": 20480000
+    }
+  }
+}
+```
+
+`assets.installer` is absent until phase 2. The manifest is fetched from
+release download URLs instead of the REST API, which allows an address only
+60 unauthenticated requests an hour. A test on 2026-12-14 showed that
+download URLs do not use that allowance; GitHub does not document this.
+
+- stable: `https://github.com/shiweis/ghostty-windows/releases/latest/download/update.json`
+- tip: `https://github.com/shiweis/ghostty-windows/releases/download/tip/update.json`
+
+Versions up to 1.4.0 keep working: they read
+`api.github.com/.../releases/latest`, which skips pre-releases and still
+returns the newest `win-v` tag.
+
+### Tip publishing
+
+`windows-ci.yml` changes in two places.
+
+- The `release` job computes the tip version on pushes to `main`, passes it
+  as `-Dversion-string`, runs `package.ps1` and uploads the output as a
+  workflow artifact kept for 30 days. Pull requests build as they do today.
+- A new `publish-tip` job runs on pushes to `main` after every other job
+  succeeds. It is the only job with `contents: write`.
+
+`publish-tip` does this, in order:
+
+1. Stop if every file changed since the published tip commit matches
+   `*.md`, `docs/**`, `test/**`, `images/**` or `.github/**`. Tip users are
+   not prompted for changes that cannot affect them.
+2. Stop if the published `update.json` already has a version that is not
+   older than this one. Runs can finish out of order.
+3. Delete `update.json` from the `tip` release.
+4. Move the `tip` tag to the commit and replace the ZIP, installer and
+   `SHA256SUMS.txt`.
+5. Rewrite the release body: version, commit, the `Unreleased` section of
+   `CHANGELOG.md` and a compare link to the last stable tag.
+6. Upload the new `update.json`.
+
+Uploading the manifest last means a client never sees a manifest that
+describes files that are not there. During steps 3 to 6 the manifest is
+missing, which the updater treats as "no update".
+
+The job has its own concurrency group and does not cancel a run in
+progress.
+
+### Stable publishing
+
+A new workflow, `windows-release.yml`, runs when a `win-v*` tag is pushed.
+
+1. Check that the tag is annotated, matches `win-vX.Y.Z`, and that
+   `CHANGELOG.md` has its section.
+2. Run Windows CI on the tag. `windows-ci.yml` gains `workflow_call` so the
+   release workflow reuses the same jobs. Its `release` job takes the
+   version from the tag, as the build already does, packages with
+   `AssetVersion` set to that version, and uploads the staged files and the
+   packaged files as two artifacts.
+3. With signing off, use the packaged files as they are. With signing on
+   (phase 3), sign the staged `ghostty.exe`, run `pack`, sign the installer
+   and run `manifest`. Either way, nothing is compiled a second time.
+4. Attest the final files.
+5. Create a **draft** release. The notes are the tag's `CHANGELOG.md`
+   section.
+
+A maintainer reads the draft and publishes it. Publishing stays a
+maintainer action, and because drafts are invisible to
+`releases/latest`, no client sees a release before that.
+
+The release procedure becomes: rename the changelog heading, push, tag,
+push the tag, review the draft, publish. The hand-built ZIP and
+`gh release create` steps go away.
+
+### Provenance
+
+Both workflows record a build provenance attestation for each published
+file with `actions/attest`. Users can check a download with:
+
+```bash
+gh attestation verify <file> -R shiweis/ghostty-windows
+```
+
+## 3. Installer
+
+The installer is built with Inno Setup from
+`dist/windows/installer/ghostty.iss`. It installs for the current user only
+(`PrivilegesRequired=lowest`), so it never shows a UAC prompt, and winget
+can drive it silently. CI compiles it with the Inno Setup on the
+`windows-latest` image (6.7.1 on 2026-12-14) and logs the version.
+
+### Installed layout
+
+```
+%LOCALAPPDATA%\Programs\Ghostty\
+  ghostty.exe                 stable path: shortcuts, PATH, pins
+  unins000.exe, unins000.dat  Inno Setup uninstaller
+  app-<version>\
+    conpty.dll
+    OpenConsole.exe
+    share\                    themes, shell integration, terminfo, licenses
+```
+
+`ghostty.exe` looks for its console runtime and resources in
+`app-<its own version>\` beside itself first, then beside itself. The second
+location is today's portable layout, which the ZIP keeps. Two places change:
+
+- `src/os/Conpty.zig`: `siblingPath` callers try the versioned directory
+  first.
+- `src/os/resourcesdir.zig`: the Windows sentinel search adds
+  `app-<version>\share\terminfo\ghostty.terminfo`.
+
+### Updating while Ghostty runs
+
+Windows cannot overwrite a running executable but can rename it. The
+installer uses that, in this order:
+
+1. Write the complete `app-<new version>\` directory.
+2. Rename the existing `ghostty.exe` to `ghostty-<old version>.old.exe`.
+3. Write the new `ghostty.exe`.
+4. Remove each older `app-*` directory and `.old.exe` file that is no
+   longer in use. Renaming a directory fails while a file in it is open,
+   which is the in-use test; whatever is still in use is left for the next
+   run.
+
+A running Ghostty keeps its executable image and its own `app-<version>\`,
+so open sessions and any new tabs in that process keep a matching console
+runtime and resources. The next start uses the new version. If the
+installer fails before step 3, the old version is untouched.
+
+The versioned directory is what keeps `conpty.dll` and `OpenConsole.exe`
+paired. Renaming all three binaries aside in one flat directory would be
+simpler, but an old process would then start the new `OpenConsole.exe` from
+its already-loaded old `conpty.dll`.
+
+`CloseApplications` is set to `no`. With the default, a silent Inno Setup
+run closes every application that holds one of its files, and silent runs
+are what winget and the updater use. If a file is locked all the same, a
+silent run aborts with exit code 5, which the updater reports as a failure.
+
+### Installer options
+
+| Option                          | Default |
+| ------------------------------- | ------- |
+| Start menu shortcut             | always  |
+| Add Ghostty to `PATH` (user)    | on      |
+| "Open Ghostty here" for folders | on      |
+| Desktop shortcut                | off     |
+
+"Open Ghostty here" registers under `HKCU\Software\Classes\Directory` and
+`Directory\Background` and runs
+`ghostty.exe --working-directory="%V"`. An update keeps the choices made at
+first install.
+
+The uninstall entry shows the full version string. The `AppId` is a GUID
+fixed in `ghostty.iss` and never changed, so updates and winget recognise
+the install.
+
+### Uninstall
+
+The uninstaller refuses to run while Ghostty is running and says so. It
+removes the install directory, shortcuts, `PATH` entry and registry keys.
+It leaves `%LOCALAPPDATA%\ghostty` (configuration and state) in place.
+
+## 4. Code signing
+
+Stable releases are signed: `ghostty.exe` first, then the installer built
+around it. Tip builds are not signed, because the signing service has a
+person approve every request.
+
+`conpty.dll` and `OpenConsole.exe` are Microsoft's binaries and ship exactly
+as Microsoft built them. The service's terms forbid signing another
+project's binaries and allow shipping them inside a signed installer.
+
+The service is SignPath Foundation's programme for open-source projects. It
+is free and signs from GitHub Actions. Its terms, read on 2026-12-14, mean:
+
+- The certificate names "SignPath Foundation" as the publisher, not the
+  project.
+- Acceptance is at the Foundation's discretion and asks for "a certain
+  verifiable reputation". No lead time is published.
+- The README needs a "Code signing policy" section with the team roles and
+  a privacy statement.
+- Every account with access needs multi-factor authentication, on SignPath
+  and on GitHub.
+- Each signing request is approved by hand. A stable release has two: one
+  for `ghostty.exe` and one for the installer.
+- The build must run on GitHub-hosted runners and hand over the unsigned
+  files as workflow artifacts. Phase 1 already works that way.
+
+Applying is a maintainer action and starts with phase 1. The signing steps
+sit behind a repository variable. While it is off, releases are unsigned
+and everything else works, so phases 1, 2 and 4 can ship before a
+certificate exists.
+
+Signing does not remove the SmartScreen warning at once. Microsoft says
+reputation still has to accumulate, which can take several weeks and
+hundreds of clean installs, whatever the certificate. What signing gives
+from the first day is a named publisher and a way for Windows and the
+updater to detect a tampered file. Until reputation builds, and for tip
+builds, the README explains the prompt and points to
+`gh attestation verify`.
+
+If the Foundation declines, the alternatives cost money. Microsoft's
+Artifact Signing is USD 9.99 a month but accepts individual developers only
+in the United States and Canada. Otherwise it is a code-signing certificate
+from a certificate authority. Only the signing steps would change.
+
+## 5. Updater
+
+The update code moves out of `src/apprt/win32/App.zig` (3,750 lines) into
+`src/apprt/win32/Updater.zig`. `App.zig` keeps the message handling and the
+tray balloon.
+
+### Configuration
+
+Both existing options apply to Windows; no option is added.
+
+- `auto-update-channel`: `stable` or `tip`. Unset means the channel of the
+  running build, which is already how the default is computed. Its
+  documentation drops "macOS only".
+- `auto-update`:
+  - `off`: no automatic check.
+  - `check`: check and notify. This stays the default.
+  - `download`: check, download, verify and install in the background, then
+    notify. Because an install never touches running sessions, this is
+    safe to do unattended.
+
+The `check_for_updates` action still forces a check in every mode.
+
+### Install kinds
+
+The updater acts according to how Ghostty was installed, decided at
+startup:
+
+| Kind      | Detected by                                   | On a newer version                                          |
+| --------- | --------------------------------------------- | ----------------------------------------------------------- |
+| installed | `app-<version>\` exists beside `ghostty.exe`  | Offer or perform the install                                |
+| managed   | a `package-manager` file beside `ghostty.exe` | Notify and name the manager's update command                |
+| portable  | neither                                       | Notify; clicking opens the release page (today's behaviour) |
+
+`package-manager` is a one-word text file that a package manager's manifest
+writes. Scoop writes `scoop`. A winget install uses the installer, so it is
+the `installed` kind; winget reads the new version from the uninstall entry
+after an in-app update.
+
+### Flow
+
+1. At startup and every 24 hours while Ghostty runs, fetch the channel's
+   `update.json`. The existing limit of one check an hour across all
+   Ghostty processes stays.
+2. Stop unless its version is newer than the running version by
+   semantic-version precedence. The updater never installs an older or
+   equal version.
+3. `check`, or any kind other than installed: show the balloon. For the
+   installed kind the text is "Click to install" and a click continues at
+   step 4.
+4. Download `assets.installer` to `%LOCALAPPDATA%\ghostty\updates\`.
+5. Verify it (below).
+6. Run it with
+   `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=<file>`.
+7. On exit code 0, show "Ghostty <version> is installed and will be used the
+   next time Ghostty starts", and delete the download.
+
+### Verification
+
+The updater installs a download only if all of these hold:
+
+- The manifest's asset URL starts with
+  `https://github.com/shiweis/ghostty-windows/releases/download/`.
+- The file's size and SHA-256 match the manifest.
+- On the stable channel, if the running `ghostty.exe` has a valid
+  Authenticode signature, the installer has a valid signature from the same
+  subject. A signed stable build therefore never replaces itself with an
+  unsigned one. Tip builds are unsigned, so the tip channel relies on the
+  first two checks.
+
+Steps 4 to 7 run under a named mutex. A second Ghostty process that finds
+it held skips its own download, so two processes never run the installer at
+once.
+
+### Failures
+
+Any failure (network, missing manifest, mismatch, non-zero installer exit)
+is logged and, if it happened after the user clicked or in `download` mode,
+shown as a balloon that links to the release page. A version that failed
+verification is not downloaded again by the same process. Nothing retries
+in a loop.
+
+### Channel changes
+
+Setting `auto-update-channel = tip` on a stable build moves it to tip at the
+next check, because every tip version is newer than the stable it follows.
+Setting `stable` on a tip build keeps that build until a newer stable
+release exists. The updater does not downgrade.
+
+### Privacy
+
+The updater makes unauthenticated `GET` requests to `github.com` and its
+download hosts and sends nothing else. The `auto-update` documentation
+keeps its existing privacy statement.
+
+## 6. Listings
+
+Listings are stable-only.
+
+- **winget:** `shiweis.GhosttyForWindows`, moniker `ghostty-windows`, using
+  the installer (`InstallerType: inno`, `Scope: user`) instead of the
+  draft's portable ZIP. That removes the draft's open question about
+  `conpty.dll` and symbolic links. winget supplies Inno Setup's silent
+  switches itself. The first version is a hand-made pull request to
+  `microsoft/winget-pkgs`, which asks the submitter to sign Microsoft's
+  contributor agreement. After that, a job in `windows-release.yml` runs
+  `wingetcreate update --submit` when a release is published. It needs a
+  GitHub token in a repository secret, which the maintainer creates.
+- **Scoop:** package `ghostty-windows`, from the ZIP, proposed directly to
+  the Extras bucket. Extras asks for 100 stars or 50 forks, and the
+  repository has 101 stars. The manifest sets `checkver` to the regex
+  `win-v([\d.]+)`, because Scoop's default does not match the tag prefix;
+  the bucket's automation then follows new releases. The manifest also
+  writes the `package-manager` file. If Extras declines, the same manifest
+  goes into a bucket repository under the maintainer's account.
+
+The drafts on the local branch `packaging/winget-scoop` are the starting
+point. That branch is rebased and reworked in phase 5, not merged as is.
+
+## 7. README and announcements
+
+The README's install section lists, in this order: the installer, winget,
+Scoop, the portable ZIP, and tip builds with their permanent links. An
+install command appears only once its listing is live.
+
+Announcing is a maintainer action, done once a signed installer and the
+winget listing exist, since those are the first impression: a release post
+with screenshots, and posts to the communities where terminal users
+already look. Each one states that this is an unofficial community fork.
+
+## Testing
+
+Every phase adds automated tests that run in Windows CI without a GPU or
+input.
+
+| Phase | Test                                                                                                            |
+| ----- | --------------------------------------------------------------------------------------------------------------- |
+| 1     | Tip version derivation from `git describe` output, including a tag on the commit itself                         |
+| 1     | `std.SemanticVersion` orders `tip.9` before `tip.10`, and any tip before the next stable (unit test)            |
+| 1     | `test_package.ps1`: ZIP entry separators, `update.json` fields, `SHA256SUMS.txt` matches the files              |
+| 1     | Changelog section extraction for release notes                                                                  |
+| 2     | Silent install to a temporary directory, layout check, `ghostty.exe +version` runs                              |
+| 2     | Install a second version over the first while a suspended `ghostty.exe` process holds the old files             |
+| 2     | Unit tests for the versioned-directory lookup in `Conpty.zig` and `resourcesdir.zig`                            |
+| 2     | Uninstall removes files, `PATH` entry and registry keys, and keeps `%LOCALAPPDATA%\ghostty`                     |
+| 3     | Release workflow fails if signing is on and `ghostty.exe` or the installer lacks a valid signature              |
+| 4     | Unit tests: manifest parsing, version comparison, install kind, URL prefix, size and hash check                 |
+| 4     | End-to-end against a local manifest and a fixture installer, using a URL override that only Debug builds honour |
+| 5     | `winget validate` on the manifest and Scoop's manifest checks                                                   |
+
+The second phase 2 test creates the process with `CREATE_SUSPENDED`. That
+maps the executable exactly as a running Ghostty does and needs no window,
+so it runs on hosted runners.
+
+## Files changed
+
+| Phase | File                                                                                        |
+| ----- | ------------------------------------------------------------------------------------------- |
+| 1     | `.github/workflows/windows-ci.yml`: tip version, artifact, `publish-tip`, `workflow_call`   |
+| 1     | `.github/workflows/windows-release.yml`: new                                                |
+| 1     | `dist/windows/package.ps1`: new; `dist/windows/package.sh`: becomes a wrapper               |
+| 1     | `test/win32/test_package.ps1`, `src/cli/version.zig`                                        |
+| 1     | `DEVELOPMENT.md`, `AGENTS.md`, `CHANGELOG.md`: release policy and procedure                 |
+| 2     | `dist/windows/installer/ghostty.iss`: new; `src/os/Conpty.zig`, `src/os/resourcesdir.zig`   |
+| 2     | `test/win32/test_installer.ps1`: new; `dist/windows/verify-build.ps1`: installed layout     |
+| 3     | `.github/workflows/windows-release.yml`: signing requests; `README.md`: code signing policy |
+| 4     | `src/apprt/win32/Updater.zig`: new; `src/apprt/win32/App.zig`, `src/config/Config.zig`      |
+| 5     | `dist/windows/packaging/`: manifests; `README.md`                                           |
+
+## Risks
+
+- **Renaming a running executable inside Inno Setup.** The rename is done
+  in the script's code section before files are copied. If that proves
+  unreliable, the fallback is to stage the download and run the installer
+  the next time Ghostty starts with no other instance running. The phase 2
+  plan proves the rename first.
+- **Signing approval.** SignPath Foundation may decline or take weeks.
+  Nothing else waits on it; section 4 lists the paid alternatives.
+- **A different certificate later.** Signed stable builds refuse an
+  installer from another publisher. After a change of certificate, their
+  users get one failure notice that links to the release page and install
+  by hand once.
+- **The generated uninstaller.** Inno Setup signs its uninstaller only when
+  signing runs during compilation, which a remote service may not allow.
+  The phase 3 plan checks this; an unsigned uninstaller is acceptable.
+- **A broken tip build.** Tip users get it within the hour. The fix is the
+  next commit on `main`; a tip build is never withdrawn by hand. The
+  promotion policy keeps it away from stable.
+- **Moving the `tip` tag.** Anything that pins the tag's commit breaks.
+  Nothing does: winget and Scoop list stable only.
