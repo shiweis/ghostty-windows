@@ -13,7 +13,7 @@
   <a href="https://github.com/shiweis/ghostwin/releases"><img src="https://img.shields.io/github/downloads/shiweis/ghostwin/total" alt="Downloads"></a>
   <a href="https://github.com/shiweis/ghostwin/actions/workflows/windows-ci.yml"><img src="https://github.com/shiweis/ghostwin/actions/workflows/windows-ci.yml/badge.svg?branch=main" alt="Windows CI"></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6" alt="Platform: Windows 10 and 11">
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/shiweis/ghostwin" alt="MIT license"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
 </p>
 
 <p align="center">
