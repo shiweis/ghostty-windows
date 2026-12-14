@@ -179,7 +179,7 @@ extern "user32" fn RegisterClipboardFormatW([*:0]const u16) callconv(.winapi) u3
 extern "user32" fn IsClipboardFormatAvailable(u32) callconv(.winapi) i32;
 extern fn ghostty_clipboard_bitmap_png(u32, *anyopaque, *?*anyopaque, *usize) i32;
 extern fn ghostty_clipboard_publish([*]const Part, usize) i32;
-extern fn ghostty_clipboard_confirm(?w32.HWND, [*:0]const u16, [*:0]const u16, ?[*:0]const u16, i32, ?[*]const u8, i32, i32, *i32) i32;
+extern fn ghostty_clipboard_confirm(?w32.HWND, [*:0]const u16, [*:0]const u16, [*:0]const u16, ?[*:0]const u16, i32, ?[*]const u8, i32, i32, *i32) i32;
 
 const Part = extern struct {
     format: u32,
@@ -706,7 +706,7 @@ pub fn confirm(alloc: Allocator, owner: ?w32.HWND, state: apprt.ClipboardRequest
         }
     }
     var checked: i32 = 0;
-    const button = ghostty_clipboard_confirm(owner, title, text, if (more) |buf| buf.ptr else null, remember_kind, if (image.width > 0) &image.bgra else null, @intCast(image.width), @intCast(image.height), &checked);
+    const button = ghostty_clipboard_confirm(owner, product.name_w, title, text, if (more) |buf| buf.ptr else null, remember_kind, if (image.width > 0) &image.bgra else null, @intCast(image.width), @intCast(image.height), &checked);
     return .{
         .button = switch (button) {
             w32.IDYES => .allow,
