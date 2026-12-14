@@ -1,0 +1,110 @@
+# Stable releases of the Windows port.
+#
+# Pushing an annotated win-vX.Y.Z tag checks the tag and its CHANGELOG
+# section, runs Windows CI on it, and creates a draft GitHub release from
+# the package that CI built. A maintainer reads the draft and publishes it.
+# Until then no client sees the release: `releases/latest` skips drafts.
+#
+# The release policy is in DEVELOPMENT.md under "Releases".
+name: Windows Release
+
+on:
+  push:
+    tags: ["win-v*"]
+
+permissions:
+  contents: read
+
+# Not the group windows-ci.yml computes when it is called from here.
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+
+      - name: Check tag and changelog
+        shell: pwsh
+        run: |
+          . ./dist/windows/release-lib.ps1
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -notmatch '^win-v\d+\.\d+\.\d+$') { throw "Release tags are win-vX.Y.Z, not $tag" }
+          # The checkout can leave the pushed tag pointing straight at its
+          # commit. Fetch the tag object itself before checking its type.
+          git fetch --force origin "refs/tags/${tag}:refs/tags/${tag}"
+          if ($LASTEXITCODE -ne 0) { throw "Could not fetch $tag" }
+          if ((git cat-file -t $tag) -cne 'tag') { throw "$tag is not an annotated tag" }
+          if (-not (Get-ChangelogSection -Path CHANGELOG.md -Heading $tag)) {
+            throw "The CHANGELOG section for $tag is empty"
+          }
+
+  ci:
+    name: CI
+    needs: validate
+    uses: ./.github/workflows/windows-ci.yml
+    # windows-ci.yml's publish-tip job asks for these. It does not run on a
+    # tag, but a called workflow may not ask for more than its caller grants.
+    # Every other job there is limited to reading by that file.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
+  publish:
+    name: Draft release
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Download package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-package
+          path: package
+
+      - name: Check package
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.Substring('win-v'.Length)
+          $manifest = Get-Content package/update.json -Raw | ConvertFrom-Json
+          if ($manifest.version -cne $version -or $manifest.channel -cne 'stable') {
+            throw "The package is $($manifest.channel) $($manifest.version), not stable $version"
+          }
+          if (-not (Test-Path "package/ghostty-windows-x64-$version.zip")) {
+            throw "The package has no ghostty-windows-x64-$version.zip"
+          }
+
+      - name: Attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: package/*
+          create-storage-record: false
+
+      - name: Create draft release
+        shell: pwsh
+        run: |
+          . ./dist/windows/release-lib.ps1
+          $tag = $env:GITHUB_REF_NAME
+          $version = $tag.Substring('win-v'.Length)
+          Get-ChangelogSection -Path CHANGELOG.md -Heading $tag | Set-Content notes.md
+          gh release create $tag --draft --verify-tag --title "Ghostty for Windows $version" `
+            --notes-file notes.md (Get-ChildItem package -File).FullName
+          if ($LASTEXITCODE -ne 0) { throw 'Could not create the draft release.' }
