@@ -15,7 +15,8 @@ KEYBOARD SHORTCUTS
   Ctrl+Shift+P        Command palette
   Ctrl+Shift+O        Split right
   Ctrl+Shift+E        Split down
-  Ctrl+Shift+[ / ]    Navigate splits
+  Ctrl+Alt+Arrow      Navigate splits
+  Ctrl+Shift+Enter    Zoom split
   Ctrl+Shift+C / V    Copy / Paste
   Ctrl+Shift+F        Find
   Ctrl+Enter          Toggle fullscreen

@@ -65,7 +65,10 @@ that it can. The notice at the top of every page comes from `build.mjs`.
 Take facts from `README.md`, `DEVELOPMENT.md`, `CHANGELOG.md` and the
 application. The shortcut tables are the output of
 `ghostwin +list-keybinds --default`, and the configuration examples pass
-`ghostwin +validate-config`; repeat both when the defaults change.
+`ghostwin +validate-config`; repeat both when the defaults change. An action's
+name does not always say what it does on Windows: `close_tab:this` closes
+the focused pane, and the tab only with its last pane. Read the Win32 runtime
+before describing an action.
 
 ## Deployment
 

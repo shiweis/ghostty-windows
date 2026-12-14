@@ -27,16 +27,16 @@ can be changed with the `keybind` option.
 
 ## Tabs
 
-| Action             | Shortcut                                                 |
-| ------------------ | -------------------------------------------------------- |
-| New tab            | [[Ctrl+Shift+T]]                                         |
-| Close tab          | [[Ctrl+Shift+W]]                                         |
-| Next tab           | [[Ctrl+Tab]], [[Ctrl+Page Down]] or [[Ctrl+Shift+→]]     |
-| Previous tab       | [[Ctrl+Shift+Tab]], [[Ctrl+Page Up]] or [[Ctrl+Shift+←]] |
-| Go to tab 1 to 8   | [[Alt+1]] to [[Alt+8]]                                   |
-| Go to the last tab | [[Alt+9]]                                                |
-| Move tab left      | [[Ctrl+Shift+Page Up]]                                   |
-| Move tab right     | [[Ctrl+Shift+Page Down]]                                 |
+| Action                                              | Shortcut                                                 |
+| --------------------------------------------------- | -------------------------------------------------------- |
+| New tab                                             | [[Ctrl+Shift+T]]                                         |
+| Close the pane, or the tab when it is its last pane | [[Ctrl+Shift+W]]                                         |
+| Next tab                                            | [[Ctrl+Tab]], [[Ctrl+Page Down]] or [[Ctrl+Shift+→]]     |
+| Previous tab                                        | [[Ctrl+Shift+Tab]], [[Ctrl+Page Up]] or [[Ctrl+Shift+←]] |
+| Go to tab 1 to 8                                    | [[Alt+1]] to [[Alt+8]]                                   |
+| Go to the last tab                                  | [[Alt+9]]                                                |
+| Move tab left                                       | [[Ctrl+Shift+Page Up]]                                   |
+| Move tab right                                      | [[Ctrl+Shift+Page Down]]                                 |
 
 With the mouse: drag a tab to reorder it or to move it to another window,
 double-click it to rename it, middle-click it or click its X to close it,
@@ -81,6 +81,9 @@ Splitting left or up and equalizing all splits have no default shortcut. Bind
 
 [[Ctrl+C]] and [[Ctrl+V]] are left to the shell, where [[Ctrl+C]] interrupts
 the running program.
+
+[[Shift+Insert]] pastes the selection that `copy-on-select = primary` keeps
+inside {{name}}, the same one a middle click pastes.
 
 ## Scrolling
 
