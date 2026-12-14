@@ -19,6 +19,8 @@
 <p align="center">
   <a href="https://github.com/shiweis/ghostwin/releases/latest"><strong>Download</strong></a>
   ·
+  <a href="#goals">Goals</a>
+  ·
   <a href="#features">Features</a>
   ·
   <a href="#keyboard-shortcuts">Shortcuts</a>
@@ -58,6 +60,24 @@ PowerShell, cmd.exe and WSL shells through ConPTY.
 >
 > The project was called Ghostty for Windows up to version 1.4.0. The
 > executable is now `ghostwin.exe`; your configuration stays where it was.
+
+## Goals
+
+GhostWin exists to fill one gap: Ghostty has no Windows application. It aims
+to be what a Windows application from the Ghostty project would be, and
+nothing more.
+
+- **Stay current with upstream.** The terminal emulation, renderer, font
+  system and configuration are Ghostty's, and upstream `main` is merged
+  regularly. When upstream ships something this fork did differently,
+  upstream's version replaces the fork's.
+- **No bloat.** GhostWin is not a different terminal built on Ghostty. The
+  reference is Ghostty's macOS application: the aim is that experience on
+  Windows, so changes stay in the Windows application and additions of the
+  fork's own are few and small.
+- **Native on Windows.** A Win32 application with native tabs, split panes,
+  IME input and a ConPTY backend for PowerShell, cmd.exe and WSL. No WSL,
+  Cygwin, Electron or compatibility layer underneath.
 
 ## Download and install
 
@@ -544,6 +564,13 @@ Bug reports and pull requests are welcome. Search the
 and include your Windows version, GhostWin version and steps to reproduce.
 Keep pull requests focused and add a test for behavioral changes when
 practical.
+
+Feature requests are weighed against the [goals](#goals). A change to the
+Windows application, or one that brings it closer to Ghostty's macOS
+application, fits. A change to terminal behavior, the configuration format or
+anything else the platforms share belongs
+[upstream](https://github.com/ghostty-org/ghostty), and arrives here with the
+next merge.
 
 ## License
 
