@@ -101,7 +101,7 @@ try {
     if (-not $readme.Contains($version)) { throw 'README.txt does not name the version.' }
 
     $channel = Get-ReleaseChannel $version
-    $tag = if ($channel -eq 'tip') { 'tip' } else { "win-v$version" }
+    $tag = if ($channel -eq 'stable') { "win-v$version" } else { $channel }
     $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $raw = [System.IO.File]::ReadAllText((Join-Path $out 'update.json'))
     # PowerShell 7 turns date strings into dates when it parses JSON.

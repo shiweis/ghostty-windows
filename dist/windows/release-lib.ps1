@@ -49,9 +49,13 @@ function Compare-ReleaseVersion {
 }
 
 function Get-ReleaseChannel {
-    # Matches build_config.release_channel: any pre-release part means tip.
+    # The channel a package belongs to. build_config.release_channel calls
+    # every pre-release build tip; here only a published tip version is, so
+    # that the manifest of a development build cannot pass for a tip one.
     param([Parameter(Mandatory = $true)][string]$Version)
-    if ($Version -match '^\d+\.\d+\.\d+-') { 'tip' } else { 'stable' }
+    if ($Version -match '^\d+\.\d+\.\d+(\+|$)') { return 'stable' }
+    if ($Version -match '^\d+\.\d+\.\d+-tip\.\d+(\+|$)') { return 'tip' }
+    return 'dev'
 }
 
 function Get-ChangelogSection {

@@ -35,7 +35,11 @@ Assert-Throws { Compare-ReleaseVersion '1.4.1-main+abc' '1.4.0' } 'Not a release
 
 Assert-Equal 'stable' (Get-ReleaseChannel '1.5.0') 'stable channel'
 Assert-Equal 'tip' (Get-ReleaseChannel '1.4.1-tip.3+abc') 'tip channel'
-Assert-Equal 'tip' (Get-ReleaseChannel '1.4.1-main+abc') 'development builds are pre-releases'
+Assert-Equal 'tip' (Get-ReleaseChannel '1.4.1-tip.3') 'tip channel without a commit'
+Assert-Equal 'dev' (Get-ReleaseChannel '1.4.1-main+abc') 'a development build is neither tip nor stable'
+Assert-Equal 'dev' (Get-ReleaseChannel '1.5.0-rc.1+abc') 'a release candidate is a development build'
+Assert-Equal 'dev' (Get-ReleaseChannel '1.4.1-tip.x+abc') 'a tip version needs a number'
+Assert-Equal 'stable' (Get-ReleaseChannel '1.5.0+abc') 'stable channel with build metadata'
 
 $changelog = Join-Path ([System.IO.Path]::GetTempPath()) ('ghostty-changelog-' + [guid]::NewGuid().ToString('N') + '.md')
 try {

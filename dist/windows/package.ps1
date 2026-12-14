@@ -116,7 +116,9 @@ function Invoke-Pack {
 
 function Invoke-Manifest {
     $channel = Get-ReleaseChannel $version
-    $releaseTag = if ($Tag) { $Tag } elseif ($channel -eq 'tip') { 'tip' } else { "win-v$version" }
+    # A development package is never published; its manifest names a `dev`
+    # release that does not exist rather than point at real ones.
+    $releaseTag = if ($Tag) { $Tag } elseif ($channel -eq 'stable') { "win-v$version" } else { $channel }
     $published = if ($PublishedAt) { $PublishedAt } else {
         [DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [System.Globalization.CultureInfo]::InvariantCulture)
     }
