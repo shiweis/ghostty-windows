@@ -157,6 +157,10 @@ try {
         $tagged.assets.zip.url -cne "$releases/download/win-v9.9.9/ghostty-windows-x64-$version.zip") {
         throw 'update.json does not use the given tag.'
     }
+    # The fork has its own version numbers, so the build names its upstream base.
+    # The executable is a GUI program, so PowerShell waits for it only when its output is piped.
+    $about = (& (Join-Path $work 'ghostty\ghostty.exe') --version | Out-String) -replace "`r`n", "`n"
+    if ($about -notmatch '(?m)^  - upstream: \d+\.\d+\.\d+') { throw 'ghostty --version does not name the upstream version.' }
 
     $rejected = $false
     try { & $package -BuildDir $BuildDir -OutDir $stagedOut -Stage pack -Commit $commit | Out-Null }
