@@ -16,4 +16,7 @@
   // workers.dev address, which Cloudflare marks noindex.
   "workers_dev": false,
   "preview_urls": true,
+  // `wrangler preview` refuses to run without this block. The site needs no
+  // settings of its own there.
+  "previews": {},
 }
