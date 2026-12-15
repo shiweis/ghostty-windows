@@ -104,9 +104,12 @@ pre-release,
 tip build has the newest fixes and has had less testing. It does not announce
 newer tip builds yet, so download it again to update.
 
-The portable ZIP is the only distribution for now; MSI/MSIX installers are
-planned. GhostWin checks GitHub for a newer release at most once an hour and
-only shows a notification. It never downloads or installs updates itself.
+The portable ZIP is the only distribution for now. A per-user installer, code
+signing, an updater that can install, and winget and Scoop listings are
+[planned](ROADMAP.md#distribution); none of them is available yet.
+
+GhostWin checks GitHub for a newer release at most once an hour and only shows
+a notification. It never downloads or installs updates itself.
 
 ## Highlights
 
@@ -216,6 +219,11 @@ Version 1.4.0, released under the project's former name, is available as a porta
 It is based on upstream `v1.4.0` (`83fb95624`, October 27, 2026)
 and includes 456 subsequent upstream commits through `167acf0c4` in
 the `1.4.1-dev` series.
+
+Development on `main` has since merged upstream through `c390e717d`
+(December 14, 2026), 254 commits more than 1.4.0 contains. Tip builds are made
+from `main`. The [changelog](CHANGELOG.md) lists what changed after 1.4.0.
+
 [Windows 1.4.0 release and download](https://github.com/shiweis/ghostwin/releases/tag/win-v1.4.0),
 [Candidate verification](ROADMAP.md#candidate-verification) and
 [upstream 1.4.0 release notes](https://ghostty.org/docs/install/release-notes/1-4-0)
@@ -235,7 +243,7 @@ the `1.4.1-dev` series.
 | Window theme | The `set_window_theme` action accepts `light`, `dark`, `system`, or `config`. Use `config` to restore the configured `window-theme`. |
 | Tab overview and colors | The native overview lists searchable titles. Right-click a tab to set or clear its color. The color follows the tab when reordered or moved to a new window. Live thumbnails remain planned. |
 | Inspector and session undo/redo | The native WGL inspector shows shared terminal state, input and PTY events. Windows session undo/redo remains on the roadmap. |
-| Distribution | Portable x64 ZIP; MSI/MSIX installers are unavailable. |
+| Distribution | Portable x64 ZIP. A per-user installer is planned and not available yet. |
 
 The Windows audit also covers clipboard ownership and malformed text,
 surface destruction during close confirmation, canceled graphics commands,
@@ -251,7 +259,8 @@ PowerShell prompt injection, and hidden-window visibility. See the
 - Tab overview uses a searchable title list; live thumbnails are not implemented
 - Screen readers cannot read the terminal text yet
   ([#70](https://github.com/shiweis/ghostwin/issues/70))
-- Portable release ZIP is supported; MSI/MSIX installers are not implemented
+- The portable ZIP is the only package; a per-user installer, code signing and
+  winget and Scoop listings are planned
 - Terminal-supplied HTTP(S)/mailto links open directly; custom protocols require
   confirmation. Untrusted paths and `file:` URLs are blocked until Windows has
   safe canonical-file classification. GhostWin-generated text/HTML exports still open.

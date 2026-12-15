@@ -100,8 +100,15 @@ Delete the folder you extracted. The configuration stays in
 
 ## Installers and package managers
 
-The portable ZIP is the only distribution for now. MSI and MSIX installers
-are planned on the [roadmap]({{source_url}}/ROADMAP.md).
+The portable ZIP is the only distribution for now, and releases are not
+code-signed. These are planned, and none of them is available yet:
+
+- an installer for the current user that needs no administrator rights
+- code signing for stable releases
+- an updater that can install an update, not just announce it
+- winget and Scoop listings
+
+The [roadmap]({{source_url}}/ROADMAP.md#distribution) tracks them.
 
 ## Build from source
 

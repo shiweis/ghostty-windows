@@ -108,7 +108,8 @@ today:
 - The `undo` and `redo` actions are not implemented yet.
 - The tab overview is a searchable list of titles. Live thumbnails are planned.
 - Secure keyboard entry is a macOS feature and has no Windows counterpart.
-- There is one portable ZIP. MSI and MSIX installers are planned.
+- Screen readers cannot read the terminal text yet.
+- There is one portable ZIP. A per-user installer is planned.
 - The update check only notifies. It never downloads or installs anything.
 - ConPTY sits between the shell and the terminal and can consume some escape
   sequences before they reach {{name}}.
