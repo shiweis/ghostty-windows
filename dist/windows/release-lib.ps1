@@ -126,8 +126,8 @@ function New-TipReleaseNotes {
 }
 
 function Get-NextReleaseVersion {
-    # The version that follows the last stable tag: a patch for fixes, a
-    # minor for a feature or an upstream merge.
+    # The version that follows the last stable tag: a patch, or a minor or
+    # major for the first release on a new upstream release line.
     param(
         [Parameter(Mandatory = $true)][string]$LastTag,
         [Parameter(Mandatory = $true)][ValidateSet('patch', 'minor', 'major')][string]$Bump
