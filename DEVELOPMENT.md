@@ -233,13 +233,21 @@ new stable version. Do not move the `tip` tag or edit that release by hand.
 
 ### Version numbers
 
-Stable versions are the fork's own semantic versions and do not mirror
-upstream:
+Stable versions follow the release line of Ghostty for macOS, so that GhostWin
+1.4.x means Ghostty 1.4 plus the fork's own work:
 
-- **Minor:** the release contains an upstream merge or a new user-visible
-  feature.
-- **Patch:** fixes only.
-- **Major:** reserved for a change that breaks existing configuration.
+- **Major and minor** are those of the newest stable Ghostty release that has
+  been merged. They change only when a release such as `v1.5.0` is merged, and
+  the GhostWin release that first contains it is `1.5.0`. Merging commits from
+  upstream `main` that lead up to 1.5.0 does not change them.
+- **Patch** counts the fork's releases on that line. Every release between two
+  upstream lines is a patch, whether it brings fixes, Windows features or an
+  upstream merge. It is unrelated to upstream's patch number: GhostWin 1.4.3
+  and Ghostty 1.4.3 share only the 1.4.
+
+The version therefore does not say how large a release is, so its changelog
+section must: name the last upstream commit merged, and put a change that needs
+the user's attention first.
 
 Tip versions are derived: `X.Y.(Z+1)-tip.N+<commit>`, where `X.Y.Z` is the
 nearest `win-v` tag reachable from the commit and `N` is the number of commits
@@ -270,9 +278,9 @@ change.
 ### Procedure
 
 1. On GitHub, open Actions, choose **Windows Promote** and run it on `main`.
-   Pick the version step: `patch` for fixes, `minor` for a feature or an
-   upstream merge. Tick **draft** to read the release before anyone else
-   sees it. From a shell:
+   Pick the version step: `patch`, or `minor` or `major` for the first
+   release that contains a new upstream release line. Tick **draft** to read
+   the release before anyone else sees it. From a shell:
 
    ```bash
    gh workflow run windows-promote.yml --ref main -f bump=patch

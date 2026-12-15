@@ -90,14 +90,17 @@ the version code in `src/build/Config.zig` ignores a tag named `tip`.
 
 ### Version numbers
 
-Stable versions are the fork's own semantic versions. They do not mirror
-upstream, because the fork follows upstream `main` and is never exactly an
-upstream release.
+Stable versions follow the release line of Ghostty for macOS. (Changed on
+2026-12-15. The first design used the fork's own semantic versions, with a
+minor step for every upstream merge or feature. That would have reached 1.5.0
+before upstream did.)
 
-- **Minor** (`1.4.0` to `1.5.0`): the release contains an upstream merge or
-  a new user-visible feature.
-- **Patch** (`1.4.0` to `1.4.1`): fixes only.
-- **Major:** reserved for a change that breaks existing configuration.
+- **Major and minor** are those of the newest stable Ghostty release that
+  has been merged (`1.4.x` to `1.5.0` when `v1.5.0` is merged). The fork
+  follows upstream `main`, so a build can already contain commits meant for
+  the next line; that does not change them.
+- **Patch** (`1.4.0` to `1.4.1`) counts the fork's releases on that line,
+  whatever they contain. It is unrelated to upstream's patch number.
 
 Tip versions are derived, never chosen:
 
