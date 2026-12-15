@@ -294,6 +294,8 @@ change.
    on the tag and publishes the release with the ZIP, `SHA256SUMS.txt` and
    `update.json`. With **draft** ticked it stops at a draft: read it and
    publish it. Until then no user sees it.
+4. Publishing the release, either way, deploys <https://ghostwin.dev> again
+   so that it names the new version.
 
 A run of Windows Promote that fails before its last step has changed
 nothing: fix the cause and start a new run. Do not use Re-run, which keeps

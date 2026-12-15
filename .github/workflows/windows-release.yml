@@ -86,6 +86,8 @@ jobs:
       contents: write
       id-token: write
       attestations: write
+      # Start the site's workflow.
+      actions: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -152,4 +154,16 @@ jobs:
             $latest = if ($newer.Count -gt 0) { '--latest=false' } else { '--latest' }
             gh release edit $tag --draft=false $latest
             if ($LASTEXITCODE -ne 0) { throw 'The draft release is complete but could not be published.' }
+          }
+
+      # A release published with the workflow's token sends no event that
+      # starts site.yml. A draft published by hand does.
+      - name: Update the site
+        if: ${{ env.KEEP_DRAFT != 'true' }}
+        shell: pwsh
+        run: |
+          gh workflow run site.yml --ref main
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host '::warning::The release is published, but the site workflow did not start. Run: gh workflow run site.yml --ref main'
+            $global:LASTEXITCODE = 0
           }
