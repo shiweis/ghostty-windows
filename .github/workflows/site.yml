@@ -19,6 +19,9 @@ on:
       - "site/**"
       - "CHANGELOG.md"
       - "images/windows/screenshot.png"
+      - "images/windows/icon.png"
+      - "dist/windows/icon/ghostwin.svg"
+      - "dist/windows/ghostty.ico"
       - ".github/workflows/site.yml"
   pull_request:
     # closed: remove the pull request's Preview.
@@ -27,6 +30,9 @@ on:
       - "site/**"
       - "CHANGELOG.md"
       - "images/windows/screenshot.png"
+      - "images/windows/icon.png"
+      - "dist/windows/icon/ghostwin.svg"
+      - "dist/windows/ghostty.ico"
       - ".github/workflows/site.yml"
   workflow_dispatch: {}
 

@@ -11,7 +11,7 @@ links to them.
 | ------------------ | ----------------------------------------------------------------------------------- |
 | `site.config.json` | Product name, host, repository, executable and download names. Pages use no others. |
 | `content/*.md`     | One page each. Front matter sets the path, title, description and navigation label. |
-| `assets/`          | The stylesheet and the icon, copied to `/assets/`.                                  |
+| `assets/`          | The stylesheet and the small icon, copied to `/assets/`.                            |
 | `public/`          | Files copied to the site root as they are, such as `_headers`.                      |
 | `build.mjs`        | Renders the pages into `dist/` and writes `sitemap.xml` and `robots.txt`.           |
 | `check.mjs`        | Checks `dist/`.                                                                     |
@@ -59,7 +59,9 @@ npx wrangler dev
 The product is called GhostWin. "Ghostty" may describe it ("an unofficial
 Windows port of Ghostty", "looking for Ghostty for Windows?") and must not
 name it: no page title or main heading is "Ghostty for Windows", and the
-site does not use the Ghostty icon. `check.mjs` enforces the part of this
+site uses GhostWin's own icon, never the Ghostty icon. The icon files come
+from `dist/windows/icon/`; change the drawings there and run `build-icon.mjs`,
+which also writes `assets/favicon.svg`. `check.mjs` enforces the part of this
 that it can. The notice at the top of every page comes from `build.mjs`.
 
 Take facts from `README.md`, `DEVELOPMENT.md`, `CHANGELOG.md` and the

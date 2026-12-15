@@ -265,7 +265,9 @@ function layout(page, pages, site) {
       : `<meta name="robots" content="noindex">`,
     `<meta name="color-scheme" content="dark light">`,
     `<meta name="theme-color" content="#101218">`,
+    `<link rel="icon" href="/favicon.ico" sizes="32x32">`,
     `<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">`,
+    `<link rel="apple-touch-icon" href="/assets/icon.png">`,
     `<link rel="stylesheet" href="/assets/site.css">`,
     `<meta property="og:type" content="website">`,
     `<meta property="og:site_name" content="${escapeHtml(config.name)}">`,
@@ -289,7 +291,7 @@ function layout(page, pages, site) {
     <a class="skip" href="#content">Skip to content</a>
     <header class="top">
       <div class="top-inner">
-        <a class="brand" href="/"${page.path === "/" ? ' aria-current="page"' : ""}>${escapeHtml(config.name)}</a>
+        <a class="brand" href="/"${page.path === "/" ? ' aria-current="page"' : ""}><img class="icon" src="/assets/favicon.svg" width="20" height="20" alt="">${escapeHtml(config.name)}</a>
         <nav aria-label="Site">
           <ul class="tabs">
           ${tabs}
@@ -444,7 +446,7 @@ function build() {
           name: config.name,
           description: meta.description,
           url: `${config.origin}/`,
-          image: site.screenshot.url,
+          image: `${config.origin}/assets/icon.png`,
           screenshot: site.screenshot.url,
           applicationCategory: "DeveloperApplication",
           applicationSubCategory: "Terminal emulator",
@@ -491,6 +493,17 @@ function build() {
     fs.cpSync(path.join(root, directory), destination, { recursive: true });
   }
   fs.copyFileSync(screenshotSource, path.join(out, "assets", "screenshot.png"));
+  // The application's own icon files. assets/favicon.svg is its small drawing.
+  for (const [type, target] of [
+    ["svg", "assets/icon.svg"],
+    ["png", "assets/icon.png"],
+    ["ico", "favicon.ico"],
+  ]) {
+    fs.copyFileSync(
+      path.resolve(root, config.icon[type]),
+      path.join(out, target),
+    );
+  }
 
   const indexed = pages.filter((page) => page.meta.index !== "false");
   const entries = indexed
