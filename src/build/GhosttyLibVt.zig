@@ -10,6 +10,7 @@ const Config = @import("Config.zig");
 const GhosttyZig = @import("GhosttyZig.zig");
 const LipoStep = @import("LipoStep.zig");
 const SharedDeps = @import("SharedDeps.zig");
+const WindowsCrt = @import("WindowsCrt.zig");
 const XCFrameworkStep = @import("XCFrameworkStep.zig");
 const GhosttyPkgConfig = @import("GhosttyPkgConfig.zig");
 const InstallDirs = @import("InstallDirs.zig");
@@ -175,13 +176,13 @@ pub fn initStaticAppleUniversal(
         b,
         cfg,
         deps,
-        Config.genericMacOSTarget(b, .aarch64),
+        Config.genericMacOSTarget(b, .aarch64, Config.osVersionMinLibVt(.macos)),
     );
     const x86_64_zig = try zig.retarget(
         b,
         cfg,
         deps,
-        Config.genericMacOSTarget(b, .x86_64),
+        Config.genericMacOSTarget(b, .x86_64, Config.osVersionMinLibVt(.macos)),
     );
     const aarch64 = try initStatic(b, &aarch64_zig);
     const x86_64 = try initStatic(b, &x86_64_zig);
@@ -303,6 +304,11 @@ fn initLib(
             // The Zig standard library uses NT and kernel32 symbols.
             lib.root_module.linkSystemLibrary("ntdll", .{});
             lib.root_module.linkSystemLibrary("kernel32", .{});
+        }
+
+        // Building an MSVC DLL requires the full CRT library chain.
+        if (kind == .shared and target.result.abi == .msvc) {
+            WindowsCrt.link(b, lib);
         }
     }
 

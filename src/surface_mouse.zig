@@ -41,13 +41,15 @@ hidden: bool,
 pub fn keyToMouseShape(self: SurfaceMouse) ?MouseShape {
     // Filter for appropriate key events
     if (!eligibleMouseShapeKeyEvent(self.physical_key)) return null;
-
-    return self.modifiersToMouseShape();
+    return self.modsToMouseShape();
 }
 
-/// Resolve pointer shape after a modifier-only update, without synthesizing
-/// a key event or performing any terminal input/selection handling.
-pub fn modifiersToMouseShape(self: SurfaceMouse) ?MouseShape {
+/// Translates the mods state to mouse shape, ignoring physical_key. This is
+/// for when the mods change without a key event for it, such as when a
+/// mouse event arrives with different mods.
+///
+/// null is returned when the mouse shape does not need changing.
+pub fn modsToMouseShape(self: SurfaceMouse) ?MouseShape {
     // Exceptions: link hover or hidden state overrides any other shape
     // processing and does not change state.
     //
@@ -327,14 +329,68 @@ test "modifier-only pointer shape after link hover ends" {
         .over_link = true,
         .hidden = false,
     };
-    try std.testing.expectEqual(@as(?MouseShape, null), m.modifiersToMouseShape());
+    try std.testing.expectEqual(@as(?MouseShape, null), m.modsToMouseShape());
 
     // Releasing Ctrl ends the URL hover but leaves Shift's selection override.
     m.over_link = false;
     m.mods.ctrl = false;
-    try std.testing.expectEqual(@as(?MouseShape, .text), m.modifiersToMouseShape());
+    try std.testing.expectEqual(@as(?MouseShape, .text), m.modsToMouseShape());
 
     // Releasing Shift then restores the application's pointer.
     m.mods.shift = false;
-    try std.testing.expectEqual(@as(?MouseShape, .crosshair), m.modifiersToMouseShape());
+    try std.testing.expectEqual(@as(?MouseShape, .crosshair), m.modsToMouseShape());
+}
+
+test "modsToMouseShape" {
+    const testing = std.testing;
+
+    {
+        // A missed alt release restores the terminal's shape
+        const m: SurfaceMouse = .{
+            .physical_key = .unidentified,
+            .mouse_event = .none,
+            .mouse_shape = .text,
+            .mods = .{},
+            .over_link = false,
+            .hidden = false,
+        };
+
+        const want: MouseShape = .text;
+        const got = m.modsToMouseShape();
+        try testing.expect(want == got);
+    }
+
+    {
+        // Rectangle select mods give a crosshair without a key event
+        const m: SurfaceMouse = .{
+            .physical_key = .unidentified,
+            .mouse_event = .none,
+            .mouse_shape = .text,
+            .mods = if (comptime builtin.target.os.tag.isDarwin())
+                .{ .alt = true }
+            else
+                .{ .ctrl = true, .alt = true },
+            .over_link = false,
+            .hidden = false,
+        };
+
+        const want: MouseShape = .crosshair;
+        const got = m.modsToMouseShape();
+        try testing.expect(want == got);
+    }
+
+    {
+        // Over a link leaves the shape alone
+        const m: SurfaceMouse = .{
+            .physical_key = .unidentified,
+            .mouse_event = .none,
+            .mouse_shape = .text,
+            .mods = .{},
+            .over_link = true,
+            .hidden = false,
+        };
+
+        const got = m.modsToMouseShape();
+        try testing.expect(got == null);
+    }
 }

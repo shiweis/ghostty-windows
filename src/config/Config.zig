@@ -2317,6 +2317,26 @@ keybind: Keybinds = .{},
 ///   * `end` - Insert the new tab at the end of the tab list.
 @"window-new-tab-position": WindowNewTabPosition = .current,
 
+/// Which tab to focus after the currently focused tab is closed.
+///
+/// Valid values:
+///
+///   * `right` - Focus the tab to the right of the closed tab. This is the
+///     default.
+///
+///   * `left` - Focus the tab to the left of the closed tab.
+///
+/// Left and right refer to the tab bar as displayed, so they keep their
+/// meaning in right-to-left locales where the tab bar is mirrored.
+///
+/// If the closed tab is on the far edge in the chosen direction (the
+/// leftmost tab with `left`, or the rightmost tab with `right`), focus
+/// falls back to the only available neighbor. Closing a tab that is not
+/// currently focused never changes which tab is focused.
+///
+/// Available since: 1.5.0
+@"window-close-tab-focus": WindowCloseTabFocus = .right,
+
 /// Whether to show the tab bar.
 ///
 /// Valid values:
@@ -4025,8 +4045,7 @@ term: []const u8 = "xterm-ghostty",
 ///    beta testing by thousands of people. It is generally stable but
 ///    will likely have more bugs than the stable channel.
 ///
-/// Changing this configuration requires a full restart of
-/// Ghostty to take effect.
+/// Changing this value at runtime takes effect at the next update check.
 ///
 /// This only works on macOS since only macOS has an auto-update feature.
 @"auto-update-channel": ?build_config.ReleaseChannel = null,
@@ -4204,6 +4223,41 @@ test "handle bom in config files" {
         try testing.expectEqual(
             2500,
             cfg.@"abnormal-command-exit-runtime",
+        );
+    }
+}
+
+test "window-close-tab-focus" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // Default is right.
+    {
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        try cfg.finalize();
+        try testing.expectEqual(
+            WindowCloseTabFocus.right,
+            cfg.@"window-close-tab-focus",
+        );
+    }
+
+    // Explicit left parses.
+    {
+        const data = "window-close-tab-focus = left\n";
+        var reader: std.Io.Reader = .fixed(data);
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        try cfg.loadReader(
+            alloc,
+            &reader,
+            "/home/ghostty/.config/ghostty/config.ghostty",
+        );
+        try cfg.finalize();
+        try testing.expect(cfg._diagnostics.empty());
+        try testing.expectEqual(
+            WindowCloseTabFocus.left,
+            cfg.@"window-close-tab-focus",
         );
     }
 }
@@ -9532,6 +9586,12 @@ pub const WindowSaveState = enum {
 pub const WindowNewTabPosition = enum {
     current,
     end,
+};
+
+/// See window-close-tab-focus
+pub const WindowCloseTabFocus = enum {
+    right,
+    left,
 };
 
 /// See macos-dock-drop-behavior

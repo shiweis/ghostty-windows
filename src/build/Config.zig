@@ -134,7 +134,11 @@ pub fn init(b: *std.Build, versions: Versions) !Config {
         if (result.result.os.tag == .macos and
             builtin.target.os.tag.isDarwin())
         {
-            result = genericMacOSTarget(b, result.query.cpu_arch);
+            result = genericMacOSTarget(
+                b,
+                result.query.cpu_arch,
+                result.query.os_version_min,
+            );
         }
 
         // On Windows, default to the MSVC ABI so that produced COFF
@@ -680,26 +684,45 @@ pub fn init(b: *std.Build, versions: Versions) !Config {
     // show up properly in `--help`.
 
     {
-        // These dependencies we want to default false if we're on macOS.
-        // On macOS we don't want to use system libraries because we
-        // generally want a fat binary. This can be overridden with the
-        // `-fsys` flag.
-        for (&[_][]const u8{
-            "freetype",
-            "harfbuzz",
-            "fontconfig",
-            "libpng",
-            "zlib",
-            "oniguruma",
-        }) |dep| {
-            _ = b.systemIntegrationOption(
-                dep,
-                .{
-                    // If we're not on darwin we want to use whatever the
-                    // default is via the system package mode
-                    .default = if (target.result.os.tag.isDarwin()) false else null,
-                },
-            );
+        // GTK's own libraries load the system freetype, harfbuzz,
+        // fontconfig, zlib and libpng (Pango alone uses the first three).
+        // If we also statically linked our own copies, the process would
+        // have two of each: the executable exports the functions of our
+        // copies that the system libraries call, so those calls would go
+        // to our copies and the rest to the system ones, with objects and
+        // global state passed between the two. So with GTK we always use
+        // the system libraries for any of these we link at all.
+        const is_gtk = config.app_runtime == .gtk;
+        for ([_]struct { []const u8, bool }{
+            .{ "freetype", is_gtk },
+            .{ "harfbuzz", is_gtk and config.font_backend.hasHarfbuzz() },
+            .{ "fontconfig", is_gtk and config.font_backend.hasFontconfig() },
+            .{ "zlib", is_gtk },
+            .{ "libpng", is_gtk },
+            .{ "oniguruma", false },
+        }) |entry| {
+            const dep, const gtk_requires_system = entry;
+            const system = b.systemIntegrationOption(dep, .{
+                .default = if (gtk_requires_system)
+                    true
+                else if (target.result.os.tag.isDarwin())
+                    // On macOS we don't want to use system libraries
+                    // because we generally want a fat binary. This can
+                    // be overridden with the `-fsys` flag.
+                    false
+                else
+                    // Otherwise use whatever the default is via the
+                    // system package mode.
+                    null,
+            });
+            if (gtk_requires_system and !system) {
+                std.log.err(
+                    "the GTK application runtime requires the system {s} " ++
+                        "library, which GTK itself uses; remove -fno-sys={s}",
+                    .{ dep, dep },
+                );
+                return error.GtkRequiresSystemLibrary;
+            }
         }
 
         // These default to false because they're rarely available as
@@ -1057,6 +1080,8 @@ pub fn osVersionMinLibVt(tag: std.Target.Os.Tag) ?std.Target.Query.OsVersion {
     // lib-vt is the only thing we still build for iOS, so its deployment
     // target lives here rather than in osVersionMin.
     if (tag == .ios) return .{ .semver = .{ .major = 13, .minor = 0, .patch = 0 } };
+    // The oldest macOS that libc++ supports since LLVM 22.
+    if (tag == .macos) return .{ .semver = .{ .major = 11, .minor = 0, .patch = 0 } };
     return osVersionMin(tag);
 }
 
@@ -1068,11 +1093,12 @@ pub fn osVersionMinLibVt(tag: std.Target.Os.Tag) ?std.Target.Query.OsVersion {
 pub fn genericMacOSTarget(
     b: *std.Build,
     arch: ?std.Target.Cpu.Arch,
+    os_version_min: ?std.Target.Query.OsVersion,
 ) std.Build.ResolvedTarget {
     return b.resolveTargetQuery(.{
         .cpu_arch = arch orelse builtin.target.cpu.arch,
         .os_tag = .macos,
-        .os_version_min = osVersionMin(.macos),
+        .os_version_min = os_version_min,
     });
 }
 

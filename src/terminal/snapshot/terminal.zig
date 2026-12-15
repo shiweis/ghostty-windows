@@ -1250,13 +1250,13 @@ test "TERMINAL mode bit layout" {
         @as(u44, @bitCast(size_reports)),
     );
 
-    var kitty_paste: terminal_modes.ModePacked = std.mem.zeroes(
+    var paste_events: terminal_modes.ModePacked = std.mem.zeroes(
         terminal_modes.ModePacked,
     );
-    kitty_paste.kitty_paste_events = true;
+    paste_events.kitty_paste_events = true;
     try std.testing.expectEqual(
         @as(u44, 1) << 42,
-        @as(u44, @bitCast(kitty_paste)),
+        @as(u44, @bitCast(paste_events)),
     );
 
     var last: terminal_modes.ModePacked = std.mem.zeroes(

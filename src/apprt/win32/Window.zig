@@ -790,10 +790,12 @@ fn closeTabByIndex(self: *Window, idx: usize) bool {
         if (self.hwnd) |hwnd| _ = w32.PostMessageW(hwnd, w32.WM_CLOSE, 0, 0);
         return true;
     }
-    if (self.active_tab >= self.tab_count) {
-        self.active_tab = self.tab_count - 1;
-    } else if (self.active_tab > idx) {
+    if (self.active_tab > idx) {
         self.active_tab -= 1;
+    } else if (self.active_tab == idx) {
+        // The right neighbor now has the closed tab's index.
+        const left = self.app.config.@"window-close-tab-focus" == .left;
+        if (idx == self.tab_count or (left and idx > 0)) self.active_tab = idx - 1;
     }
     self.selectTabIndex(self.active_tab);
     self.updateTabBarVisibility();
@@ -1182,6 +1184,67 @@ test "tab reveal shows the surviving tab immediately after the displayed tab clo
     try testing.expect(window.pending_tab_reveal == null);
     try testing.expectEqual(survivor, window.displayed_tab.?);
     try testing.expect(w32.GetWindowLongW(survivor, w32.GWL_STYLE) & w32.WS_VISIBLE_STYLE != 0);
+}
+
+test "closing the active tab follows window-close-tab-focus" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const class = std.unicode.utf8ToUtf16LeStringLiteral("STATIC");
+    const title = std.unicode.utf8ToUtf16LeStringLiteral("");
+    const parent = w32.CreateWindowExW(0, class, title, 0, 0, 0, 120, 80, null, null, null, null) orelse return error.Win32Error;
+    defer _ = w32.DestroyWindow(parent);
+
+    var core: @import("../../App.zig") = undefined;
+    try core.init(alloc);
+    defer core.deinit();
+    var app: App = .{
+        .core_app = &core,
+        .hinstance = w32.GetModuleHandleW(null) orelse return error.Win32Error,
+        .config = try @import("../../config.zig").Config.default(alloc),
+    };
+    defer app.config.deinit();
+    app.config.@"window-show-tab-bar" = .never;
+
+    // Four tabs, 0 to 3. Each case closes one and names the tab that is
+    // active afterwards by its original number.
+    const Case = struct {
+        focus: @import("../../config.zig").Config.WindowCloseTabFocus,
+        active: usize,
+        close: usize,
+        expected: u64,
+    };
+    for ([_]Case{
+        .{ .focus = .right, .active = 1, .close = 1, .expected = 2 },
+        .{ .focus = .left, .active = 1, .close = 1, .expected = 0 },
+        .{ .focus = .left, .active = 3, .close = 3, .expected = 2 },
+        // The far edge falls back to the only neighbor.
+        .{ .focus = .right, .active = 3, .close = 3, .expected = 2 },
+        .{ .focus = .left, .active = 0, .close = 0, .expected = 1 },
+        // Closing another tab keeps the active one.
+        .{ .focus = .left, .active = 2, .close = 0, .expected = 2 },
+        .{ .focus = .left, .active = 2, .close = 3, .expected = 2 },
+        .{ .focus = .right, .active = 2, .close = 1, .expected = 2 },
+    }) |case| {
+        app.config.@"window-close-tab-focus" = case.focus;
+        var window: Window = .{ .app = &app, .hwnd = parent };
+        defer for (window.tab_trees[0..window.tab_count]) |*tree| tree.deinit();
+        for (0..4) |i| {
+            const child = w32.CreateWindowExW(0, class, title, w32.WS_CHILD, 0, 0, 120, 80, parent, null, null, null) orelse return error.Win32Error;
+            const surface = try alloc.create(Surface);
+            errdefer alloc.destroy(surface);
+            surface.* = .{ .app = &app, .hwnd = child, .parent_window = &window };
+            window.tab_trees[i] = try .init(alloc, surface);
+            window.tab_active_surface[i] = surface;
+            window.tab_labels[i] = .{ .id = i };
+            window.tab_count += 1;
+        }
+        window.active_tab = case.active;
+        window.displayed_tab = window.tab_active_surface[case.active].hwnd;
+
+        try testing.expect(window.closeTabByIndex(case.close));
+        try testing.expectEqual(@as(usize, 3), window.tab_count);
+        try testing.expectEqual(case.expected, window.tab_labels[window.active_tab].id);
+    }
 }
 
 test "closed splits and tabs destroy their pane windows while the window stays open" {

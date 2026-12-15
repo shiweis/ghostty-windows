@@ -197,6 +197,15 @@ supported behavior and the platform-specific work in later phases.
   verified that clearing it preserves the terminal background.
   [Native tab-color tests](src/apprt/win32/Window.zig)
 
+- [x] **Tab focus after closing.** `window-close-tab-focus` selects the right
+  or left neighbor when the selected tab closes, and the only neighbor at
+  either end. Closing another tab keeps the selection.
+  [Native window tests](src/apprt/win32/Window.zig)
+- [ ] **Screen reader access.** The macOS and GTK applications expose the
+  terminal text to assistive technologies. The Win32 panes do not, and opt out
+  of MSAA to avoid a focus deadlock. Tracked in
+  [#70](https://github.com/shiweis/ghostwin/issues/70).
+
 Live tab thumbnails, MSI/MSIX installers and Windows session undo/redo have
 their own phases below. Upstream session undo/redo is macOS-specific. CLI
 window-control IPC and the on-screen keyboard action are GTK-specific.

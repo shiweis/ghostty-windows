@@ -145,6 +145,8 @@ pub const key_event_set_utf8 = key_event.set_utf8;
 pub const key_event_get_utf8 = key_event.get_utf8;
 pub const key_event_set_unshifted_codepoint = key_event.set_unshifted_codepoint;
 pub const key_event_get_unshifted_codepoint = key_event.get_unshifted_codepoint;
+pub const key_event_set_win32 = key_event.set_win32;
+pub const key_event_get_win32 = key_event.get_win32;
 
 pub const key_encoder_new = key_encode.new;
 pub const key_encoder_free = key_encode.free;
@@ -880,6 +882,7 @@ test "null value resets encoder options to their defaults" {
             .{ key_encode.Option.kitty_flags, &flags },
             .{ key_encode.Option.macos_option_as_alt, &option_as_alt },
             .{ key_encode.Option.backarrow_key_mode, &yes },
+            .{ key_encode.Option.win32_input, &yes },
         };
         // Every option except invalid.
         comptime std.debug.assert(cases.len ==

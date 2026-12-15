@@ -2289,7 +2289,7 @@ pub fn clearDesktopNotifications(self: *App, surface_id: u64) void {
 
 /// Notify the core app of a tick.
 fn tick(self: *App) void {
-    self.core_app.tick(self) catch |err| {
+    self.core_app.tick() catch |err| {
         log.err("core app tick error: {}", .{err});
     };
 }
