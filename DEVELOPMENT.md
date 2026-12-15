@@ -358,6 +358,10 @@ src/shell-integration/powershell/
 
 ## Testing
 
+The December 15, 2026 upstream merge used Zig 0.17.1. The Windows unit suite
+passed 4,555 tests and skipped 81, and the tab-strip suite, the eight no-input
+GUI cases and the PowerShell checks passed on a stripped fast build.
+
 The November 24, 2026 upstream audit used Zig 0.17.1. On Linux, the
 libghostty-vt suite passed 7,259 tests and skipped 74. Both debug and
 stripped fast Windows application builds passed. The Windows
