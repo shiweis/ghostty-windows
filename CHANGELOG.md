@@ -6,6 +6,8 @@ includes the underlying upstream commit when known.
 
 ## Unreleased
 
+## win-v1.4.1 — 2026-12-15
+
 ### Renamed to GhostWin
 
 - The project is now called GhostWin. The Ghostty name and icon belong to

@@ -23,8 +23,8 @@ VS_VERSION_INFO VERSIONINFO
 FILEVERSION    GHOSTTY_RC_NUMERIC
 PRODUCTVERSION GHOSTTY_RC_NUMERIC
 #else
-FILEVERSION    1,4,0,0
-PRODUCTVERSION 1,4,0,0
+FILEVERSION    1,4,1,0
+PRODUCTVERSION 1,4,1,0
 #endif
 FILEFLAGSMASK  0x3F
 FILEFLAGS      0x0
@@ -43,8 +43,8 @@ BEGIN
             VALUE "FileVersion",      GHOSTTY_STRINGIFY(GHOSTTY_RC_DOTTED)
             VALUE "ProductVersion",   GHOSTTY_STRINGIFY(GHOSTTY_RC_DOTTED)
 #else
-            VALUE "FileVersion",      "1.4.0.0"
-            VALUE "ProductVersion",   "1.4.0.0"
+            VALUE "FileVersion",      "1.4.1.0"
+            VALUE "ProductVersion",   "1.4.1.0"
 #endif
             VALUE "InternalName",     "ghostwin"
             VALUE "LegalCopyright",   "Original work copyright Mitchell Hashimoto. Windows port additions copyright Shiwei Song. MIT License."
