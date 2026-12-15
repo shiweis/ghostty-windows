@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="images/windows/icon.png" width="128" alt="GhostWin icon: a pale blue ghost inside a blue window">
+</p>
+
 <h1 align="center">GhostWin</h1>
 
 <p align="center">

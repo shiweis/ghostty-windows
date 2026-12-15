@@ -497,6 +497,10 @@ jobs:
       - name: Test Win32 test discovery
         run: python3 test/win32/test_test_discovery.py
 
+      # Reads the committed icon files only; no renderer is needed.
+      - name: Test the application icon files
+        run: python3 test/win32/test_icon.py
+
   publish-tip:
     name: Publish tip
     needs: [build, core-tests, test, release, scripts, fmt]

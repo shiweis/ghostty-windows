@@ -23,6 +23,10 @@ includes the underlying upstream commit when known.
 - Shells now receive `GHOSTTY_BIN_NAME`, the executable's name without an
   extension, so the bundled `ssh` wrappers of every shell find the
   executable.
+- GhostWin has its own icon: a pale blue ghost inside a blue window. It
+  replaces Ghostty's icon on the executable, the taskbar, the notification
+  area and notifications, and adds 20, 40 and 64 pixel sizes so the icon
+  stays sharp at 125%, 150% and 250% display scaling.
 
 ### Windows Features
 

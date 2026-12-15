@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>GhostWin</title>
+  <defs>
+    <clipPath id="body">
+      <path d="M18 48V28a14 14 0 0 1 28 0v20q-2.33 5-4.67 0q-2.33-5-4.66 0q-2.34 5-4.67 0q-2.33-5-4.67 0q-2.33 5-4.66 0q-2.34-5-4.67 0z"/>
+    </clipPath>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="13" fill="#2238d8"/>
+  <path d="M2 15A13 13 0 0 1 15 2H49A13 13 0 0 1 62 15V16.5H2Z" fill="#16228f"/>
+  <g fill="none" stroke="#eef4ff" stroke-width="1.5" stroke-linecap="round">
+    <path d="M35.5 9.6h4.6"/>
+    <rect x="43.6" y="7.3" width="4.6" height="4.6" rx="0.6"/>
+    <path d="M51.8 7.3l4.6 4.6M56.4 7.3l-4.6 4.6"/>
+  </g>
+  <g transform="translate(3.2 8.2) scale(0.9)">
+    <ellipse cx="32" cy="56" rx="11" ry="2.2" fill="#16228f"/>
+    <g clip-path="url(#body)">
+      <rect x="14" y="10" width="36" height="46" fill="#bfd0f5"/>
+      <path transform="translate(-5 0)" d="M18 52V28a14 14 0 0 1 28 0v24z" fill="#eef4ff"/>
+      <rect x="10" y="10" width="20" height="46" fill="#eef4ff"/>
+    </g>
+    <rect x="24" y="25" width="5" height="10" rx="1.5" fill="#16228f"/>
+    <rect x="34" y="25" width="5" height="10" rx="1.5" fill="#16228f"/>
+    <rect x="24.9" y="26" width="1.7" height="2.6" rx="0.6" fill="#eef4ff"/>
+    <rect x="34.9" y="26" width="1.7" height="2.6" rx="0.6" fill="#eef4ff"/>
+  </g>
+</svg>
