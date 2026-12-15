@@ -136,6 +136,8 @@ includes the underlying upstream commit when known.
   `update.json` manifest, and its files have a build provenance attestation
   that `gh attestation verify` checks.
 - Write ZIP entry names with forward slashes on every packaging host.
+- Keep LF line endings in the shell integration scripts of packages built in
+  CI. The first tip builds had CRLF, which bash and zsh in WSL cannot read.
 - Fix builds that failed with `PathAlreadyExists` in the theme and ConPTY
   download steps after the Zig cache had been restored from an archive, as
   CI does. This had failed the release build on `main` twice.
@@ -143,7 +145,7 @@ includes the underlying upstream commit when known.
   Windows has given the process ID of an exited parent to a later process.
   The guard's own test failed this way on a hosted runner, and a build in
   such a shell skipped cache pruning.
-- Print the upstream Ghostty version a build is based on in `ghostty +version`.
+- Print the upstream Ghostty version a build is based on in `ghostwin +version`.
 - Keep pruned Zig cache entries within 6 GiB (`GHOSTTY_ZIG_CACHE_LIMIT_MIB`).
   `install-dev.ps1` keeps the three most recent builds, and
   `test/win32/run_unit_tests.ps1` stages unit-test runs in `%TEMP%` and

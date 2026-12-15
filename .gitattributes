@@ -25,6 +25,9 @@ CMakeLists.txt text eol=lf
 *.cmake text eol=lf
 Makefile text eol=lf
 
+# Shell integration - always LF (shells in WSL source these from Windows builds)
+src/shell-integration/** text eol=lf
+
 # Text data files - always LF (embedded in Zig, parsed with \n split)
 *.txt text eol=lf
 

@@ -59,6 +59,15 @@ try {
     catch { $rejected = $_ -match 'does not match expected version' }
     if (-not $rejected) { throw 'Mismatched executable version was not rejected.' }
 
+    $script = Join-Path $testRoot 'share\ghostty\shell-integration\zsh\.zshenv'
+    New-Item -ItemType Directory -Path (Split-Path -Parent $script) -Force | Out-Null
+    [System.IO.File]::WriteAllText($script, "true`r`n")
+    $rejected = $false
+    try { & $verify -BuildDir $testRoot | Out-Null }
+    catch { $rejected = $_ -match 'Windows line endings: zsh' }
+    if (-not $rejected) { throw 'A shell integration file with CRLF line endings was not rejected.' }
+    [System.IO.File]::WriteAllText($script, "true`n")
+
     # Flatten bin/ exactly as the ZIP does and validate the portable payload.
     Get-ChildItem -LiteralPath (Join-Path $testRoot 'bin') -File | Move-Item -Destination $testRoot
     Remove-Item -LiteralPath (Join-Path $testRoot 'bin')
