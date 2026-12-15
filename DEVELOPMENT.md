@@ -252,7 +252,7 @@ the user's attention first.
 Tip versions are derived: `X.Y.(Z+1)-tip.N+<commit>`, where `X.Y.Z` is the
 nearest `win-v` tag reachable from the commit and `N` is the number of commits
 since it. Every tip build is therefore older than the next stable release and
-newer than the last one. `ghostty +version` prints the upstream version the
+newer than the last one. `ghostwin +version` prints the upstream version the
 build is based on.
 
 ### When to release

@@ -35,6 +35,15 @@ foreach ($relativePath in @('share\ghostty\themes', 'share\ghostty\shell-integra
     }
 }
 
+# The shells in WSL source these files, and bash and zsh stop at a carriage
+# return. A Windows checkout adds them to files .gitattributes does not cover.
+$scripts = Join-Path $BuildDir 'share\ghostty\shell-integration'
+foreach ($file in Get-ChildItem -LiteralPath $scripts -Recurse -File -Force) {
+    if ([System.IO.File]::ReadAllText($file.FullName).Contains("`r")) {
+        throw "Shell integration file has Windows line endings: $($file.FullName.Substring($scripts.Length + 1))"
+    }
+}
+
 # The checkout may live at a WSL UNC path. Run only this validation process from
 # a local directory, keeping the matching Microsoft console runtime beside it.
 $versionDir = Join-Path $env:TEMP ('ghostty-version-' + [guid]::NewGuid().ToString('N'))
