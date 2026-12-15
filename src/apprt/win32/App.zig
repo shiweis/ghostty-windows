@@ -2294,6 +2294,13 @@ fn tick(self: *App) void {
     };
 }
 
+/// The button of a WM_XBUTTONDOWN or WM_XBUTTONUP message. Back and forward
+/// are buttons 8 and 9, as on the other platforms: terminals report 4 to 7 as
+/// the wheel.
+pub fn sideMouseButton(wparam: usize) input.MouseButton {
+    return if ((wparam >> 16) & 0xFFFF == w32.XBUTTON2) .nine else .eight;
+}
+
 /// Window procedure for terminal surface child HWNDs (GhosttyTerminal class).
 /// GWLP_USERDATA stores a *Surface pointer.
 pub fn surfaceWndProc(
@@ -2577,18 +2584,14 @@ pub fn surfaceWndProc(
             return 0;
         },
         w32.WM_XBUTTONDOWN => {
-            // X1 = back (button four), X2 = forward (button five). Deliver to
-            // the terminal for mouse reporting instead of the shell nav.
+            // Deliver to the terminal for mouse reporting instead of the
+            // shell's back and forward navigation.
             _ = w32.SetFocus(hwnd);
-            const btn: input.MouseButton =
-                if ((wparam >> 16) & 0xFFFF == w32.XBUTTON2) .five else .four;
-            surface.handleMouseButton(btn, .press, lparam);
+            surface.handleMouseButton(sideMouseButton(wparam), .press, lparam);
             return 1; // TRUE: handled; suppresses the default WM_APPCOMMAND.
         },
         w32.WM_XBUTTONUP => {
-            const btn: input.MouseButton =
-                if ((wparam >> 16) & 0xFFFF == w32.XBUTTON2) .five else .four;
-            surface.handleMouseButton(btn, .release, lparam);
+            surface.handleMouseButton(sideMouseButton(wparam), .release, lparam);
             return 1;
         },
 

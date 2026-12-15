@@ -4019,6 +4019,31 @@ test "a pane that lost the pointer capture releases the buttons no longer held" 
     try testing.expectEqualStrings("", try pane.output(arena.allocator()));
 }
 
+test "side mouse buttons report as back and forward, not as the wheel" {
+    const testing = std.testing;
+    const Native = MouseTestPane.Native;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const pane = try testing.allocator.create(MouseTestPane);
+    defer testing.allocator.destroy(pane);
+    try pane.init();
+    defer pane.deinit();
+    pane.surface.hwnd = MouseTestPane.hwnd;
+    pane.reportClicks();
+
+    // The low word of wParam holds the buttons that are down.
+    const lparam: isize = (5 << 16) | 25;
+    for ([_]struct { wparam: usize, expected: []const u8 }{
+        .{ .wparam = (w32.XBUTTON1 << 16) | 0x20, .expected = "\x1b[<128;3;1M\x1b[<128;3;1m" },
+        .{ .wparam = (w32.XBUTTON2 << 16) | 0x40, .expected = "\x1b[<129;3;1M\x1b[<129;3;1m" },
+    }) |case| {
+        const button = App.sideMouseButton(case.wparam);
+        pane.surface.handleMouseButtonWithNative(button, .press, lparam, Native);
+        pane.surface.handleMouseButtonWithNative(button, .release, lparam, Native);
+        try testing.expectEqualStrings(case.expected, try pane.output(arena.allocator()));
+    }
+}
+
 test "clicks on the search bar and the command palette do not reach the pane" {
     const testing = std.testing;
     const wide = std.unicode.utf8ToUtf16LeStringLiteral;
