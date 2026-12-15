@@ -28,8 +28,34 @@ includes the underlying upstream commit when known.
   area and notifications, and adds 20, 40 and 64 pixel sizes so the icon
   stays sharp at 125%, 150% and 250% display scaling.
 
+### Upstream
+
+- Merge 254 commits from upstream `main` through `c390e717d` (2026-12-14).
+- Draw a typed character sooner. A key press no longer draws a frame before
+  the program has answered, in Win32 Input Mode either.
+- Blend color emoji correctly at their edges, and show an emoji with a skin
+  tone modifier as an emoji of the right width.
+- Fix crashes when a window is resized while its scrollback holds rows with
+  many combined characters, and an out-of-bounds read of long ones.
+- Clear the screen with `clear` or `clear_screen` without leaving a copy of
+  it in the scrollback.
+- Select the whole line with a triple-click, including its leading and
+  trailing whitespace, and move the cursor to the right place when a click
+  at a prompt crosses wide characters.
+- Skip the `ghostwin +ssh` terminfo install when ssh opens no remote
+  terminal, as with `ssh host command` or `ssh -N`, and keep port forwards
+  and a configured `RemoteCommand` out of the install connection.
+- Answer more status queries from programs: `modifyOtherKeys` state and the
+  DEC printer, keyboard, locator, macro and session reports.
+- Link only `http`, `https`, `mailto` and `file` addresses in HTML output.
+- Reset the pointer shape when a modifier key was released outside the
+  window.
+- Refresh the bundled color themes.
+
 ### Windows Features
 
+- Choose the tab that is selected after the current one closes with
+  `window-close-tab-focus`: `right` (the default) or `left`.
 - Merge tabs from the tab overview. Select two or more tabs with Ctrl+click
   or Shift+click, then choose **Merge side by side** or **Merge stacked** to
   combine them into one tab with splits. The sessions keep running, and the

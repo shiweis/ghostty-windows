@@ -578,11 +578,12 @@ powershell.exe -ExecutionPolicy Bypass -File test/win32/test_splits.ps1 -ExePath
 
 This fork tracks `ghostty-org/ghostty` main branch.
 
-The latest merged upstream commit is `167acf0c4` (November 24, 2026 UTC).
-The 456 commits since `v1.4.0` include DEC column and index operations,
+The latest merged upstream commit is `c390e717d` (December 14, 2026 UTC).
+The 710 commits since `v1.4.0` include DEC column and index operations,
 scrollback and snapshot fixes, faster text rendering, SSH terminfo setup
-updates, and independent versioning of libghostty-vt. The app build and
-Windows CI use Zig 0.17.1. See the [libghostty-vt packaging guide](PACKAGING-LIBGHOSTTY.md)
+updates, and independent versioning of libghostty-vt. Upstream accepts Zig
+0.17.0; `build.zig.zon` keeps 0.17.1 here, the version the app build and
+Windows CI use. See the [libghostty-vt packaging guide](PACKAGING-LIBGHOSTTY.md)
 for the library’s separate version and build instructions.
 
 Configure the `upstream` remote once if it is missing:
@@ -619,6 +620,10 @@ as well. Preserve and re-audit these contracts:
   and SEH unwind tables in stripped releases in `src/build/` and `build.zig`.
 - Deferred URL opening outside core locks, untrusted-target checks, and
   shutdown cleanup of queued requests.
+- Win32 Input Mode encoding. The Win32 runtime encodes each key from its
+  native message in `src/apprt/win32/Surface.zig`. Upstream has an encoder for
+  the same protocol in `src/input/win32.zig`, which libghostty-vt offers and no
+  application uses.
 - Fork CI/toolchain pins, shared-desktop input guards, and packaging layout.
   Do not reactivate upstream publishing workflows as a merge side effect.
 
