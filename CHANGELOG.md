@@ -103,6 +103,8 @@ includes the underlying upstream commit when known.
   still return the text with LF. (#41)
 - Resolve clicks, selections and scrolling at the position of their mouse
   message, not where the pointer is when Ghostty handles them. (#28)
+- Report the back and forward side buttons of a mouse as those buttons, not as
+  wheel steps, so programs that read the mouse no longer scroll. (#59)
 - Keep the pointer hidden while typing when Windows sends a mouse move without
   movement, for example when a window appears or resizes under it. (#40)
 - Release a mouse button whose button-up a paste confirmation took, so the
