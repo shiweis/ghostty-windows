@@ -147,8 +147,11 @@ jobs:
           PREVIEW_NAME: pr-${{ github.event.pull_request.number }}
         run: |
           set -o pipefail
-          output="$(npx --yes "wrangler@$WRANGLER_VERSION" preview --name "$PREVIEW_NAME" --json)"
+          # With --json, Wrangler writes its errors to stdout too.
+          status=0
+          output="$(npx --yes "wrangler@$WRANGLER_VERSION" preview --name "$PREVIEW_NAME" --json)" || status=$?
           printf '%s\n' "$output"
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
           url="$(printf '%s' "$output" | jq -er '.preview.urls[0]')"
           echo "Preview: $url" >> "$GITHUB_STEP_SUMMARY"
 
