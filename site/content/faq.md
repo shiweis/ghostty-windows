@@ -28,7 +28,7 @@ endorsed by the Ghostty project. Report problems with {{name}} in
 They are the same project. It was published as "{{former_name}}" up to
 version {{last_former_version}}. The Ghostty name and icon belong to the
 Ghostty project, and this port is not part of it, so it now has its own
-name.
+name and icon.
 
 The terminal did not change. Programs still see `TERM=xterm-ghostty` and
 `TERM_PROGRAM=ghostty`, the configuration file is still

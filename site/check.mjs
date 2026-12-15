@@ -144,7 +144,11 @@ for (const page of pages) {
     );
   }
   for (const image of all(html, /(<img[^>]*>)/g)) {
-    if (!/\salt="[^"]+"/.test(image)) fail(where, "an image lacks alt text");
+    // The icon always stands beside the product name, so it has an empty alt.
+    const icon = /\sclass="icon"/.test(image);
+    if (!(icon ? /\salt=""/ : /\salt="[^"]+"/).test(image)) {
+      fail(where, "an image lacks alt text");
+    }
     if (!/\swidth="\d+"/.test(image) || !/\sheight="\d+"/.test(image)) {
       fail(where, "an image lacks width and height");
     }

@@ -7,7 +7,10 @@ description: "GhostWin brings the Ghostty terminal to Windows 10 and 11 as a nat
 ---
 
 <div class="hero">
+<div class="title">
+<img class="icon" src="/assets/icon.svg" width="112" height="112" alt="">
 <h1>{{name}}<span class="cursor" aria-hidden="true"></span></h1>
+</div>
 <p class="lede">{{name}} brings the Ghostty terminal to Windows 10 and Windows 11: a native, GPU-accelerated <code>{{exe}}</code> with tabs, split panes and a drop-down quick terminal. No WSL, Cygwin or compatibility layer required.</p>
 <p class="port">An unofficial Windows port of <a href="{{upstream_url}}">Ghostty</a>. Formerly {{former_name}}. Not affiliated with the Ghostty project.</p>
 <p class="actions"><a class="button" href="/download/">Download for Windows</a> <a class="button quiet" href="{{repo_url}}">Source on GitHub</a></p>
@@ -16,7 +19,7 @@ description: "GhostWin brings the Ghostty terminal to Windows 10 and 11 as a nat
 
 <figure class="shot">
 <img src="/assets/screenshot.png" width="{{screenshot_width}}" height="{{screenshot_height}}" alt="{{screenshot_alt}}" fetchpriority="high">
-<figcaption>Tabs for WSL, PowerShell 7 and Command Prompt with three split panes. The picture predates the rename, so the file listing still shows <code>{{former_exe}}</code>.</figcaption>
+<figcaption>Tabs for WSL, PowerShell 7 and Command Prompt with three split panes. The picture predates the rename, so it still shows the old window icon and <code>{{former_exe}}</code>.</figcaption>
 </figure>
 
 ## Looking for Ghostty for Windows?
@@ -30,7 +33,7 @@ regularly merges upstream changes.
 
 Until version {{last_former_version}} the project was published as
 "{{former_name}}". The Ghostty name and icon belong to the Ghostty project, so
-the port now has a name of its own. [The FAQ](/faq/) has the details.
+the port now has a name and an icon of its own. [The FAQ](/faq/) has the details.
 
 ## What {{name}} aims to be {#goals}
 
