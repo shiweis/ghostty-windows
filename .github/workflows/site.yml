@@ -8,6 +8,12 @@
 # site/wrangler.jsonc, and a pull request from this repository gets a
 # Preview. site/README.md has the setup.
 #
+# The pages name the latest stable release, so publishing one deploys main
+# again. windows-promote.yml pushes the release commit with the workflow's
+# token, which starts nothing here, and the release is not public yet then.
+# A draft published by hand sends the release event. windows-release.yml
+# publishes with its token, so it starts this workflow itself.
+#
 # windows-ci.yml ignores the paths that only this workflow builds, so a
 # change to the site does not run the Windows build or publish a tip build.
 name: Site
@@ -34,6 +40,8 @@ on:
       - "dist/windows/icon/ghostwin.svg"
       - "dist/windows/ghostty.ico"
       - ".github/workflows/site.yml"
+  release:
+    types: [published]
   workflow_dispatch: {}
 
 permissions:
@@ -52,7 +60,8 @@ env:
 jobs:
   build:
     name: Build and check
-    if: ${{ github.event.action != 'closed' }}
+    # The tip pre-release is not on the site.
+    if: ${{ github.event.action != 'closed' && !github.event.release.prerelease }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -64,6 +73,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          # A release event names the release's tag. The site follows main.
+          ref: ${{ github.event_name == 'release' && 'main' || '' }}
           fetch-depth: 0
           filter: blob:none
 
@@ -95,7 +106,7 @@ jobs:
   deploy:
     name: Deploy
     needs: build
-    if: ${{ vars.SITE_DEPLOY == 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    if: ${{ vars.SITE_DEPLOY == 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'release') && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # One deploy at a time, never interrupted halfway.
@@ -105,6 +116,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event_name == 'release' && 'main' || '' }}
 
       - name: Download site
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

@@ -80,6 +80,8 @@ only when the repository variable `SITE_DEPLOY` is `true`:
 
 - a push to `main` runs `wrangler deploy`, which publishes the Worker
   `ghostwin-site` on the host named in `wrangler.jsonc`;
+- publishing a stable release deploys `main` again, so that the pages name
+  that release;
 - a pull request from this repository gets a Preview on a `workers.dev`
   address, written to the run's summary and deleted when the pull request
   closes. Cloudflare serves those addresses with `X-Robots-Tag: noindex`.
