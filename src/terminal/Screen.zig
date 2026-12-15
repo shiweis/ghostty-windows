@@ -746,27 +746,31 @@ fn cursorPageReplaced(self: *Screen) void {
     self.cursorReload();
 }
 
-/// Clone the cells in columns [x_start, x_end) of a source row into
-/// the row at `dst_y` of the given node's page, increasing the node's
-/// capacity as necessary to fit the managed memory (styles,
-/// hyperlinks, etc.) of the copied cells.
+/// Copy the cells in columns [x_start, x_end) of a row from another
+/// page into row `dst_y` of the given node. This always succeeds,
+/// because callers are in the middle of moving rows and can't undo
+/// that.
 ///
-/// This is the Screen-level analog of PageList.cloneRowGrowCapacity:
-/// capacity increases are routed through Screen.increaseCapacity so
-/// that the cursor's style/hyperlink references are migrated when the
-/// destination node is the cursor's page.
+/// This is PageList.cloneRowGrowCapacity for part of a row, and it
+/// makes room the same way: grow the page, then split it, then leave
+/// out what doesn't fit. Growing and splitting go through Screen, so
+/// the cursor's style and hyperlink follow the cursor when the
+/// destination is the cursor's page.
 ///
-/// Since increasing capacity replaces the node in the page list, the
-/// (possibly replaced) node is returned and the caller must use it in
-/// place of the old node. Tracked pins are updated automatically. The
-/// source must NOT be on the given node since the node's page memory
-/// may be freed on capacity increase.
+/// Returns the node that holds the row afterwards, which the caller
+/// must use in place of `node`. After a split the row may also have
+/// a new index in that node. Tracked pins are updated automatically,
+/// so track a pin on the row if you need to find it again:
 ///
-/// Callers use this mid-mutation (after rows have been rotated or
-/// shifted), so a failure can't be propagated without leaving the
-/// page list half-mutated (and corrupt). If the capacity can't be
-/// increased (system OOM or the page is already at max capacity),
-/// this panics: a crash is better than corruption.
+/// ```zig
+/// const pin = try self.pages.trackPin(.{ .node = node, .y = y });
+/// defer self.pages.untrackPin(pin);
+/// _ = self.clonePartialRowGrowCapacity(node, y, src_page, src_row, 0, cols);
+/// // The row is now at pin.node and pin.y.
+/// ```
+///
+/// The source must NOT be on `node`, since growing frees that page's
+/// memory.
 pub fn clonePartialRowGrowCapacity(
     self: *Screen,
     node: *PageList.List.Node,
@@ -779,32 +783,60 @@ pub fn clonePartialRowGrowCapacity(
     assert(src_page != node.page());
 
     var current = node;
+    var y = dst_y;
     while (true) {
         const cur_page: *Page = current.page();
-        const cur_rows = cur_page.rows.ptr(cur_page.memory.ptr);
+        const cur_row = &cur_page.rows.ptr(cur_page.memory.ptr)[y];
         cur_page.clonePartialRowFrom(
             src_page,
-            &cur_rows[dst_y],
+            cur_row,
             src_row,
             x_start,
             x_end,
         ) catch |err| {
-            // Adjust our page capacity to make room for what we
-            // didn't have space for and retry the copy.
+            // Make room for what didn't fit and retry the copy.
             current = self.increaseCapacity(
                 current,
                 PageList.IncreaseCapacity.forCloneError(err),
-            ) catch |e| switch (e) {
-                // We can't gracefully recover from either of these
-                // here: our callers have already rotated or shifted
-                // rows, so returning an error would leave the page
-                // list half-mutated (and corrupt), so a crash is
-                // better.
-                error.OutOfMemory,
-                => @panic("increaseCapacity system allocator OOM"),
+            ) catch |grow_err| {
+                split: {
+                    // OutOfSpace means the page is at its maximum
+                    // size. Anything else is an allocation failure,
+                    // which a split can't fix.
+                    if (grow_err != error.OutOfSpace) break :split;
 
-                error.OutOfSpace,
-                => @panic("increaseCapacity OutOfSpace"),
+                    // The split can move the cursor's row. Its style
+                    // and hyperlink then move with it, and adding
+                    // them can replace a page again. A tracked pin
+                    // on our row follows all of that.
+                    const pin = self.pages.trackPin(.{
+                        .node = current,
+                        .y = @intCast(y),
+                    }) catch break :split;
+                    defer self.pages.untrackPin(pin);
+                    self.split(.{
+                        .node = current,
+                        .y = current.rows() / 2,
+                    }) catch break :split;
+                    current = pin.node;
+                    y = pin.y;
+                    continue;
+                }
+
+                // Last resort: keep the row's text and whatever
+                // else fits.
+                log.warn(
+                    "row copy dropped managed memory that did not fit err={}",
+                    .{grow_err},
+                );
+                cur_page.clonePartialRowFromLossy(
+                    src_page,
+                    cur_row,
+                    src_row,
+                    x_start,
+                    x_end,
+                );
+                return current;
             };
 
             continue;
@@ -1240,13 +1272,17 @@ fn cursorScrollAboveRotate(
             fastmem.rotateOnceR(Row, cur_rows[0..cur_page.size.rows]);
         }
 
+        // Mark dirty on the page, since we are dirtying all rows with this.
+        // This comes before the copy: if the copy splits the page, the
+        // split passes the flag on to the new page.
+        current.page().dirty = true;
+
         // Copy the last row of the previous page to the top of current.
-        // If the current page doesn't have enough capacity for the
-        // managed memory of the copied row (styles, hyperlinks, etc.)
-        // then its capacity is increased and the copy retried, which
-        // may replace `current` in the page list. Our loop condition
-        // guarantees `current` is never the cursor page, and `prev` is
-        // unaffected by the replacement.
+        // Making room for the row's managed memory (styles, hyperlinks,
+        // etc.) may replace or split `current`, so we take the returned
+        // node. A split leaves row 0 on its first half, which is still
+        // the node right after `prev`. Our loop condition guarantees
+        // `current` is never the cursor page, and `prev` is unaffected.
         {
             const prev_page = prev.page();
             const prev_rows = prev_page.rows.ptr(prev_page.memory.ptr);
@@ -1259,9 +1295,6 @@ fn cursorScrollAboveRotate(
                 self.pages.cols,
             );
         }
-
-        // Mark dirty on the page, since we are dirtying all rows with this.
-        current.page().dirty = true;
     }
 
     // Our current is our cursor page, we need to rotate down from
@@ -2131,8 +2164,10 @@ pub inline fn resize(
     // it to keep the prompt's row count (see PageList.Resize.blank).
     // Tracking can fail, so do it before changing any state.
     const prompt_pin: ?*Pin = prompt: {
-        const start = self.promptRedrawStart(opts.prompt_redraw) orelse
-            break :prompt null;
+        const start = self.promptRedrawStart(
+            opts.prompt_redraw,
+            opts.reflow and opts.cols != self.pages.cols,
+        ) orelse break :prompt null;
         try tw.check(.prompt_pin);
         break :prompt try self.pages.trackPin(start);
     };
@@ -2209,7 +2244,7 @@ pub inline fn resize(
             .start = p,
             .extent = switch (opts.prompt_redraw) {
                 .false => unreachable,
-                .last => .row,
+                .last => .line,
                 .true => .to_bottom,
             },
         } else null,
@@ -2341,9 +2376,11 @@ pub inline fn resize(
 }
 
 /// Returns the first row of the prompt that the shell will redraw after
-/// a resize, or null if the cursor isn't at a prompt. With `.last`, this
-/// is the cursor's row, since the shell only redraws that line. With
-/// `.true`, this is the first row of the whole prompt, so for this
+/// a resize, or null if the cursor isn't at a prompt. With `.last`, the
+/// shell only redraws the line the cursor is on. If the resize reflows,
+/// this is the first row of that line, which a long command wraps onto
+/// several rows. Otherwise it is the cursor's row. With `.true`, this is
+/// the first row of the whole prompt, so for this
 /// two-line prompt it returns the row of "~/src", not the cursor's row:
 ///
 /// ```
@@ -2353,6 +2390,7 @@ pub inline fn resize(
 fn promptRedrawStart(
     self: *const Screen,
     redraw: osc.semantic_prompt.Redraw,
+    reflows: bool,
 ) ?Pin {
     // We check cursor.semantic_content rather than page_row.semantic_prompt
     // because some shells (e.g., Nu) mark input areas with OSC 133 B but don't
@@ -2366,7 +2404,18 @@ fn promptRedrawStart(
     return switch (redraw) {
         .false => null,
 
-        .last => self.cursor.page_pin.left(self.cursor.x),
+        .last => start: {
+            var pin = self.cursor.page_pin.left(self.cursor.x);
+            while (reflows and pin.rowAndCell().row.wrap_continuation) {
+                // The row above can be output that wrapped onto the
+                // prompt's row, such as a progress line ending in a
+                // carriage return. The shell won't redraw that.
+                const up = pin.up(1) orelse break;
+                if (up.rowAndCell().row.semantic_prompt == .none) break;
+                pin = up;
+            }
+            break :start pin;
+        },
         .true => start: {
             var it = self.cursor.page_pin.promptIterator(.left_up, null);
             break :start it.next() orelse {
@@ -2600,17 +2649,31 @@ fn splitForCapacity(
         pin.node.rows(),
     )).total_size;
 
+    // If our bytes above are less than bytes below, we move the pin
+    // to split down one since splitting includes the pinned row in
+    // the new node.
+    try self.split(if (bytes_above < bytes_below)
+        pin.down(1) orelse pin
+    else
+        pin);
+}
+
+/// Split a page like PageList.split and keep the cursor valid.
+///
+/// A cursor with a style or hyperlink holds a reference to it in the
+/// cursor's page. If the split moves the cursor's row to the new page,
+/// this moves those references with it and updates the cursor's cached
+/// row and cell. Always split through this function when the page may
+/// be the cursor's page.
+fn split(
+    self: *Screen,
+    pin: Pin,
+) PageList.SplitError!void {
     // We need to track the old cursor pin because if our split
     // moves the cursor pin we need to update our accounting.
     const old_cursor = self.cursor.page_pin.*;
 
-    // If our bytes above are less than bytes below, we move the pin
-    // to split down one since splitting includes the pinned row in
-    // the new node.
-    try self.pages.split(if (bytes_above < bytes_below)
-        pin.down(1) orelse pin
-    else
-        pin);
+    try self.pages.split(pin);
 
     // Cursor didn't change nodes, we're done.
     if (self.cursor.page_pin.node == old_cursor.node) return;
@@ -2619,12 +2682,17 @@ fn splitForCapacity(
     // cursorChangePin to move to the new pin. The old node is guaranteed
     // to still exist, just not the row.
     //
-    // Note that page_row and all that will be invalid, it points to the
-    // new node, but at the time of writing this we don't need any of that
-    // to be right in cursorChangePin.
+    // Note that page_row and page_cell are stale until we reload them
+    // below. cursorChangePin doesn't need them to be right.
     const new_cursor = self.cursor.page_pin.*;
     self.cursor.page_pin.* = old_cursor;
     self.cursorChangePin(new_cursor);
+
+    // The cached row and cell still point into the old page, and
+    // cursorChangePin doesn't update them.
+    const page_rac = self.cursor.page_pin.rowAndCell();
+    self.cursor.page_row = page_rac.row;
+    self.cursor.page_cell = page_rac.cell;
 }
 
 /// Append a grapheme to the given cell within the current cursor row.
@@ -3589,7 +3657,23 @@ pub fn promptClickMove(
 /// location, this will return zero.
 ///
 /// This currently only supports moving a single line.
-fn promptClickLine(self: *Screen, click_pin: Pin) PromptClickMove {
+fn promptClickLine(self: *Screen, click_cell_pin: Pin) PromptClickMove {
+    // A click on the right half of a wide character, or on the spacer
+    // that ends a row when a wide character wraps to the next one,
+    // targets that wide character.
+    const click_pin: Pin = click: {
+        var p = click_cell_pin;
+        switch (p.rowAndCell().cell.wide) {
+            .narrow, .wide => {},
+            .spacer_tail => p.x -= 1,
+            .spacer_head => if (p.down(1)) |next| {
+                p = next;
+                p.x = 0;
+            },
+        }
+        break :click p;
+    };
+
     // If our click pin is our cursor pin, no movement is needed.
     // Do this early so we can assume later that they are different.
     const cursor_pin = self.cursor.page_pin.*;
@@ -3643,7 +3727,7 @@ fn promptClickLine(self: *Screen, click_pin: Pin) PromptClickMove {
                 // Ignore non-input cells, but allow breaks. We assume
                 // the shell will translate arrow keys to only input
                 // areas.
-                if (cell.semantic_content != .input) continue;
+                if (ignoreCellForPromptClick(cell)) continue;
 
                 // Increment our input count
                 count += 1;
@@ -3701,7 +3785,7 @@ fn promptClickLine(self: *Screen, click_pin: Pin) PromptClickMove {
             const cell = cells[x];
 
             // Ignore non-input cells.
-            if (cell.semantic_content != .input) continue;
+            if (ignoreCellForPromptClick(cell)) continue;
 
             // Increment our input count
             count += 1;
@@ -3718,6 +3802,19 @@ fn promptClickLine(self: *Screen, click_pin: Pin) PromptClickMove {
     }
 
     return .{ .left = count, .right = 0 };
+}
+
+/// True if clicking to move at a prompt ignores this cell, because no
+/// arrow key moves the shell's cursor over it. That is a cell that isn't
+/// input, the right half of a wide character, or the spacer that ends a
+/// row when a wide character wraps to the next one. A wide character
+/// takes one arrow key, which the cell of its left half accounts for.
+fn ignoreCellForPromptClick(cell: Cell) bool {
+    if (cell.semantic_content != .input) return true;
+    return switch (cell.wide) {
+        .narrow, .wide => false,
+        .spacer_tail, .spacer_head => true,
+    };
 }
 
 /// Dump the screen to a string. The writer given should be buffered;
@@ -3896,6 +3993,10 @@ pub fn testWriteString(self: *Screen, text: []const u8) !void {
                     self.cursorHorizontalAbsolute(0);
                     self.cursor.page_row.wrap_continuation = true;
                     self.cursor.page_row.blank = false;
+                    switch (self.cursor.semantic_content) {
+                        .output => {},
+                        .input, .prompt => self.cursor.page_row.semantic_prompt = .prompt_continuation,
+                    }
                 }
 
                 // Write our wide char
@@ -11683,6 +11784,26 @@ test "Screen: cursorSetHyperlink OOM + URI too large for string alloc" {
     try testing.expect(base_string_bytes < s.cursor.page_pin.node.capacity().string_bytes);
 }
 
+test "Screen: startHyperlink URI larger than the string alloc" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var s = try init(io, alloc, .{ .cols = 80, .rows = 24, .max_scrollback_bytes = 0 });
+    defer s.deinit();
+
+    // One byte more than a standard page's strings hold, so the page
+    // has to grow before the URI fits.
+    const uri: [pagepkg.std_capacity.string_bytes + 1]u8 = @splat('a');
+    try s.startHyperlink(&uri, null);
+
+    const page = s.cursor.page_pin.node.page();
+    try testing.expect(page.capacity.string_bytes > pagepkg.std_capacity.string_bytes);
+    try testing.expectEqual(1, page.hyperlink_set.count());
+    const entry = page.hyperlink_set.get(page.memory, s.cursor.hyperlink_id);
+    try testing.expectEqualStrings(&uri, entry.uri.slice(page.memory));
+}
+
 test "Screen: increaseCapacity cursor style ref count preserved" {
     const testing = std.testing;
     const alloc = testing.allocator;
@@ -12117,12 +12238,114 @@ test "Screen setAttribute splits page on OutOfSpace at max styles" {
     // The cursor should have a valid non-default style_id
     try testing.expect(s.cursor.style_id != style.default_id);
 
+    // The cached row and cell should match the cursor's pin
+    const page_rac = s.cursor.page_pin.rowAndCell();
+    try testing.expect(s.cursor.page_row == page_rac.row);
+    try testing.expect(s.cursor.page_cell == page_rac.cell);
+
     // The page should have been split
     const page_was_split = s.cursor.page_pin.node != node_before_set or
         node_before_set.next != null or
         node_before_set.prev != null or
         s.cursor.page_pin.node != original_node;
     try testing.expect(page_was_split);
+}
+
+test "Screen clonePartialRowGrowCapacity into a page with a full style set" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    // The source row is on a page of its own. Its cells alternate
+    // between bold and italic.
+    var src = try Page.init(.{ .cols = 10, .rows = 1, .styles = 8 });
+    defer src.deinit();
+    for (0..src.size.cols) |x| {
+        const rac = src.getRowAndCell(x, 0);
+        rac.cell.* = .init(@intCast('A' + x));
+        rac.cell.style_id = try src.styles.add(src.memory, .{ .flags = .{
+            .bold = x % 2 == 0,
+            .italic = x % 2 == 1,
+        } });
+        rac.row.styled = true;
+    }
+
+    for ([_]struct { rows: size.CellCountInt, split: bool }{
+        // The page is split, and the new half has room for the row.
+        .{ .rows = 10, .split = true },
+        // A page of one row can't be split, so the row is copied
+        // without the styles that don't fit.
+        .{ .rows = 1, .split = false },
+    }) |case| {
+        var s = try init(io, alloc, .{
+            .cols = 10,
+            .rows = case.rows,
+            .max_scrollback_bytes = 0,
+        });
+        defer s.deinit();
+
+        // The destination is the last row. The cursor is on it and
+        // bold, so the page already has the bold style.
+        s.cursorAbsolute(0, case.rows - 1);
+        try s.setAttribute(.bold);
+
+        // Grow the style set as far as it goes, then use up every id.
+        while (s.cursor.page_pin.node.page().capacity.styles <
+            std.math.maxInt(size.StyleCountInt))
+        {
+            _ = try s.increaseCapacity(s.cursor.page_pin.node, .styles);
+        }
+        const node = s.cursor.page_pin.node;
+        {
+            const page = node.page();
+            page.pauseIntegrityChecks(true);
+            defer page.pauseIntegrityChecks(false);
+            var n: u24 = 1;
+            while (true) : (n += 1) _ = page.styles.add(
+                page.memory,
+                .{ .bg_color = .rgb(@bitCast(n)) },
+            ) catch break;
+        }
+
+        // A tracked pin tells us where the row is afterwards.
+        const pin = try s.pages.trackPin(.{ .node = node, .y = case.rows - 1 });
+        defer s.pages.untrackPin(pin);
+        const result = s.clonePartialRowGrowCapacity(
+            node,
+            pin.y,
+            &src,
+            src.getRow(0),
+            0,
+            src.size.cols,
+        );
+        try testing.expectEqual(pin.node, result);
+        try testing.expectEqual(case.split, result != node);
+        try testing.expectEqual(@as(usize, if (case.split) 2 else 1), s.pages.totalPages());
+
+        // The cursor followed its row and kept its style.
+        try testing.expectEqual(result, s.cursor.page_pin.node);
+        try testing.expect(s.cursor.style.flags.bold);
+        try testing.expect(s.cursor.style_id != style.default_id);
+        s.assertIntegrity();
+
+        // Every cell keeps its text. Bold always fits, because the
+        // page already has it. Italic only fits after a split.
+        const page = result.page();
+        try page.verifyIntegrity(alloc);
+        for (page.getCells(page.getRow(pin.y)), 0..) |cell, x| {
+            try testing.expectEqual(@as(u21, @intCast('A' + x)), cell.content.codepoint.data);
+
+            const bold = x % 2 == 0;
+            if (!bold and !case.split) {
+                try testing.expectEqual(style.default_id, cell.style_id);
+                continue;
+            }
+            try testing.expect(cell.style_id != style.default_id);
+            const cell_style = page.styles.get(page.memory, cell.style_id);
+            try testing.expectEqual(bold, cell_style.flags.bold);
+            try testing.expectEqual(!bold, cell_style.flags.italic);
+        }
+    }
 }
 
 test "Screen: promptClickMove line right basic" {
@@ -12414,6 +12637,109 @@ test "Screen: promptClickMove line left basic" {
 
     try testing.expectEqual(@as(usize, 4), result.left);
     try testing.expectEqual(@as(usize, 0), result.right);
+}
+
+test "Screen: promptClickMove line left over wide character" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var s = try init(io, alloc, .{ .cols = 20, .rows = 5, .max_scrollback_bytes = 0 });
+    defer s.deinit();
+    s.semantic_prompt.click = .{ .cl = .line };
+
+    // "> a漢b" with the wide character in columns 3 and 4.
+    s.cursorSetSemanticContent(.{ .prompt = .initial });
+    try s.testWriteString("> ");
+    s.cursorSetSemanticContent(.{ .input = .clear_explicit });
+    try s.testWriteString("a\u{6F22}b");
+    try testing.expectEqual(6, s.cursor.x);
+
+    // Click on 'a': one left arrow each for 'b', the wide character and 'a'.
+    {
+        const click_pin = s.pages.pin(.{ .active = .{ .x = 2, .y = 0 } }).?;
+        const result = s.promptClickMove(click_pin);
+        try testing.expectEqual(3, result.left);
+        try testing.expectEqual(0, result.right);
+    }
+
+    // Clicking either half of the wide character moves onto it.
+    for ([_]u16{ 3, 4 }) |x| {
+        const click_pin = s.pages.pin(.{ .active = .{ .x = x, .y = 0 } }).?;
+        const result = s.promptClickMove(click_pin);
+        try testing.expectEqual(2, result.left);
+        try testing.expectEqual(0, result.right);
+    }
+}
+
+test "Screen: promptClickMove line right over wide character" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var s = try init(io, alloc, .{ .cols = 20, .rows = 5, .max_scrollback_bytes = 0 });
+    defer s.deinit();
+    s.semantic_prompt.click = .{ .cl = .line };
+
+    // "> a漢b" with the wide character in columns 3 and 4.
+    s.cursorSetSemanticContent(.{ .prompt = .initial });
+    try s.testWriteString("> ");
+    s.cursorSetSemanticContent(.{ .input = .clear_explicit });
+    try s.testWriteString("a\u{6F22}b");
+
+    // Cursor on 'a'. Clicking 'b' takes one right arrow over 'a' and
+    // one over the wide character.
+    s.cursorAbsolute(2, 0);
+    {
+        const click_pin = s.pages.pin(.{ .active = .{ .x = 5, .y = 0 } }).?;
+        const result = s.promptClickMove(click_pin);
+        try testing.expectEqual(0, result.left);
+        try testing.expectEqual(2, result.right);
+    }
+
+    // Clicking either half of the wide character moves onto it.
+    for ([_]u16{ 3, 4 }) |x| {
+        const click_pin = s.pages.pin(.{ .active = .{ .x = x, .y = 0 } }).?;
+        const result = s.promptClickMove(click_pin);
+        try testing.expectEqual(0, result.left);
+        try testing.expectEqual(1, result.right);
+    }
+}
+
+test "Screen: promptClickMove line over wide character wrapped by a spacer" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var s = try init(io, alloc, .{ .cols = 6, .rows = 5, .max_scrollback_bytes = 0 });
+    defer s.deinit();
+    s.semantic_prompt.click = .{ .cl = .line };
+
+    // "> abc" fills columns 0 to 4. The wide character doesn't fit in
+    // column 5, which gets a spacer, and wraps to the next row.
+    s.cursorSetSemanticContent(.{ .prompt = .initial });
+    try s.testWriteString("> ");
+    s.cursorSetSemanticContent(.{ .input = .clear_explicit });
+    try s.testWriteString("abc\u{6F22}d");
+    try testing.expectEqual(1, s.cursor.y);
+    try testing.expectEqual(3, s.cursor.x);
+
+    // Click on 'a' from the end: 'd', the wide character, 'c', 'b', 'a'.
+    {
+        const click_pin = s.pages.pin(.{ .active = .{ .x = 2, .y = 0 } }).?;
+        const result = s.promptClickMove(click_pin);
+        try testing.expectEqual(5, result.left);
+        try testing.expectEqual(0, result.right);
+    }
+
+    // Clicking the spacer targets the wide character after it.
+    s.cursorAbsolute(2, 0);
+    {
+        const click_pin = s.pages.pin(.{ .active = .{ .x = 5, .y = 0 } }).?;
+        const result = s.promptClickMove(click_pin);
+        try testing.expectEqual(0, result.left);
+        try testing.expectEqual(3, result.right);
+    }
 }
 
 test "Screen: promptClickMove line left skips non-input cells" {
