@@ -67,8 +67,9 @@ There is no installer. Keep the files of the ZIP together.
 
 ## Can I install it with winget, Scoop or an MSI?
 
-Not yet. The portable ZIP is the only distribution for now. MSI and MSIX
-installers are planned.
+No. The portable ZIP is the only distribution for now. A per-user installer is
+planned, with winget and Scoop listings after it. An MSI package is not
+planned.
 
 ## Where is the configuration file?
 
@@ -107,10 +108,10 @@ enough. Enable GPU acceleration or install the vendor's graphics driver.
 
 ## What is missing compared to Ghostty on macOS and Linux?
 
-The `undo` and `redo` actions, live thumbnails in the tab overview, and
-installers. Secure keyboard entry is a macOS feature. The
-[home page](/#what-differs-from-ghostty-on-macos-and-linux) lists the
-differences and the roadmap tracks them.
+The `undo` and `redo` actions, screen reader access to the terminal text, live
+thumbnails in the tab overview, and an installer. Secure keyboard entry is a
+macOS feature. The [home page](/#what-differs-from-ghostty-on-macos-and-linux)
+lists the differences and the roadmap tracks them.
 
 ## Where do I report a bug or ask for a feature?
 

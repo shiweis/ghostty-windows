@@ -1,23 +1,24 @@
 # Windows Distribution — Design
 
-**Status:** Design approved, ready for implementation plans
+**Status:** Design approved. Phase 1 is done; phases 2 to 5 have no
+implementation plan yet.
 **Date:** 2026-12-14
 **Author:** Shiwei Song
 
-> **Renamed after this design was approved.** The project is now GhostWin
-> (see "Naming" in `DEVELOPMENT.md`). Where this document says Ghostty for
-> Windows, `ghostty.exe`, `ghostty-windows-x64-<version>` or
-> `%LOCALAPPDATA%\Programs\Ghostty`, read GhostWin, `ghostwin.exe`,
-> `ghostwin-x64-<version>` and `%LOCALAPPDATA%\Programs\GhostWin`. The
-> installer's AppId, its file name and the package-manager identifiers are
-> chosen under the new name. The configuration directory
-> `%LOCALAPPDATA%\ghostty` is unchanged.
+> **Names.** This design was approved while the project was called Ghostty for
+> Windows. It now uses the names from "Naming" in `DEVELOPMENT.md`: GhostWin,
+> `ghostwin.exe` and `ghostwin-x64-<version>`. Upstream's identifiers stay,
+> such as the configuration directory `%LOCALAPPDATA%\ghostty`. The winget and
+> Scoop identifiers are open (see section 6).
+>
+> **Phase 1.** Sections 1 and 2 record the design. "Releases" in
+> `DEVELOPMENT.md` describes the release process as it works today.
 
 ## Problem
 
-Ghostty for Windows reaches users through one channel: a portable ZIP that a
-maintainer builds by hand in WSL and attaches to a `win-vX.Y.Z` GitHub
-release. That leaves five gaps.
+When this design was written, GhostWin reached users through one channel: a
+portable ZIP that a maintainer built by hand in WSL and attached to a
+`win-vX.Y.Z` GitHub release. That left five gaps.
 
 1. **Releases have no definition.** Six releases shipped between 2026-03-31
    and 2026-11-24 at irregular intervals, and nothing says when a build is
@@ -123,7 +124,7 @@ precedence:
 - After `win-v1.5.0` is tagged, tip continues as `1.5.1-tip.1`, which is
   newer than `1.5.0`.
 
-`ghostty +version` gains one line, `upstream`, that prints the application
+`ghostwin +version` gains one line, `upstream`, that prints the application
 version from `build.zig.zon` (currently `1.4.1-dev`). That file tracks
 upstream, so the line tells users which upstream Ghostty the build is based
 on.
@@ -170,14 +171,14 @@ Windows under PowerShell 5.1 and 7. It has three stages:
 | `manifest` | the ZIP and installer | `SHA256SUMS.txt` and `update.json` (next section) |
 
 Run without a stage, it does all three. The stages exist so that the stable
-workflow can sign `ghostty.exe` between `stage` and `pack`, and the
+workflow can sign `ghostwin.exe` between `stage` and `pack`, and the
 installer between `pack` and `manifest` (phase 3). Hashes are always taken
 from the final files.
 
 A release publishes four files:
 
-- `ghostty-windows-x64-<AssetVersion>.zip`
-- `ghostty-windows-x64-<AssetVersion>-setup.exe` (from phase 2)
+- `ghostwin-x64-<AssetVersion>.zip`
+- `ghostwin-x64-<AssetVersion>-setup.exe` (from phase 2)
 - `SHA256SUMS.txt`
 - `update.json`
 
@@ -204,7 +205,7 @@ Every release carries `update.json`. It is the only file the updater reads.
   "version": "1.4.1-tip.49+51f30742d",
   "commit": "<40 hex digits>",
   "published_at": "2026-12-14T09:30:00Z",
-  "notes_url": "https://github.com/shiweis/ghostty-windows/releases/tag/tip",
+  "notes_url": "https://github.com/shiweis/ghostwin/releases/tag/tip",
   "assets": {
     "zip": { "url": "<download URL>", "sha256": "<hex>", "size": 19110712 },
     "installer": {
@@ -224,8 +225,8 @@ release download URLs instead of the REST API, which allows an address only
 60 unauthenticated requests an hour. A test on 2026-12-14 showed that
 download URLs do not use that allowance; GitHub does not document this.
 
-- stable: `https://github.com/shiweis/ghostty-windows/releases/latest/download/update.json`
-- tip: `https://github.com/shiweis/ghostty-windows/releases/download/tip/update.json`
+- stable: `https://github.com/shiweis/ghostwin/releases/latest/download/update.json`
+- tip: `https://github.com/shiweis/ghostwin/releases/download/tip/update.json`
 
 Versions up to 1.4.0 keep working: they read
 `api.github.com/.../releases/latest`, which skips pre-releases and still
@@ -279,7 +280,7 @@ or when `windows-promote.yml` starts it on a tag (see below).
    the `windows-package` artifact. From phase 3 it also uploads the staged
    files, so that signing can sit between staging and packing.
 3. With signing off, use the packaged files as they are. With signing on
-   (phase 3), sign the staged `ghostty.exe`, run `pack`, sign the installer
+   (phase 3), sign the staged `ghostwin.exe`, run `pack`, sign the installer
    and run `manifest`. Either way, nothing is compiled a second time.
 4. Attest the final files.
 5. Create a **draft** release. The notes are the tag's `CHANGELOG.md`
@@ -321,7 +322,7 @@ Both workflows record a build provenance attestation for each published
 file with `actions/attest`. Users can check a download with:
 
 ```bash
-gh attestation verify <file> -R shiweis/ghostty-windows
+gh attestation verify <file> -R shiweis/ghostwin
 ```
 
 ## 3. Installer
@@ -335,8 +336,8 @@ can drive it silently. CI compiles it with the Inno Setup on the
 ### Installed layout
 
 ```
-%LOCALAPPDATA%\Programs\Ghostty\
-  ghostty.exe                 stable path: shortcuts, PATH, pins
+%LOCALAPPDATA%\Programs\GhostWin\
+  ghostwin.exe                stable path: shortcuts, PATH, pins
   unins000.exe, unins000.dat  Inno Setup uninstaller
   app-<version>\
     conpty.dll
@@ -344,7 +345,7 @@ can drive it silently. CI compiles it with the Inno Setup on the
     share\                    themes, shell integration, terminfo, licenses
 ```
 
-`ghostty.exe` looks for its console runtime and resources in
+`ghostwin.exe` looks for its console runtime and resources in
 `app-<its own version>\` beside itself first, then beside itself. The second
 location is today's portable layout, which the ZIP keeps. Two places change:
 
@@ -353,20 +354,20 @@ location is today's portable layout, which the ZIP keeps. Two places change:
 - `src/os/resourcesdir.zig`: the Windows sentinel search adds
   `app-<version>\share\terminfo\ghostty.terminfo`.
 
-### Updating while Ghostty runs
+### Updating while GhostWin runs
 
 Windows cannot overwrite a running executable but can rename it. The
 installer uses that, in this order:
 
 1. Write the complete `app-<new version>\` directory.
-2. Rename the existing `ghostty.exe` to `ghostty-<old version>.old.exe`.
-3. Write the new `ghostty.exe`.
+2. Rename the existing `ghostwin.exe` to `ghostwin-<old version>.old.exe`.
+3. Write the new `ghostwin.exe`.
 4. Remove each older `app-*` directory and `.old.exe` file that is no
    longer in use. Renaming a directory fails while a file in it is open,
    which is the in-use test; whatever is still in use is left for the next
    run.
 
-A running Ghostty keeps its executable image and its own `app-<version>\`,
+A running GhostWin keeps its executable image and its own `app-<version>\`,
 so open sessions and any new tabs in that process keep a matching console
 runtime and resources. The next start uses the new version. If the
 installer fails before step 3, the old version is untouched.
@@ -383,16 +384,16 @@ silent run aborts with exit code 5, which the updater reports as a failure.
 
 ### Installer options
 
-| Option                          | Default |
-| ------------------------------- | ------- |
-| Start menu shortcut             | always  |
-| Add Ghostty to `PATH` (user)    | on      |
-| "Open Ghostty here" for folders | on      |
-| Desktop shortcut                | off     |
+| Option                           | Default |
+| -------------------------------- | ------- |
+| Start menu shortcut              | always  |
+| Add GhostWin to `PATH` (user)    | on      |
+| "Open GhostWin here" for folders | on      |
+| Desktop shortcut                 | off     |
 
-"Open Ghostty here" registers under `HKCU\Software\Classes\Directory` and
+"Open GhostWin here" registers under `HKCU\Software\Classes\Directory` and
 `Directory\Background` and runs
-`ghostty.exe --working-directory="%V"`. An update keeps the choices made at
+`ghostwin.exe --working-directory="%V"`. An update keeps the choices made at
 first install.
 
 The uninstall entry shows the full version string. The `AppId` is a GUID
@@ -401,13 +402,13 @@ the install.
 
 ### Uninstall
 
-The uninstaller refuses to run while Ghostty is running and says so. It
+The uninstaller refuses to run while GhostWin is running and says so. It
 removes the install directory, shortcuts, `PATH` entry and registry keys.
 It leaves `%LOCALAPPDATA%\ghostty` (configuration and state) in place.
 
 ## 4. Code signing
 
-Stable releases are signed: `ghostty.exe` first, then the installer built
+Stable releases are signed: `ghostwin.exe` first, then the installer built
 around it. Tip builds are not signed, because the signing service has a
 person approve every request.
 
@@ -427,7 +428,7 @@ is free and signs from GitHub Actions. Its terms, read on 2026-12-14, mean:
 - Every account with access needs multi-factor authentication, on SignPath
   and on GitHub.
 - Each signing request is approved by hand. A stable release has two: one
-  for `ghostty.exe` and one for the installer.
+  for `ghostwin.exe` and one for the installer.
 - The build must run on GitHub-hosted runners and hand over the unsigned
   files as workflow artifacts. Phase 1 already works that way.
 
@@ -473,14 +474,14 @@ The `check_for_updates` action still forces a check in every mode.
 
 ### Install kinds
 
-The updater acts according to how Ghostty was installed, decided at
+The updater acts according to how GhostWin was installed, decided at
 startup:
 
-| Kind      | Detected by                                   | On a newer version                                          |
-| --------- | --------------------------------------------- | ----------------------------------------------------------- |
-| installed | `app-<version>\` exists beside `ghostty.exe`  | Offer or perform the install                                |
-| managed   | a `package-manager` file beside `ghostty.exe` | Notify and name the manager's update command                |
-| portable  | neither                                       | Notify; clicking opens the release page (today's behaviour) |
+| Kind      | Detected by                                    | On a newer version                                          |
+| --------- | ---------------------------------------------- | ----------------------------------------------------------- |
+| installed | `app-<version>\` exists beside `ghostwin.exe`  | Offer or perform the install                                |
+| managed   | a `package-manager` file beside `ghostwin.exe` | Notify and name the manager's update command                |
+| portable  | neither                                        | Notify; clicking opens the release page (today's behaviour) |
 
 `package-manager` is a one-word text file that a package manager's manifest
 writes. Scoop writes `scoop`. A winget install uses the installer, so it is
@@ -489,9 +490,9 @@ after an in-app update.
 
 ### Flow
 
-1. At startup and every 24 hours while Ghostty runs, fetch the channel's
+1. At startup and every 24 hours while GhostWin runs, fetch the channel's
    `update.json`. The existing limit of one check an hour across all
-   Ghostty processes stays.
+   GhostWin processes stays.
 2. Stop unless its version is newer than the running version by
    semantic-version precedence. The updater never installs an older or
    equal version.
@@ -502,23 +503,23 @@ after an in-app update.
 5. Verify it (below).
 6. Run it with
    `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=<file>`.
-7. On exit code 0, show "Ghostty <version> is installed and will be used the
-   next time Ghostty starts", and delete the download.
+7. On exit code 0, show "GhostWin <version> is installed and will be used the
+   next time GhostWin starts", and delete the download.
 
 ### Verification
 
 The updater installs a download only if all of these hold:
 
 - The manifest's asset URL starts with
-  `https://github.com/shiweis/ghostty-windows/releases/download/`.
+  `https://github.com/shiweis/ghostwin/releases/download/`.
 - The file's size and SHA-256 match the manifest.
-- On the stable channel, if the running `ghostty.exe` has a valid
+- On the stable channel, if the running `ghostwin.exe` has a valid
   Authenticode signature, the installer has a valid signature from the same
   subject. A signed stable build therefore never replaces itself with an
   unsigned one. Tip builds are unsigned, so the tip channel relies on the
   first two checks.
 
-Steps 4 to 7 run under a named mutex. A second Ghostty process that finds
+Steps 4 to 7 run under a named mutex. A second GhostWin process that finds
 it held skips its own download, so two processes never run the installer at
 once.
 
@@ -547,18 +548,22 @@ keeps its existing privacy statement.
 
 Listings are stable-only.
 
-- **winget:** `shiweis.GhosttyForWindows`, moniker `ghostty-windows`, using
-  the installer (`InstallerType: inno`, `Scope: user`) instead of the
-  draft's portable ZIP. That removes the draft's open question about
-  `conpty.dll` and symbolic links. winget supplies Inno Setup's silent
+**Open, for the maintainer to decide:** the winget package identifier and
+moniker, and the Scoop package name. The first design named them after Ghostty
+for Windows, which no longer applies. They have to be chosen before anything
+is submitted, because users and the package managers refer to them from then
+on.
+
+- **winget:** uses the installer (`InstallerType: inno`, `Scope: user`)
+  instead of the draft's portable ZIP. That removes the draft's open question
+  about `conpty.dll` and symbolic links. winget supplies Inno Setup's silent
   switches itself. The first version is a hand-made pull request to
   `microsoft/winget-pkgs`, which asks the submitter to sign Microsoft's
   contributor agreement. After that, a job in `windows-release.yml` runs
   `wingetcreate update --submit` when a release is published. It needs a
   GitHub token in a repository secret, which the maintainer creates.
-- **Scoop:** package `ghostty-windows`, from the ZIP, proposed directly to
-  the Extras bucket. Extras asks for 100 stars or 50 forks, and the
-  repository has 101 stars. The manifest sets `checkver` to the regex
+- **Scoop:** uses the ZIP and is proposed directly to the Extras bucket.
+  Extras asks for 100 stars or 50 forks, and the repository has 101 stars. The manifest sets `checkver` to the regex
   `win-v([\d.]+)`, because Scoop's default does not match the tag prefix;
   the bucket's automation then follows new releases. The manifest also
   writes the `package-manager` file. If Extras declines, the same manifest
@@ -589,17 +594,17 @@ input.
 | 1     | `std.SemanticVersion` orders `tip.9` before `tip.10`, and any tip before the next stable (unit test)            |
 | 1     | `test_package.ps1`: ZIP entry separators, `update.json` fields, `SHA256SUMS.txt` matches the files              |
 | 1     | Changelog section extraction for release notes                                                                  |
-| 2     | Silent install to a temporary directory, layout check, `ghostty.exe +version` runs                              |
-| 2     | Install a second version over the first while a suspended `ghostty.exe` process holds the old files             |
+| 2     | Silent install to a temporary directory, layout check, `ghostwin.exe +version` runs                             |
+| 2     | Install a second version over the first while a suspended `ghostwin.exe` process holds the old files            |
 | 2     | Unit tests for the versioned-directory lookup in `Conpty.zig` and `resourcesdir.zig`                            |
 | 2     | Uninstall removes files, `PATH` entry and registry keys, and keeps `%LOCALAPPDATA%\ghostty`                     |
-| 3     | Release workflow fails if signing is on and `ghostty.exe` or the installer lacks a valid signature              |
+| 3     | Release workflow fails if signing is on and `ghostwin.exe` or the installer lacks a valid signature             |
 | 4     | Unit tests: manifest parsing, version comparison, install kind, URL prefix, size and hash check                 |
 | 4     | End-to-end against a local manifest and a fixture installer, using a URL override that only Debug builds honour |
 | 5     | `winget validate` on the manifest and Scoop's manifest checks                                                   |
 
 The second phase 2 test creates the process with `CREATE_SUSPENDED`. That
-maps the executable exactly as a running Ghostty does and needs no window,
+maps the executable exactly as a running GhostWin does and needs no window,
 so it runs on hosted runners.
 
 ## Files changed
@@ -622,7 +627,7 @@ so it runs on hosted runners.
 - **Renaming a running executable inside Inno Setup.** The rename is done
   in the script's code section before files are copied. If that proves
   unreliable, the fallback is to stage the download and run the installer
-  the next time Ghostty starts with no other instance running. The phase 2
+  the next time GhostWin starts with no other instance running. The phase 2
   plan proves the rename first.
 - **Signing approval.** SignPath Foundation may decline or take weeks.
   Nothing else waits on it; section 4 lists the paid alternatives.

@@ -1,9 +1,112 @@
 # Windows Feature Roadmap
 
-Close the Windows UI and distribution gaps while keeping the shared terminal
-core aligned with upstream. Deliver tab overview, inspector, and installers
-before the larger session-lifetime changes needed for undo and redo. Keep
-security restrictions until a tested replacement is available.
+Close the remaining Windows UI and distribution gaps while keeping the shared
+terminal core aligned with upstream. The tab overview and the inspector have
+shipped. Finish distribution before the larger session-lifetime changes needed
+for undo and redo. Keep security restrictions until a tested replacement is
+available.
+
+The remaining work comes first. None of it has a release date. The
+[1.4 release audit](#14-release-audit) records what was verified for 1.4.0.
+
+## Distribution
+
+Status: phase 1 is done. Phases 2 to 5 are planned and nothing from them is
+available yet. The portable ZIP is the only package.
+
+The [distribution design](docs/superpowers/specs/2026-12-14-windows-distribution-design.md)
+describes each phase. The updater and the package-manager listings need the
+installer. Signing needs only phase 1.
+
+- [x] **Phase 1: release channels.** CI builds the rolling `tip` pre-release
+  from `main` and the stable releases, with checksums, an update manifest and
+  a build attestation. See [Releases](DEVELOPMENT.md#releases).
+- [ ] **Phase 2: per-user installer.** An Inno Setup installer that needs no
+  administrator rights, alongside the portable ZIP. Updating must not close a
+  running session, and uninstalling must keep the user's configuration.
+- [ ] **Phase 3: code signing.** Sign the executable and the installer of
+  stable releases. Tip builds stay unsigned. The signing service has to accept
+  the project first.
+- [ ] **Phase 4: updater.** Follow the stable or tip channel, and download,
+  verify and install an update for an installed copy. Checking and notifying
+  stays the default.
+- [ ] **Phase 5: winget and Scoop.** List stable releases on both and keep the
+  listings current from CI. The package identifiers are not chosen yet.
+
+MSI, MSIX and Microsoft Store packages are not planned.
+
+## Screen reader access
+
+Status: planned, tracked in
+[#70](https://github.com/shiweis/ghostwin/issues/70).
+
+The macOS and GTK applications expose the terminal text to assistive
+technologies. The Win32 panes do not, and opt out of MSAA to avoid a focus
+deadlock.
+
+- Expose each pane through UI Automation with its visible text, caret
+  position, line and word navigation, and bounding rectangles.
+- Limit change events to the text that changed, and announce focus changes
+  between panes, tabs and windows.
+- Verify with a client in a separate process, at 100% and 150% scaling, that
+  the text is readable and that moving focus between panes does not hang.
+
+## Undo and redo
+
+Status: planned.
+
+- Add a Windows undo stack for creating and closing windows, tabs, and splits.
+- Retain closed sessions for the configured `undo-timeout`, with bounded
+  resources and explicit expiry/shutdown cleanup.
+- Preserve live processes and split layouts during that grace period.
+  Recreating a dead process is not equivalent to restoring its session.
+- Keep shell-command and terminal-application undo separate; this feature
+  must not claim to undo commands already executed.
+
+## Live tab thumbnails
+
+Status: planned. The tab overview shows a searchable list of titles.
+
+- Add live thumbnails to the title list. Verify previews after tab reorder,
+  detach and closure, including at different monitor DPIs.
+
+## Restricted file links
+
+Status: security design required.
+
+- Design confirmed local-document opening through an explicit viewer before
+  considering broader path or `file:` URL support.
+- Validate the final target, including shortcuts, reparse points, device and
+  network paths, alternate data streams, and replacement races.
+- Keep arbitrary shell dispatch blocked; extension checks alone are not a
+  safe file classification policy.
+- Add adversarial regression coverage before relaxing the current policy.
+
+## Platform constraints
+
+- `secure_input`: do not add a normal-window toggle that promises macOS-style
+  keyboard protection. A separate protected input desktop would require its
+  own threat model and user-experience design.
+- CSI 8 t resizing is already opt-in. Test supported ConPTY versions and
+  investigate upstream improvements, but do not promise delivery of requests
+  ConPTY consumes before Ghostty receives them.
+- Upstream session undo and redo exist only in the macOS application, so the
+  Windows version needs its own design. CLI window-control IPC and the
+  on-screen keyboard action are GTK-specific.
+
+## Completion requirements
+
+A checked parity item should point to a passing Windows test or a recorded
+end-to-end result for its acceptance checks. On each upstream sync, review
+changes to shared actions, config options and the GTK/macOS handlers. Trace
+each applicable behavior through its Win32 entry point and add any uncovered
+work here. Record the tested commit and remaining platform limits in the
+compatibility table before declaring release parity.
+
+An item is complete when its behavior is implemented, focused regression
+tests pass, Windows debug and stripped release builds pass, and the README
+and changelog describe its actual limits. Never run desktop-global input
+tests on a shared working desktop. See [Testing](DEVELOPMENT.md#testing).
 
 ## 1.4 release audit
 
@@ -12,7 +115,7 @@ feature checks below. Its release baseline is upstream `v1.4.0`
 (`83fb95624`). Merge `2d858569a` includes the 456 subsequent upstream
 commits through `167acf0c4`. The
 [compatibility table](README.md#ghostty-14-compatibility) describes the
-supported behavior and the platform-specific work in later phases.
+supported behavior.
 
 ### Candidate verification
 
@@ -179,8 +282,18 @@ supported behavior and the platform-specific work in later phases.
   search pane titles and working directories across windows and preserve
   the target identity when another pane closes.
   [Native palette tests](src/apprt/win32/Surface.zig)
-- [x] **Inspector.** The native inspector renders shared terminal state,
-  captures key and PTY events, and supports reopening and surface closure.
+- [x] **Tab overview.** A native, searchable list shows the current window's
+  tabs, with Unicode titles, keyboard navigation, switching and whole-tab
+  closing. Close confirmation covers every split in a selected tab. Actions
+  stay on the right tab across reordering and child exits, and a background
+  exit refreshes the list without taking focus from the search field. Native
+  tests cover filtering, selection, lifecycle and DPI behavior.
+  [Native overview tests](src/apprt/win32/TabOverview.zig)
+- [x] **Inspector.** The shared Dear ImGui inspector runs in an owned Win32
+  window. Hidden native-window tests rendered terminal data, captured PTY and
+  keyboard events, handled 144 DPI and restored the previously current WGL
+  context. They also cover reopening the inspector and closing the terminal
+  during export.
   [Native WGL and lifetime tests](src/apprt/win32/Inspector.zig)
 
 ### Changes since the release baseline
@@ -197,99 +310,14 @@ supported behavior and the platform-specific work in later phases.
   verified that clearing it preserves the terminal background.
   [Native tab-color tests](src/apprt/win32/Window.zig)
 
+## Since 1.4.0
+
+Completed on `main` after the 1.4.0 release. The
+[changelog](CHANGELOG.md) has the full list, and
+[Syncing with upstream](DEVELOPMENT.md#syncing-with-upstream) names the latest
+merged upstream commit.
+
 - [x] **Tab focus after closing.** `window-close-tab-focus` selects the right
   or left neighbor when the selected tab closes, and the only neighbor at
   either end. Closing another tab keeps the selection.
   [Native window tests](src/apprt/win32/Window.zig)
-- [ ] **Screen reader access.** The macOS and GTK applications expose the
-  terminal text to assistive technologies. The Win32 panes do not, and opt out
-  of MSAA to avoid a focus deadlock. Tracked in
-  [#70](https://github.com/shiweis/ghostwin/issues/70).
-
-Live tab thumbnails, MSI/MSIX installers and Windows session undo/redo have
-their own phases below. Upstream session undo/redo is macOS-specific. CLI
-window-control IPC and the on-screen keyboard action are GTK-specific.
-
-## Phase 1 Tab overview
-
-Status: title-list overview implemented and locally verified. Live thumbnails
-remain planned.
-
-- A native, searchable list shows the current window's tabs, including
-  Unicode titles, keyboard navigation, switching, and whole-tab closing.
-- `toggle_tab_overview` and the command palette open the overview.
-- Close confirmation covers every split in a selected tab. Surface identities
-  keep actions safe across tab reordering and child exits; background exits
-  refresh the list without taking focus away from search.
-- Native tests cover filtering, selection, lifecycle, and DPI behavior.
-  End-to-end automation targets only test-owned window handles and checks
-  session shutdown and final-window exit.
-- [ ] Add live thumbnails to the title list. Verify previews after tab
-  reorder, detach and closure, including at different monitor DPIs.
-
-## Phase 2 Inspector
-
-The shared Dear ImGui inspector runs in an owned Win32 window. Hidden
-native-window tests rendered terminal data, captured PTY and keyboard
-events, handled 144 DPI, and restored the previously current WGL context.
-Closing the terminal during export and reopening the inspector are both
-covered. [Inspector tests](src/apprt/win32/Inspector.zig)
-
-## Phase 3 Installers
-
-Status: planned.
-
-- Add MSI and MSIX packaging alongside the portable ZIP.
-- Keep the executable and resource tree together; verify configuration paths
-  and launching PowerShell, cmd.exe, and WSL from an installed app.
-- Test clean installation, upgrade, repair where supported, and uninstall
-  without deleting user configuration.
-- Establish publisher identity and signing for MSIX distribution. Release
-  publishing and production signing remain maintainer operations.
-
-## Phase 4 Undo and redo
-
-Status: planned.
-
-- Add a Windows undo stack for creating and closing windows, tabs, and splits.
-- Retain closed sessions for the configured `undo-timeout`, with bounded
-  resources and explicit expiry/shutdown cleanup.
-- Preserve live processes and split layouts during that grace period.
-  Recreating a dead process is not equivalent to restoring its session.
-- Keep shell-command and terminal-application undo separate; this feature
-  must not claim to undo commands already executed.
-
-## Phase 5 Restricted file links
-
-Status: security design required.
-
-- Design confirmed local-document opening through an explicit viewer before
-  considering broader path or `file:` URL support.
-- Validate the final target, including shortcuts, reparse points, device and
-  network paths, alternate data streams, and replacement races.
-- Keep arbitrary shell dispatch blocked; extension checks alone are not a
-  safe file classification policy.
-- Add adversarial regression coverage before relaxing the current policy.
-
-## Platform constraints
-
-- `secure_input`: do not add a normal-window toggle that promises macOS-style
-  keyboard protection. A separate protected input desktop would require its
-  own threat model and user-experience design.
-- CSI 8 t resizing is already opt-in. Test supported ConPTY versions and
-  investigate upstream improvements, but do not promise delivery of requests
-  ConPTY consumes before Ghostty receives them.
-
-## Completion requirements
-
-A checked parity item should point to a passing Windows test or a recorded
-end-to-end result for its acceptance checks. On each upstream sync, review
-changes to shared actions, config options and the GTK/macOS handlers. Trace
-each applicable behavior through its Win32 entry point and add any uncovered
-work here. Record the tested commit and remaining platform limits in the
-compatibility table before declaring release parity.
-
-A phase is complete when its behavior is implemented, focused regression
-tests pass, Windows debug and stripped release builds pass, and the README
-and changelog describe its actual limits. Never run desktop-global input
-tests on a shared working desktop. See [Testing](DEVELOPMENT.md#testing).
