@@ -1285,3 +1285,11 @@ git commit -m "Document the installer"
 - [ ] Open a pull request. Its CI builds a `dev` package with an installer. Download that artifact and check `update.json` and `SHA256SUMS.txt` against the files.
 - [ ] After the merge, check the first tip with an installer: both files, the hashes and the attestation. Install it on a real desktop, open a folder and a drive root (`C:\`) with "Open GhostWin here", and install the next tip while a session runs.
 - [ ] Check the time of the CI `release` job. The installer tests add about three minutes.
+
+---
+
+## Changes during execution
+
+- **Task 1:** `src/os/main.zig` now names `resourcesdir.zig` in its test block. Without that its test was never compiled.
+- **Task 2:** the `-Live` session runs with `--shell-integration=none`. The PowerShell integration puts its own `-Command` before the arguments of a configured `powershell.exe -File <script>`, so the script never ran. That bug is older than the installer and has its own issue.
+- **Task 3:** `.gitignore` covers a locally built `*-setup.exe`.

@@ -112,7 +112,16 @@ A file for [guiding coding agents](https://agents.md/).
   `share/terminfo/ghostty.terminfo` is the resource-directory sentinel;
   omitting it causes bundled themes and shell integration discovery to fail.
 - The package script produces
-  `dist/windows/ghostwin-x64-<version>.zip`.
+  `dist/windows/ghostwin-x64-<version>.zip` and, when Inno Setup 6 is
+  installed or `GHOSTWIN_ISCC` names its `ISCC.exe`,
+  `ghostwin-x64-<version>-setup.exe`.
+- Never change the `AppGuid` in `dist/windows/installer/ghostwin.iss`: updates
+  and the uninstall entry find an installation by it.
+- An installer run must not close or damage a running GhostWin. Remove old
+  `app-<version>\` directories only after every `ghostwin-*.old.exe` could be
+  deleted; Windows lets the directory of a running version be renamed and
+  emptied. After changing the installer, run `test/win32/test_installer.ps1`
+  under both PowerShell engines.
 - Windows release tags use `win-vX.Y.Z` so they do not collide with upstream
   `vX.Y.Z` tags. Local release packaging (`package.sh --release`) must run on the
   exact release tag so the binary and ZIP obtain the intended semantic
