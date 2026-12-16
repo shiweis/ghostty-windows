@@ -19,7 +19,7 @@ description: "GhostWin brings the Ghostty terminal to Windows 10 and 11 as a nat
 
 <figure class="shot">
 <img src="/assets/screenshot.png" width="{{screenshot_width}}" height="{{screenshot_height}}" alt="{{screenshot_alt}}" fetchpriority="high">
-<figcaption>Tabs for WSL, PowerShell 7 and Command Prompt with three split panes. The picture predates the rename, so it still shows the old window icon and <code>{{former_exe}}</code>.</figcaption>
+<figcaption>Tabs for WSL, PowerShell 7 and Command Prompt with three split panes.</figcaption>
 </figure>
 
 ## Looking for Ghostty for Windows?

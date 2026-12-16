@@ -112,7 +112,8 @@ only when the repository variable `SITE_DEPLOY` is `true`:
    record. The zone must not already have a record for that name.
 
 5. Redirect `www.ghostwin.dev` to `https://ghostwin.dev` with a proxied DNS
-   record for `www` and a redirect rule in the zone.
+   record for `www` and a redirect rule in the zone, and turn on **Always Use
+   HTTPS** under SSL/TLS, Edge Certificates, so `http://` addresses redirect.
 6. Set the repository's homepage to `https://ghostwin.dev`.
 7. Add `ghostwin.dev` as a domain property in Google Search Console and Bing
    Webmaster Tools, verify it with the DNS record they give, and submit
