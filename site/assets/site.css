@@ -303,6 +303,11 @@ blockquote > :last-child {
   border: 1px solid var(--line);
 }
 
+/* An ISO date would otherwise break at its hyphens in a narrow column. */
+.date {
+  white-space: nowrap;
+}
+
 table {
   width: 100%;
   border-collapse: collapse;
