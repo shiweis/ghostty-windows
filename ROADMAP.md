@@ -11,8 +11,8 @@ The remaining work comes first. None of it has a release date. The
 
 ## Distribution
 
-Status: phase 1 is done. Phases 2 to 5 are planned and nothing from them is
-available yet. The portable ZIP is the only package.
+Status: phases 1 and 2 are done. Phases 3 to 5 are planned and nothing from
+them is available yet.
 
 The [distribution design](docs/superpowers/specs/2026-12-14-windows-distribution-design.md)
 describes each phase. The updater and the package-manager listings need the
@@ -21,9 +21,11 @@ installer. Signing needs only phase 1.
 - [x] **Phase 1: release channels.** CI builds the rolling `tip` pre-release
   from `main` and the stable releases, with checksums, an update manifest and
   a build attestation. See [Releases](DEVELOPMENT.md#releases).
-- [ ] **Phase 2: per-user installer.** An Inno Setup installer that needs no
-  administrator rights, alongside the portable ZIP. Updating must not close a
-  running session, and uninstalling must keep the user's configuration.
+- [x] **Phase 2: per-user installer.** An Inno Setup installer that needs no
+  administrator rights, alongside the portable ZIP. Updating does not close a
+  running session, and uninstalling keeps the user's configuration. Tip builds
+  have it now, and stable releases after 1.4.1. See
+  [Installer](DEVELOPMENT.md#installer).
 - [ ] **Phase 3: code signing.** Sign the executable and the installer of
   stable releases. Tip builds stay unsigned. The signing service has to accept
   the project first.

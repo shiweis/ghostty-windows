@@ -14,7 +14,7 @@ description: "GhostWin brings the Ghostty terminal to Windows 10 and 11 as a nat
 <p class="lede">{{name}} brings the Ghostty terminal to Windows 10 and Windows 11: a native, GPU-accelerated <code>{{exe}}</code> with tabs, split panes and a drop-down quick terminal. No WSL, Cygwin or compatibility layer required.</p>
 <p class="port">An unofficial Windows port of <a href="{{upstream_url}}">Ghostty</a>. Formerly {{former_name}}. Not affiliated with the Ghostty project.</p>
 <p class="actions"><a class="button" href="/download/">Download for Windows</a> <a class="button quiet" href="{{repo_url}}">Source on GitHub</a></p>
-<p class="meta">Latest release {{latest_version}} ({{latest_date}}) · portable x64 ZIP · MIT license</p>
+<p class="meta">Latest release {{latest_version}} ({{latest_date}}) · 64-bit Windows 10 and 11 · MIT license</p>
 </div>
 
 <figure class="shot">
@@ -67,9 +67,10 @@ to be what such an application would be, and nothing more.
 
 ## Start in three steps
 
-1. [Download](/download/) the portable ZIP from the latest GitHub release.
-2. Extract it to any folder, for example `%LOCALAPPDATA%\Programs\{{name}}`.
-3. Run `{{exe}}`.
+1. [Download](/download/) {{name}} from GitHub: the installer, which releases
+   after {{first_setup_after}} have, or the portable ZIP.
+2. Run the installer, or extract the ZIP to any folder.
+3. Start {{name}} from the Start menu, or run `{{exe}}`.
 
 {{name}} needs 64-bit (x64) Windows 10 or Windows 11 and a graphics driver
 with OpenGL 4.3 or later. It opens `cmd.exe` until you
@@ -109,7 +110,8 @@ today:
 - The tab overview is a searchable list of titles. Live thumbnails are planned.
 - Secure keyboard entry is a macOS feature and has no Windows counterpart.
 - Screen readers cannot read the terminal text yet.
-- There is one portable ZIP. A per-user installer is planned.
+- Releases are not code-signed yet, so Windows may show a warning before the
+  first start.
 - The update check only notifies. It never downloads or installs anything.
 - ConPTY sits between the shell and the terminal and can consume some escape
   sequences before they reach {{name}}.

@@ -178,7 +178,7 @@ To debug a release build with stderr visible, add `-Dwindows-console=true`
 — it links against `/SUBSYSTEM:CONSOLE` instead of the default Windows
 GUI subsystem so the process gets a console attached.
 
-### Portable packaging
+### Packaging
 
 From WSL with Zig 0.17.1 and Windows interop available:
 
@@ -199,8 +199,10 @@ reject incomplete resources and validate the portable layout.
 
 The ZIP is written to `dist/windows/ghostwin-x64-<version>.zip`, with
 `SHA256SUMS.txt` and `update.json` beside it. `package.sh` builds and then
-calls `dist/windows/package.ps1`, the script CI runs.
-Extract it anywhere, keeping `ghostwin.exe`, `conpty.dll`, and `OpenConsole.exe`
+calls `dist/windows/package.ps1`, the script CI runs. With Inno Setup 6
+installed it also writes `ghostwin-x64-<version>-setup.exe` (see
+[Installer](#installer)).
+Extract the ZIP anywhere, keeping `ghostwin.exe`, `conpty.dll`, and `OpenConsole.exe`
 together beside the bundled `share/` tree. The pinned Microsoft ConPTY backend
 is downloaded automatically when building the Windows app; its MIT license is
 included under `share/licenses/conpty/`.
@@ -208,6 +210,43 @@ included under `share/licenses/conpty/`.
 and automatic shell integration depend on that layout. Packaging does not
 install files under `%LOCALAPPDATA%`; that directory is used for configuration.
 Publishing is described under [Releases](#releases).
+
+### Installer
+
+`dist/windows/installer/ghostwin.iss` describes a per-user installer built
+with [Inno Setup](https://jrsoftware.org/isinfo.php) 6. `build-installer.ps1`
+beside it finds `ISCC.exe` in Inno Setup's usual directories, or where the
+environment variable `GHOSTWIN_ISCC` says. CI uses the Inno Setup of the runner
+image, 6.7.1 on 2026-12-17, and refuses to publish without an installer.
+
+```
+%LOCALAPPDATA%\Programs\GhostWin\
+  ghostwin.exe          stable path for shortcuts, PATH and taskbar pins
+  unins000.exe, .dat    the uninstaller
+  app-<version>\        conpty.dll, OpenConsole.exe, share\ and LICENSE
+```
+
+`ghostwin.exe` looks for its console runtime (`src/os/Conpty.zig`) and
+resources (`src/os/resourcesdir.zig`) in `app-<its own version>\` first, then
+beside itself, which is the portable layout.
+
+An update must not close a session. Windows cannot overwrite a running
+executable but can rename it, so Setup writes the new `app-<version>\`, renames
+the old `ghostwin.exe` to `ghostwin-<n>.old.exe` and writes the new one. A
+failed update puts the old executable back. Old versions are removed only once
+every `.old.exe` could be deleted, which Windows refuses while one runs. Do not
+test for use by renaming the version directory: Windows allows that while its
+programs run, and then lets its other files be deleted.
+
+Shortcuts, `PATH` and the folder menu are written by the script's code after
+Setup can no longer roll back. From `[Icons]` and `[Registry]`, a failed update
+would delete the old version's entries.
+
+Test it with `test/win32/test_installer.ps1` after a release build, under
+`powershell.exe` and `pwsh.exe`. It installs a test edition with its own
+identity, shortcut name and registry keys in `%TEMP%`, so it is safe beside a
+real GhostWin. `-Live` adds an update under a real GhostWin window; it needs a
+desktop and sends no input.
 
 ## Releases
 
@@ -291,8 +330,8 @@ change.
    fields in `dist/windows/ghostty.rc`, commits that to `main`, tags the
    commit and starts the Windows Release workflow on the tag.
 3. Windows Release checks the tag and the changelog section, runs Windows CI
-   on the tag and publishes the release with the ZIP, `SHA256SUMS.txt` and
-   `update.json`. With **draft** ticked it stops at a draft: read it and
+   on the tag and publishes the release with the installer, the ZIP,
+   `SHA256SUMS.txt` and `update.json`. With **draft** ticked it stops at a draft: read it and
    publish it. Until then no user sees it.
 4. Publishing the release, either way, deploys <https://ghostwin.dev> again
    so that it names the new version.

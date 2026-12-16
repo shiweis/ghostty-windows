@@ -62,14 +62,15 @@ Ghostty. The source is on [GitHub]({{repo_url}}).
 
 ## How do I install it?
 
-[Download the ZIP](/download/), extract it to any folder and run `{{exe}}`.
-There is no installer. Keep the files of the ZIP together.
+[Download](/download/) the installer and run it. It needs no administrator
+rights. Or download the portable ZIP, extract it to any folder, keep its files
+together and run `{{exe}}`. Releases up to {{first_setup_after}} have only the
+ZIP.
 
 ## Can I install it with winget, Scoop or an MSI?
 
-No. The portable ZIP is the only distribution for now. A per-user installer is
-planned, with winget and Scoop listings after it. An MSI package is not
-planned.
+Not yet. winget and Scoop listings are planned. An MSI package is not. Until
+then, use the [installer or the portable ZIP](/download/).
 
 ## Where is the configuration file?
 
@@ -97,8 +98,8 @@ file, reload, and press [[Ctrl]] with the backtick key from any application.
 ## How do I update {{name}}?
 
 {{name}} shows a notification when a newer release exists. It never
-downloads or installs an update itself. Download the new ZIP and replace the
-old folder with its contents. [More about updates](/download/#updates).
+downloads or installs an update itself. Run the new installer, or download the
+new ZIP and replace the old folder with its contents. [More about updates](/download/#updates).
 
 ## Why does it not start in a virtual machine or a remote session?
 
@@ -108,8 +109,8 @@ enough. Enable GPU acceleration or install the vendor's graphics driver.
 
 ## What is missing compared to Ghostty on macOS and Linux?
 
-The `undo` and `redo` actions, screen reader access to the terminal text, live
-thumbnails in the tab overview, and an installer. Secure keyboard entry is a
+The `undo` and `redo` actions, screen reader access to the terminal text, and
+live thumbnails in the tab overview. Secure keyboard entry is a
 macOS feature. The [home page](/#what-differs-from-ghostty-on-macos-and-linux)
 lists the differences and the roadmap tracks them.
 

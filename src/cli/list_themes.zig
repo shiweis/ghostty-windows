@@ -93,7 +93,8 @@ const ThemeListElement = struct {
 /// `zig-out/share/ghostty/themes` directory.
 ///
 /// You can also set the `GHOSTTY_RESOURCES_DIR` environment variable to point
-/// to the resources directory.
+/// to the resources directory. GhostWin ignores it when it was installed with
+/// its installer.
 ///
 /// Flags:
 ///

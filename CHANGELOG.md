@@ -6,6 +6,15 @@ includes the underlying upstream commit when known.
 
 ## Unreleased
 
+### Installer
+
+- Install GhostWin with `ghostwin-x64-<version>-setup.exe`. It installs for
+  the current user without administrator rights, and adds a Start menu entry,
+  a `PATH` entry and "Open GhostWin here" in the folder menu of File Explorer.
+  The portable ZIP stays available.
+- Update by running a newer installer. Open sessions keep running on the old
+  version until you close them.
+
 ## win-v1.4.1 — 2026-12-15
 
 ### Renamed to GhostWin

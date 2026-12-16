@@ -85,27 +85,38 @@ nothing more.
 
 ## Download and install
 
-1. Download `ghostwin-x64-<version>.zip` from the
-   [latest release](https://github.com/shiweis/ghostwin/releases/latest).
-2. Extract the ZIP to any folder, for example `%LOCALAPPDATA%\Programs\GhostWin`.
-3. Run `ghostwin.exe`.
+**Installer** (releases after 1.4.1, and tip builds): download
+`ghostwin-x64-<version>-setup.exe` from the
+[latest release](https://github.com/shiweis/ghostwin/releases/latest) and run
+it. It installs for your user only and needs no administrator rights. It adds
+a Start menu entry and, unless you turn them off, a `PATH` entry and "Open
+GhostWin here" in the folder menu of File Explorer. Running a newer installer
+updates GhostWin without closing open sessions; they keep the old version
+until you close them.
 
-Keep `ghostwin.exe`, `conpty.dll`, `OpenConsole.exe` and the `share\` folder
-together. GhostWin loads its console host, color themes and shell integration
-from beside the executable.
+**Portable ZIP:** download `ghostwin-x64-<version>.zip`, extract it to any
+folder and run `ghostwin.exe`. Keep `ghostwin.exe`, `conpty.dll`,
+`OpenConsole.exe` and the `share\` folder together. GhostWin loads its console
+host, color themes and shell integration from beside the executable.
+
+The files are not code-signed yet, so Windows may show a SmartScreen warning
+the first time. To continue, choose "More info", then "Run anyway". To check
+first that a file was built by this repository's CI, run
+`gh attestation verify <file> -R shiweis/ghostwin`.
 
 **Requirements:** 64-bit (x64) Windows 10 or Windows 11 and a graphics driver
 that supports OpenGL 4.3 or later.
 
 **Tip builds:** every change on `main` that passes CI is published as a
-pre-release,
+pre-release, as an installer,
+[`ghostwin-x64-tip-setup.exe`](https://github.com/shiweis/ghostwin/releases/download/tip/ghostwin-x64-tip-setup.exe),
+and as a ZIP,
 [`ghostwin-x64-tip.zip`](https://github.com/shiweis/ghostwin/releases/download/tip/ghostwin-x64-tip.zip)
 ([details](https://github.com/shiweis/ghostwin/releases/tag/tip)). A
 tip build has the newest fixes and has had less testing. It does not announce
 newer tip builds yet, so download it again to update.
 
-The portable ZIP is the only distribution for now. A per-user installer, code
-signing, an updater that can install, and winget and Scoop listings are
+Code signing, an updater that can install, and winget and Scoop listings are
 [planned](ROADMAP.md#distribution); none of them is available yet.
 
 GhostWin checks GitHub for a newer release at most once an hour and only shows
@@ -113,7 +124,7 @@ a notification. It never downloads or installs updates itself.
 
 ## Highlights
 
-- **Native Win32 app**: one portable `ghostwin.exe`, with no WSL, Cygwin,
+- **Native Win32 app**: one `ghostwin.exe`, with no WSL, Cygwin,
   MSYS2 or Electron.
 - **GPU-accelerated rendering** with OpenGL and DirectComposition, including
   translucent windows with acrylic-style background blur.
@@ -243,7 +254,7 @@ from `main`. The [changelog](CHANGELOG.md) lists what changed after 1.4.0.
 | Window theme | The `set_window_theme` action accepts `light`, `dark`, `system`, or `config`. Use `config` to restore the configured `window-theme`. |
 | Tab overview and colors | The native overview lists searchable titles. Right-click a tab to set or clear its color. The color follows the tab when reordered or moved to a new window. Live thumbnails remain planned. |
 | Inspector and session undo/redo | The native WGL inspector shows shared terminal state, input and PTY events. Windows session undo/redo remains on the roadmap. |
-| Distribution | Portable x64 ZIP. A per-user installer is planned and not available yet. |
+| Distribution | Portable x64 ZIP and, after 1.4.1, a per-user installer. |
 
 The Windows audit also covers clipboard ownership and malformed text,
 surface destruction during close confirmation, canceled graphics commands,
@@ -259,8 +270,8 @@ PowerShell prompt injection, and hidden-window visibility. See the
 - Tab overview uses a searchable title list; live thumbnails are not implemented
 - Screen readers cannot read the terminal text yet
   ([#70](https://github.com/shiweis/ghostwin/issues/70))
-- The portable ZIP is the only package; a per-user installer, code signing and
-  winget and Scoop listings are planned
+- The installer and the portable ZIP are not code-signed; signing and winget and
+  Scoop listings are planned
 - Terminal-supplied HTTP(S)/mailto links open directly; custom protocols require
   confirmation. Untrusted paths and `file:` URLs are blocked until Windows has
   safe canonical-file classification. GhostWin-generated text/HTML exports still open.
@@ -499,9 +510,9 @@ software substitute.
 Not from the Ghostty project: it publishes applications for macOS and Linux
 only. GhostWin is an unofficial port that runs Ghostty's terminal core,
 renderer and configuration in a native Windows 10 and Windows 11 application.
-Download the portable ZIP from the
-[latest release](https://github.com/shiweis/ghostwin/releases/latest); there
-is nothing to install and WSL is not required.
+Download it from the
+[latest release](https://github.com/shiweis/ghostwin/releases/latest). WSL is
+not required.
 
 ### Is this the official Ghostty for Windows?
 

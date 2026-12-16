@@ -2,6 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const global = @import("../global.zig");
+const build_config = @import("../build_config.zig");
 
 pub const ResourcesDir = struct {
     /// Avoid accessing these directly, use the app() and host() methods instead.
@@ -39,6 +40,18 @@ pub const ResourcesDir = struct {
 /// This is highly Ghostty-specific and can likely be generalized at
 /// some point but we can cross that bridge if we ever need to.
 pub fn resourcesDir(alloc: Allocator) !ResourcesDir {
+    // An installed Windows copy has its resources in a directory named after
+    // its version. This comes before GHOSTTY_RESOURCES_DIR: every shell we
+    // start exports that, so a newer GhostWin started from an older one would
+    // use the older one's directory, which the next update removes.
+    if (comptime builtin.target.os.tag == .windows) installed: {
+        var exe_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const exe = exe_buf[0 .. std.process.executablePath(global.io(), &exe_buf) catch break :installed];
+        var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const share = try installedShare(&dir_buf, std.fs.path.dirname(exe) orelse break :installed) orelse break :installed;
+        return .{ .app_path = try std.fs.path.join(alloc, &.{ share, "ghostty" }) };
+    }
+
     // Use the GHOSTTY_RESOURCES_DIR environment variable in release builds.
     //
     // In debug builds we try using terminfo detection first instead, since
@@ -122,6 +135,17 @@ pub fn resourcesDir(alloc: Allocator) !ResourcesDir {
     return .{};
 }
 
+/// The share directory of an installed Windows copy whose executable is in
+/// `exe_dir`, if there is one for this version.
+fn installedShare(buf: []u8, exe_dir: []const u8) !?[]const u8 {
+    return maybeDir(
+        buf,
+        exe_dir,
+        "app-" ++ build_config.version_string ++ "/share",
+        "terminfo/ghostty.terminfo",
+    );
+}
+
 /// Little helper to check if the "base/sub/suffix" directory exists and
 /// if so return true. The "suffix" is just used as a way to verify a directory
 /// seems roughly right.
@@ -145,4 +169,25 @@ pub fn maybeDir(
     }
 
     return null;
+}
+
+test "installed share directory is named after the version" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPathFile(io, ".", &root_buf)];
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+
+    try tmp.dir.createDirPath(io, "app-0.0.0-other/share/terminfo");
+    try tmp.dir.writeFile(io, .{ .sub_path = "app-0.0.0-other/share/terminfo/ghostty.terminfo", .data = "" });
+    try testing.expectEqual(null, try installedShare(&buf, root));
+
+    const own = "app-" ++ build_config.version_string;
+    try tmp.dir.createDirPath(io, own ++ "/share/terminfo");
+    try tmp.dir.writeFile(io, .{ .sub_path = own ++ "/share/terminfo/ghostty.terminfo", .data = "" });
+    const share = (try installedShare(&buf, root)).?;
+    try testing.expect(std.mem.endsWith(u8, share, "/" ++ own ++ "/share"));
 }

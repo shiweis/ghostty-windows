@@ -1,7 +1,8 @@
 # Windows Distribution — Design
 
-**Status:** Design approved. Phase 1 is done; phases 2 to 5 have no
-implementation plan yet.
+**Status:** Design approved. Phase 1 is done, phase 2 has an implementation
+plan (`docs/superpowers/plans/2026-12-16-windows-installer.md`), and phases 3
+to 5 have none yet.
 **Date:** 2026-12-14
 **Author:** Shiwei Song
 
@@ -328,7 +329,7 @@ gh attestation verify <file> -R shiweis/ghostwin
 ## 3. Installer
 
 The installer is built with Inno Setup from
-`dist/windows/installer/ghostty.iss`. It installs for the current user only
+`dist/windows/installer/ghostwin.iss`. It installs for the current user only
 (`PrivilegesRequired=lowest`), so it never shows a UAC prompt, and winget
 can drive it silently. CI compiles it with the Inno Setup on the
 `windows-latest` image (6.7.1 on 2026-12-14) and logs the version.
@@ -352,7 +353,9 @@ location is today's portable layout, which the ZIP keeps. Two places change:
 - `src/os/Conpty.zig`: `siblingPath` callers try the versioned directory
   first.
 - `src/os/resourcesdir.zig`: the Windows sentinel search adds
-  `app-<version>\share\terminfo\ghostty.terminfo`.
+  `app-<version>\share\terminfo\ghostty.terminfo`. This comes before
+  `GHOSTTY_RESOURCES_DIR`, which every GhostWin shell exports: a new version
+  started from a shell of an old one must not use the old one's directory.
 
 ### Updating while GhostWin runs
 
@@ -360,17 +363,21 @@ Windows cannot overwrite a running executable but can rename it. The
 installer uses that, in this order:
 
 1. Write the complete `app-<new version>\` directory.
-2. Rename the existing `ghostwin.exe` to `ghostwin-<old version>.old.exe`.
+2. Rename the existing `ghostwin.exe` to `ghostwin-<n>.old.exe`.
 3. Write the new `ghostwin.exe`.
-4. Remove each older `app-*` directory and `.old.exe` file that is no
-   longer in use. Renaming a directory fails while a file in it is open,
-   which is the in-use test; whatever is still in use is left for the next
-   run.
+4. Delete every `.old.exe` file. Windows refuses while one is running. Only
+   when all of them are gone, remove the older `app-*` directories; otherwise
+   leave them for the next run.
+
+(Step 4 changed on 2026-12-16. The first design took a failed rename of the
+directory as the in-use test. The phase 2 prototype showed that Windows
+renames a directory whose executables and DLLs are running, and then lets its
+other files be deleted.)
 
 A running GhostWin keeps its executable image and its own `app-<version>\`,
 so open sessions and any new tabs in that process keep a matching console
 runtime and resources. The next start uses the new version. If the
-installer fails before step 3, the old version is untouched.
+installer fails at any step, it puts the old executable back.
 
 The versioned directory is what keeps `conpty.dll` and `OpenConsole.exe`
 paired. Renaming all three binaries aside in one flat directory would be
@@ -393,11 +400,13 @@ silent run aborts with exit code 5, which the updater reports as a failure.
 
 "Open GhostWin here" registers under `HKCU\Software\Classes\Directory` and
 `Directory\Background` and runs
-`ghostwin.exe --working-directory="%V"`. An update keeps the choices made at
+`ghostwin.exe --working-directory="%V."`. The dot keeps the closing quote
+intact for a drive root, where `%V` ends in a backslash; the entry is also
+registered under `Drive`. An update keeps the choices made at
 first install.
 
 The uninstall entry shows the full version string. The `AppId` is a GUID
-fixed in `ghostty.iss` and never changed, so updates and winget recognise
+fixed in `ghostwin.iss` and never changed, so updates and winget recognise
 the install.
 
 ### Uninstall
@@ -616,7 +625,7 @@ so it runs on hosted runners.
 | 1     | `dist/windows/package.ps1`: new; `dist/windows/package.sh`: becomes a wrapper               |
 | 1     | `test/win32/test_package.ps1`, `src/cli/version.zig`                                        |
 | 1     | `DEVELOPMENT.md`, `AGENTS.md`, `CHANGELOG.md`: release policy and procedure                 |
-| 2     | `dist/windows/installer/ghostty.iss`: new; `src/os/Conpty.zig`, `src/os/resourcesdir.zig`   |
+| 2     | `dist/windows/installer/ghostwin.iss`: new; `src/os/Conpty.zig`, `src/os/resourcesdir.zig`  |
 | 2     | `test/win32/test_installer.ps1`: new; `dist/windows/verify-build.ps1`: installed layout     |
 | 3     | `.github/workflows/windows-release.yml`: signing requests; `README.md`: code signing policy |
 | 4     | `src/apprt/win32/Updater.zig`: new; `src/apprt/win32/App.zig`, `src/config/Config.zig`      |
@@ -627,8 +636,8 @@ so it runs on hosted runners.
 - **Renaming a running executable inside Inno Setup.** The rename is done
   in the script's code section before files are copied. If that proves
   unreliable, the fallback is to stage the download and run the installer
-  the next time GhostWin starts with no other instance running. The phase 2
-  plan proves the rename first.
+  the next time GhostWin starts with no other instance running. A prototype
+  proved the rename on 2026-12-16; the phase 2 plan records the results.
 - **Signing approval.** SignPath Foundation may decline or take weeks.
   Nothing else waits on it; section 4 lists the paid alternatives.
 - **A different certificate later.** Signed stable builds refuse an

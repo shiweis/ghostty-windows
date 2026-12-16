@@ -34,6 +34,7 @@ glad.zip
 vgcore.*
 
 dist/windows/ghostty-windows-x64-*.zip
+dist/windows/*-setup.exe
 dist/windows/ghostwin-x64-*.zip
 dist/windows/SHA256SUMS.txt
 dist/windows/update.json

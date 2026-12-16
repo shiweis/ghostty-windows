@@ -3,14 +3,14 @@ path: /download/
 nav: Download
 toc: true
 title: "Download GhostWin, a Ghostty port for Windows 10 and 11"
-description: "Download the portable x64 ZIP of GhostWin, the unofficial Windows port of the Ghostty terminal. Install steps, requirements, tip builds and checksums."
+description: "Download GhostWin, the unofficial Windows port of the Ghostty terminal, as an installer or a portable x64 ZIP. Install steps, requirements and checksums."
 ---
 
 # Download {{name}}
 
-{{name}} is one portable ZIP for 64-bit Windows 10 and Windows 11. There is no
-installer: extract it and run `{{exe}}`. The files are published on GitHub
-Releases; this site hosts no binaries.
+{{name}} runs on 64-bit Windows 10 and Windows 11. It comes as an installer
+and as a portable ZIP. The files are published on GitHub Releases; this site
+hosts no binaries.
 
 <p class="actions"><a class="button" href="{{latest_url}}">Get the latest release on GitHub</a> <a class="button quiet" href="{{releases_url}}">All releases</a></p>
 
@@ -18,10 +18,30 @@ Releases; this site hosts no binaries.
 
 ## Install
 
+### With the installer
+
+Releases after {{first_setup_after}} and tip builds have an installer.
+
+1. Open the [latest release]({{latest_url}}) and download
+   `{{setup_asset}}`.
+2. Run it and choose the options you want: a `PATH` entry, "Open {{name}}
+   here" in the folder menu of File Explorer, and a desktop shortcut.
+3. Start {{name}} from the Start menu.
+
+It installs for your user only, in `%LOCALAPPDATA%\Programs\{{name}}`, and
+needs no administrator rights. If you extracted the portable ZIP into that
+folder before, delete those files first: the installer leaves them there.
+
+The files are not code-signed yet, so Windows may show a SmartScreen warning
+the first time. To continue, choose "More info", then "Run anyway".
+[Check the download](#check-a-download) first if you want to know where it was
+built.
+
+### With the portable ZIP
+
 1. Open the [latest release]({{latest_url}}) and download
    `{{asset}}`.
-2. Extract the ZIP to any folder, for example
-   `%LOCALAPPDATA%\Programs\{{name}}`.
+2. Extract the ZIP to any folder.
 3. Run `{{exe}}`.
 
 Keep `{{exe}}`, `conpty.dll`, `OpenConsole.exe` and the `share\` folder
@@ -56,9 +76,9 @@ for the machine or install the vendor's graphics driver.
 ## Tip builds
 
 Every change on the `main` branch that passes CI is published as a
-pre-release named [tip]({{tip_url}}), with the file `{{tip_asset}}`. A tip
-build has the newest fixes and has had less testing than a stable release. It
-is not code-signed.
+pre-release named [tip]({{tip_url}}), with the files `{{tip_setup_asset}}` and
+`{{tip_asset}}`. A tip build has the newest fixes and has had less testing than
+a stable release.
 
 A tip build does not announce newer tip builds yet. Download it again to
 update. Its version reads `X.Y.Z-tip.N+commit`: newer than the last stable
@@ -88,22 +108,24 @@ hour. If there is one it shows a notification, and clicking the notification
 opens the releases page in your browser. It never downloads or installs an
 update itself.
 
-To update, download the new ZIP and replace the old folder with its contents.
-Your configuration is not in that folder, so it is kept. Set
+To update an installed copy, run the new installer. Open sessions keep running
+on the old version until you close them, and your options are kept. To update a
+portable copy, download the new ZIP and replace the old folder with its
+contents. Your configuration is stored elsewhere, so it is kept. Set
 `auto-update = off` in the [configuration](/configuration/#update-checks) to
 stop the automatic checks.
 
 ## Remove {{name}}
 
-Delete the folder you extracted. The configuration stays in
-`%LOCALAPPDATA%\ghostty` until you delete that folder too.
+Close {{name}}. If you used the installer, open Settings, Apps, Installed apps
+and uninstall {{name}} there. Otherwise delete the folder you extracted. The
+configuration stays in `%LOCALAPPDATA%\ghostty` until you delete that folder
+too.
 
-## Installers and package managers
+## Signing and package managers
 
-The portable ZIP is the only distribution for now, and releases are not
-code-signed. These are planned, and none of them is available yet:
+These are planned, and none of them is available yet:
 
-- an installer for the current user that needs no administrator rights
 - code signing for stable releases
 - an updater that can install an update, not just announce it
 - winget and Scoop listings

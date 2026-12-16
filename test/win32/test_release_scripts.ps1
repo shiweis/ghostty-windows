@@ -81,7 +81,7 @@ $expectedPlain = @(
     "- Commit: [aaaaaaaaa](https://github.com/owner/repo/commit/$('a' * 40))",
     "- Changes since win-v1.4.0: [compare](https://github.com/owner/repo/compare/win-v1.4.0...$('a' * 40))",
     '',
-    'Download `ghostwin-x64-tip.zip`, extract it and run `ghostwin.exe`.',
+    'Run `ghostwin-x64-tip-setup.exe` to install, or extract `ghostwin-x64-tip.zip` and run `ghostwin.exe`.',
     'Check a download with `gh attestation verify <file> -R owner/repo`.'
 ) -join "`n"
 Assert-Equal $expectedPlain $plain 'tip release notes without changelog text'
