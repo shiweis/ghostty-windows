@@ -67,8 +67,8 @@ to be what such an application would be, and nothing more.
 
 ## Start in three steps
 
-1. [Download](/download/) the installer or the portable ZIP from the latest
-   GitHub release.
+1. [Download](/download/) {{name}} from GitHub: the installer, which releases
+   after {{first_setup_after}} have, or the portable ZIP.
 2. Run the installer, or extract the ZIP to any folder.
 3. Start {{name}} from the Start menu, or run `{{exe}}`.
 

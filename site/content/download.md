@@ -29,7 +29,8 @@ Releases after {{first_setup_after}} and tip builds have an installer.
 3. Start {{name}} from the Start menu.
 
 It installs for your user only, in `%LOCALAPPDATA%\Programs\{{name}}`, and
-needs no administrator rights.
+needs no administrator rights. If you extracted the portable ZIP into that
+folder before, delete those files first: the installer leaves them there.
 
 The files are not code-signed yet, so Windows may show a SmartScreen warning
 the first time. To continue, choose "More info", then "Run anyway".

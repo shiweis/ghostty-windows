@@ -80,36 +80,27 @@ Source: "{#SourceDir}\conpty.dll"; DestDir: "{app}\app-{#AppVersion}"; Flags: re
 Source: "{#SourceDir}\OpenConsole.exe"; DestDir: "{app}\app-{#AppVersion}"; Flags: replacesameversion uninsneveruninstall
 Source: "{#SourceDir}\LICENSE"; DestDir: "{app}\app-{#AppVersion}"; Flags: ignoreversion uninsneveruninstall
 Source: "{#SourceDir}\share\*"; DestDir: "{app}\app-{#AppVersion}\share"; Flags: ignoreversion recursesubdirs uninsneveruninstall
+#ifndef TestSkipExecutable
 Source: "{#SourceDir}\ghostwin.exe"; DestDir: "{app}"; Flags: ignoreversion; BeforeInstall: MoveOldExecutable
-; Lets the test make an update fail after the executable was replaced.
+#endif
+; The test makes an update fail after the executable was replaced, and makes
+; one leave the old executable, as "Skip this file" does.
 #ifdef TestLockedFile
 Source: "{#SourceDir}\LICENSE"; DestDir: "{app}\locked"; Flags: ignoreversion
 #endif
 
-[Icons]
-Name: "{autoprograms}\{#DisplayName}"; Filename: "{app}\ghostwin.exe"; WorkingDir: "{%USERPROFILE}"
-Name: "{autodesktop}\{#DisplayName}"; Filename: "{app}\ghostwin.exe"; WorkingDir: "{%USERPROFILE}"; Tasks: desktopicon
-
-; "%V." instead of "%V": for a drive root %V ends in a backslash, which would
-; escape the closing quote. Windows ignores the trailing dot.
-[Registry]
-#define MenuEntry(str Parent) \
-  'Root: HKCU; Subkey: "' + ClassesKey + '\' + Parent + '\shell\GhostWin"; ValueType: string; ValueData: "Open GhostWin here"; Flags: uninsdeletekey; Tasks: contextmenu' + NewLine + \
-  'Root: HKCU; Subkey: "' + ClassesKey + '\' + Parent + '\shell\GhostWin"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\ghostwin.exe"; Tasks: contextmenu' + NewLine + \
-  'Root: HKCU; Subkey: "' + ClassesKey + '\' + Parent + '\shell\GhostWin\command"; ValueType: string; ValueData: """{app}\ghostwin.exe"" --working-directory=""%V."""; Tasks: contextmenu' + NewLine + \
-  'Root: HKCU; Subkey: "' + ClassesKey + '\' + Parent + '\shell\GhostWin"; Flags: deletekey dontcreatekey; Tasks: not contextmenu'
-#emit MenuEntry("Directory")
-#emit MenuEntry("Directory\Background")
-#emit MenuEntry("Drive")
-
 [Run]
 Filename: "{app}\ghostwin.exe"; WorkingDir: "{%USERPROFILE}"; Description: "Start GhostWin"; Flags: nowait postinstall skipifsilent
 
+; Shortcuts, PATH and the folder menu are made in CurStepChanged instead of
+; [Icons] and [Registry]. When an update fails late, Setup's rollback deletes
+; what those sections wrote, including what the old version already had.
 [Code]
 var
   MovedTo: String;
   Installed: Boolean;
   CreatedVersionDir: Boolean;
+  HadDesktopIcon: Boolean;
 
 { Runs before the first file is written. Setup's own rollback skips files that
   are marked uninsneveruninstall, so DeinitializeSetup removes a new version
@@ -163,7 +154,14 @@ begin
     end;
 end;
 
-{ Removes every app-* directory except Keep. Only call this when no older
+{ /DIR can name a directory with other things in it. }
+function IsVersionDir(const Path: String): Boolean;
+begin
+  Result := FileExists(Path + '\OpenConsole.exe') or FileExists(Path + '\conpty.dll') or
+    FileExists(Path + '\share\terminfo\ghostty.terminfo');
+end;
+
+{ Removes every version directory except Keep. Only call this when no older
   GhostWin runs: a directory can be renamed and its files deleted while a
   process still needs them. }
 procedure DeleteVersionDirs(const Keep: String);
@@ -176,7 +174,8 @@ begin
     try
       repeat
         if (Find.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0) and
-           (CompareText(Find.Name, Keep) <> 0) then begin
+           (CompareText(Find.Name, Keep) <> 0) and
+           IsVersionDir(Dir + Find.Name) then begin
           if DelTree(Dir + Find.Name, True, True, True) then
             Log('Removed ' + Find.Name)
           else
@@ -196,8 +195,13 @@ var
   I: Integer;
 begin
   App := ExpandConstant('{app}');
-  if not RegQueryStringValue(HKEY_CURRENT_USER, '{#EnvironmentKey}', 'Path', Old) then
+  if not RegQueryStringValue(HKEY_CURRENT_USER, '{#EnvironmentKey}', 'Path', Old) then begin
+    if RegValueExists(HKEY_CURRENT_USER, '{#EnvironmentKey}', 'Path') then begin
+      Log('PATH cannot be read; leaving it alone');
+      exit;
+    end;
     Old := '';
+  end;
   New := '';
   Parts := StringSplit(Old, [';'], stExcludeEmpty);
   for I := 0 to GetArrayLength(Parts) - 1 do
@@ -215,34 +219,132 @@ begin
     Log('Could not update PATH');
 end;
 
+{ "%V." instead of "%V": for a drive root %V ends in a backslash, which would
+  escape the closing quote. Windows ignores the trailing dot. }
+procedure UpdateFolderMenu(const Parent: String; const Add: Boolean);
+var
+  Key, Exe: String;
+begin
+  Key := '{#ClassesKey}\' + Parent + '\shell\GhostWin';
+  if not Add then begin
+    RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, Key);
+    exit;
+  end;
+  Exe := ExpandConstant('{app}\ghostwin.exe');
+  if not (RegWriteStringValue(HKEY_CURRENT_USER, Key, '', 'Open GhostWin here') and
+          RegWriteStringValue(HKEY_CURRENT_USER, Key, 'Icon', Exe) and
+          RegWriteStringValue(HKEY_CURRENT_USER, Key + '\command', '',
+            '"' + Exe + '" --working-directory="%V."')) then
+    Log('Could not write the folder menu entry of ' + Parent);
+end;
+
+procedure UpdateFolderMenus(const Add: Boolean);
+begin
+  UpdateFolderMenu('Directory', Add);
+  UpdateFolderMenu('Directory\Background', Add);
+  UpdateFolderMenu('Drive', Add);
+end;
+
+procedure CreateShortcut(const Path: String);
+begin
+  try
+    CreateShellLink(Path, '', ExpandConstant('{app}\ghostwin.exe'), '', ExpandConstant('{%USERPROFILE}'), '', 0, SW_SHOWNORMAL);
+  except
+    Log('Could not create ' + Path + ': ' + GetExceptionMessage);
+  end;
+end;
+
+function StartMenuShortcut: String;
+begin
+  Result := ExpandConstant('{autoprograms}\{#DisplayName}.lnk');
+end;
+
+function DesktopShortcut: String;
+begin
+  Result := ExpandConstant('{autodesktop}\{#DisplayName}.lnk');
+end;
+
+{ Recorded so that only a desktop shortcut made here is ever removed. }
+procedure RegisterPreviousData(PreviousDataKey: Integer);
+begin
+  if WizardIsTaskSelected('desktopicon') then
+    SetPreviousData(PreviousDataKey, 'DesktopShortcut', 'yes');
+end;
+
+{ False when the user chose to skip the executable after an error. }
+function HasNewExecutable: Boolean;
+begin
+  try
+    Result := CompareText(GetSHA256OfFile(ExpandConstant('{app}\ghostwin.exe')),
+      '{#GetSHA256OfFile(SourceDir + "\ghostwin.exe")}') = 0;
+  except
+    Result := False;
+  end;
+end;
+
+{ An antivirus scan can hold a new file for a moment. }
+function RestoreOldExecutable: Boolean;
+var
+  Current: String;
+  Attempt: Integer;
+begin
+  Result := MovedTo = '';
+  Current := ExpandConstant('{app}\ghostwin.exe');
+  for Attempt := 1 to 10 do begin
+    if Result then
+      exit;
+    if Attempt > 1 then
+      Sleep(200);
+    DeleteFile(Current);
+    Result := RenameFile(MovedTo, Current);
+  end;
+  if Result then
+    Log('Put the old executable back')
+  else
+    Log('Could not put the old executable back');
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+  if CurStep = ssInstall then
+    HadDesktopIcon := GetPreviousData('DesktopShortcut', '') = 'yes';
   if CurStep <> ssPostInstall then
     exit;
+  if not HasNewExecutable then begin
+    Log('The new executable was not installed; keeping the old version');
+    RestoreOldExecutable;
+    SuppressibleMsgBox('GhostWin was not updated because ghostwin.exe could not be replaced. Run Setup again.',
+      mbError, MB_OK, IDOK);
+    exit;
+  end;
   Installed := True;
   UpdatePath(WizardIsTaskSelected('addtopath'));
+  UpdateFolderMenus(WizardIsTaskSelected('contextmenu'));
+  CreateShortcut(StartMenuShortcut);
+  if WizardIsTaskSelected('desktopicon') then
+    CreateShortcut(DesktopShortcut)
+  else if HadDesktopIcon then
+    DeleteFile(DesktopShortcut);
   if DeleteOldExecutables then
     DeleteVersionDirs('app-{#AppVersion}');
 end;
 
+{ Setup's own code when the executable was skipped, as for a locked file. }
+function GetCustomSetupExitCode: Integer;
+begin
+  if Installed then
+    Result := 0
+  else
+    Result := 5;
+end;
+
 { Runs after any rollback. A failed update must leave the old version usable. }
 procedure DeinitializeSetup;
-var
-  Current: String;
 begin
   if Installed then
     exit;
-  if CreatedVersionDir then
+  if RestoreOldExecutable and CreatedVersionDir then
     DelTree(ExpandConstant('{app}\app-{#AppVersion}'), True, True, True);
-  if MovedTo = '' then
-    exit;
-  Current := ExpandConstant('{app}\ghostwin.exe');
-  if FileExists(Current) then
-    DeleteFile(Current);
-  if RenameFile(MovedTo, Current) then
-    Log('Put the old executable back')
-  else
-    Log('Could not put the old executable back');
 end;
 
 { Windows refuses to open a running executable for writing. }
@@ -265,12 +367,12 @@ begin
   end;
 end;
 
-function InitializeUninstall: Boolean;
+function CanUninstall: Boolean;
 var
   Find: TFindRec;
   Dir: String;
 begin
-  Result := True;
+  Result := not CheckForMutexes('GhostWinSetup-{#AppGuid}');
   Dir := ExpandConstant('{app}\');
   if FindFirst(Dir + 'ghostwin*.exe', Find) then
     try
@@ -284,15 +386,27 @@ begin
       FindClose(Find);
     end;
   if not Result then
-    SuppressibleMsgBox('GhostWin is running. Close all of its windows, then uninstall it again.',
+    SuppressibleMsgBox('GhostWin or its installer is running. Close all GhostWin windows, then uninstall it again.',
       mbError, MB_OK, IDOK);
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  Result := CanUninstall;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
+  { Again after the confirmation, which can stay open for any time. }
+  if (CurUninstallStep = usAppMutexCheck) and not CanUninstall then
+    Abort;
   if CurUninstallStep <> usUninstall then
     exit;
   UpdatePath(False);
+  UpdateFolderMenus(False);
+  DeleteFile(StartMenuShortcut);
+  if GetPreviousData('DesktopShortcut', '') = 'yes' then
+    DeleteFile(DesktopShortcut);
   if DeleteOldExecutables then
     DeleteVersionDirs('');
 end;

@@ -1,5 +1,6 @@
 #!/bin/bash
-# Build and package GhostWin as a portable ZIP.
+# Build and package GhostWin as a portable ZIP and, when Inno Setup 6 is
+# installed, an installer.
 #
 # Usage:
 #   ./dist/windows/package.sh              # fast, x86_64
@@ -7,9 +8,9 @@
 #   ./dist/windows/package.sh --candidate 1.4.0-rc.1  # local prerelease + commit
 #   ./dist/windows/package.sh --release    # exact, clean annotated win-vX.Y.Z
 #
-# Output: dist/windows/ghostwin-x64-<version>.zip, with SHA256SUMS.txt
-# and update.json beside it. Both describe only the latest ZIP and are not
-# for publishing: published releases are built by CI, and this script is for
+# Output: dist/windows/ghostwin-x64-<version>.zip and -setup.exe, with
+# SHA256SUMS.txt and update.json beside them. Both describe only the latest
+# package and are not for publishing: published releases are built by CI, and this script is for
 # local builds and release candidates.
 
 set -euo pipefail
@@ -124,6 +125,8 @@ PACKAGE_ARGS=(
 )
 if [ -n "$RELEASE_VERSION" ]; then PACKAGE_ARGS+=(-ExpectedVersion "$RELEASE_VERSION"); fi
 if [ -n "$CANDIDATE_VERSION" ]; then PACKAGE_ARGS+=(-ExpectedVersion "$CANDIDATE_VERSION"); fi
+# WSL passes on only the variables that WSLENV names.
+export WSLENV="GHOSTWIN_ISCC:${WSLENV:-}"
 VERSION="$(powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
     -File "$(windows_path "$SCRIPT_DIR/package.ps1")" "${PACKAGE_ARGS[@]}" | tr -d '\r' | tail -n 1)"
 if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]]; then
@@ -146,3 +149,9 @@ if [ ! -f "$SCRIPT_DIR/$ZIP_NAME" ]; then
 fi
 echo "Version: $VERSION"
 echo "Package created: dist/windows/$ZIP_NAME ($(du -h "$SCRIPT_DIR/$ZIP_NAME" | cut -f1))"
+SETUP_NAME="ghostwin-x64-${VERSION}-setup.exe"
+if [ -f "$SCRIPT_DIR/$SETUP_NAME" ]; then
+    echo "Installer created: dist/windows/$SETUP_NAME ($(du -h "$SCRIPT_DIR/$SETUP_NAME" | cut -f1))"
+else
+    echo 'No installer: Inno Setup 6 was not found. Install it or set GHOSTWIN_ISCC to its ISCC.exe.'
+fi

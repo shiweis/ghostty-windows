@@ -83,14 +83,18 @@ function Invoke-Setup([string]$Path, [int]$ExitCode, [string[]]$Extra = @()) {
     $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log`"") + $Extra
     $process = Start-Process -FilePath $Path -ArgumentList $arguments -PassThru
     $null = $process.Handle
-    if (-not $process.WaitForExit(180000)) { $process.Kill(); throw "$Path timed out." }
+    if (-not $process.WaitForExit(180000)) {
+        # Setup runs as a child of the file that was started.
+        & taskkill.exe /F /T /PID $process.Id | Out-Null
+        throw "$Path timed out."
+    }
     if ($process.ExitCode -ne $ExitCode) {
         throw "$(Split-Path -Leaf $Path) exited with $($process.ExitCode), expected ${ExitCode}:`n$(Get-Content -LiteralPath $log -Tail 40 | Out-String)"
     }
 }
 function Get-Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash }
 function Get-TestPath { (Get-Item -LiteralPath "$testKey\Environment").GetValue('Path', $null, 'DoNotExpandEnvironmentNames') }
-function Get-VersionDirs { (Get-ChildItem -LiteralPath $app -Directory -Filter 'app-*' | Sort-Object Name | ForEach-Object Name) -join ',' }
+function Get-VersionDirs { (Get-ChildItem -LiteralPath $app -Directory -Filter 'app-*' | Where-Object Name -ne 'app-data' | Sort-Object Name | ForEach-Object Name) -join ',' }
 function Get-OldExecutables { @(Get-ChildItem -LiteralPath $app -Filter 'ghostwin-*.old.exe').Count }
 function Get-MenuCommands {
     foreach ($parent in 'Directory', 'Directory\Background', 'Drive') {
@@ -98,13 +102,22 @@ function Get-MenuCommands {
         if ($key) { $key.GetValue('') }
     }
 }
+function Remove-TestEntries {
+    Remove-Item -LiteralPath $startLink, $desktopLink -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $uninstallKey, $testKey -Recurse -Force -ErrorAction SilentlyContinue
+}
 function Assert-Unchanged([string]$Hash, [string]$What) {
     Assert-Equal $Hash (Get-Hash "$app\ghostwin.exe") "$What replaced the executable"
     Assert-Equal "app-$oldVersion" (Get-VersionDirs) "$What changed the version directories"
     Assert-Equal 0 (Get-OldExecutables) "$What left a renamed executable"
+    Assert-True (Test-Path -LiteralPath $startLink) "$What removed the Start menu shortcut."
+    Assert-Equal 3 @(Get-MenuCommands).Count "Folder menu entries. $What changed them"
+    Assert-Equal "C:\Foo;C:\Bar;$app" (Get-TestPath) "$What changed PATH"
 }
 
 try {
+    # Left by an interrupted run; Setup would take its options from them.
+    Remove-TestEntries
     New-Item -ItemType Directory -Path $root | Out-Null
     if (-not $StageDir) {
         & (Join-Path $windowsDir 'package.ps1') -BuildDir $BuildDir -OutDir "$root\package" -WorkDir "$root\work" -Stage stage | Out-Null
@@ -127,11 +140,15 @@ try {
     $oldSetup = & $compile @common -SourceDir $oldStage -Version $oldVersion -FileName old -Define $define
     $newSetup = & $compile @common -SourceDir $StageDir -Version $version -FileName new -Define $define
     $lockedSetup = & $compile @common -SourceDir $StageDir -Version $version -FileName locked -Define ($define + @{ TestLockedFile = 1 })
+    $skippedSetup = & $compile @common -SourceDir $StageDir -Version $version -FileName skipped -Define ($define + @{ TestSkipExecutable = 1 })
 
     New-Item -Path "$testKey\Environment" -Force | Out-Null
     New-ItemProperty -LiteralPath "$testKey\Environment" -Name Path -PropertyType String -Value 'C:\Foo;C:\Bar;' | Out-Null
 
-    # First install, with the default options.
+    # First install, with the default options. The directory has something
+    # else in it whose name looks like a version directory.
+    New-Item -ItemType Directory -Path "$app\app-data" -Force | Out-Null
+    Set-Content -LiteralPath "$app\app-data\mine.txt" 'mine'
     Invoke-Setup $oldSetup 0 @("/DIR=`"$app`"")
     Assert-Equal $oldHash (Get-Hash "$app\ghostwin.exe") 'Installed executable'
     Assert-Equal "app-$oldVersion" (Get-VersionDirs) 'Version directories after the first install'
@@ -152,7 +169,8 @@ try {
     New-Item -ItemType Directory -Path "$app\app-$version" | Out-Null
     $lock = [System.IO.File]::Open("$app\app-$version\OpenConsole.exe", 'Create', 'ReadWrite', 'None')
     try { Invoke-Setup $newSetup 5 } finally { $lock.Dispose() }
-    Remove-Item -LiteralPath "$app\app-$version" -Recurse -Force -ErrorAction SilentlyContinue
+    Assert-Equal 'OpenConsole.exe' ((Get-ChildItem -LiteralPath "$app\app-$version" -Recurse -File | ForEach-Object Name) -join ',') 'Files left by a failed update'
+    Remove-Item -LiteralPath "$app\app-$version" -Recurse -Force
     Assert-Unchanged $oldHash 'A failure while writing the new version'
 
     New-Item -ItemType Directory -Path "$app\locked" | Out-Null
@@ -164,6 +182,10 @@ try {
     $lock = [System.IO.File]::Open("$app\ghostwin.exe", 'Open', 'Read', 'Read')
     try { Invoke-Setup $newSetup 5 } finally { $lock.Dispose() }
     Assert-Unchanged $oldHash 'A failure to rename the executable'
+
+    # "Skip this file" on the executable must not clean up the old version.
+    Invoke-Setup $skippedSetup 5
+    Assert-Unchanged $oldHash 'Skipping the executable'
 
     # Update while the old version runs.
     Invoke-Setup $newSetup 0
@@ -200,6 +222,13 @@ try {
     Assert-Equal 0 (Get-OldExecutables) 'Renamed executables after the cleanup'
     Assert-Equal "app-$version" (Get-VersionDirs) 'Version directories after the cleanup'
     Assert-Equal 'C:\Foo;C:\Bar' (Get-TestPath) 'PATH option after an update'
+    Assert-True (Test-Path -LiteralPath $desktopLink) 'An update removed the desktop shortcut.'
+
+    # A user without a PATH value, and the desktop shortcut turned off again.
+    Remove-ItemProperty -LiteralPath "$testKey\Environment" -Name Path
+    Invoke-Setup $newSetup 0 @('/TASKS=addtopath,contextmenu')
+    Assert-Equal $app (Get-TestPath) 'PATH made by the installer'
+    Assert-True (-not (Test-Path -LiteralPath $desktopLink)) 'The desktop shortcut is still there after turning it off.'
     # Every update adds to the uninstall log, so it must not list each file.
     Assert-True ((Get-Item -LiteralPath "$app\unins000.dat").Length -lt 200KB) 'The uninstall log lists the version files.'
 
@@ -231,17 +260,20 @@ try {
     # Uninstall.
     Invoke-Setup "$app\unins000.exe" 0
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
-    while ((Test-Path -LiteralPath $app) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 200 }
-    Assert-True (-not (Test-Path -LiteralPath $app)) 'The uninstaller left files behind.'
-    Assert-Equal 'C:\Foo;C:\Bar' (Get-TestPath) 'PATH after the uninstall'
+    while ((Test-Path -LiteralPath "$app\unins000.exe") -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 200 }
+    Assert-Equal 'app-data' ((Get-ChildItem -LiteralPath $app | ForEach-Object Name) -join ',') 'What is left after the uninstall'
+    Assert-True (Test-Path -LiteralPath "$app\app-data\mine.txt") 'The uninstaller removed a file that is not ours.'
+    Assert-Equal '' (Get-TestPath) 'PATH after the uninstall'
+    Assert-Equal 0 @(Get-MenuCommands).Count 'Folder menu entries after the uninstall'
     Assert-True (-not (Test-Path -LiteralPath $startLink) -and -not (Test-Path -LiteralPath $desktopLink)) 'The uninstaller left a shortcut.'
     Assert-True (-not (Test-Path -LiteralPath $uninstallKey)) 'The uninstaller left its registry entry.'
     Write-Output "PASS: installer $version"
 } finally {
     Stop-Held
     if (Test-Path -LiteralPath "$app\unins000.exe") {
-        Start-Process -FilePath "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
+        $process = Start-Process -FilePath "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -PassThru
+        if (-not $process.WaitForExit(60000)) { & taskkill.exe /F /T /PID $process.Id | Out-Null }
     }
-    Remove-Item -LiteralPath $testKey -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-TestEntries
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }

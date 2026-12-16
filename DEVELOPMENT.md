@@ -235,8 +235,12 @@ executable but can rename it, so Setup writes the new `app-<version>\`, renames
 the old `ghostwin.exe` to `ghostwin-<n>.old.exe` and writes the new one. A
 failed update puts the old executable back. Old versions are removed only once
 every `.old.exe` could be deleted, which Windows refuses while one runs. Do not
-test for use by renaming or deleting the version directory: Windows allows both
-while its programs run.
+test for use by renaming the version directory: Windows allows that while its
+programs run, and then lets its other files be deleted.
+
+Shortcuts, `PATH` and the folder menu are written by the script's code after
+Setup can no longer roll back. From `[Icons]` and `[Registry]`, a failed update
+would delete the old version's entries.
 
 Test it with `test/win32/test_installer.ps1` after a release build, under
 `powershell.exe` and `pwsh.exe`. It installs a test edition with its own
