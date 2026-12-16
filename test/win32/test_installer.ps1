@@ -115,6 +115,15 @@ function Assert-Unchanged([string]$Hash, [string]$What) {
     Assert-Equal "C:\Foo;C:\Bar;$app" (Get-TestPath) "$What changed PATH"
 }
 
+function Assert-SkipIsSafe([string]$When) {
+    foreach ($setup in $skippedSetups) {
+        Invoke-Setup $setup 5
+        $what = "Skipping the executable $When ($(Split-Path -Leaf $setup))"
+        Assert-Unchanged $oldHash $what
+        Assert-Equal $oldVersion (Get-ItemProperty -LiteralPath $uninstallKey).DisplayVersion "Version in the uninstall entry. $what"
+    }
+}
+
 try {
     # Left by an interrupted run; Setup would take its options from them.
     Remove-TestEntries
@@ -140,7 +149,9 @@ try {
     $oldSetup = & $compile @common -SourceDir $oldStage -Version $oldVersion -FileName old -Define $define
     $newSetup = & $compile @common -SourceDir $StageDir -Version $version -FileName new -Define $define
     $lockedSetup = & $compile @common -SourceDir $StageDir -Version $version -FileName locked -Define ($define + @{ TestLockedFile = 1 })
-    $skippedSetup = & $compile @common -SourceDir $StageDir -Version $version -FileName skipped -Define ($define + @{ TestSkipExecutable = 1 })
+    $skippedSetups = foreach ($case in 'locked', 'renamed') {
+        & $compile @common -SourceDir $StageDir -Version $version -FileName "skipped-$case" -Define ($define + @{ TestSkipExecutable = $case })
+    }
 
     New-Item -Path "$testKey\Environment" -Force | Out-Null
     New-ItemProperty -LiteralPath "$testKey\Environment" -Name Path -PropertyType String -Value 'C:\Foo;C:\Bar;' | Out-Null
@@ -163,6 +174,10 @@ try {
     Assert-True (-not (Test-Path -LiteralPath $desktopLink)) 'A desktop shortcut was made without being asked for.'
     Assert-Equal $oldVersion (Get-ItemProperty -LiteralPath $uninstallKey).DisplayVersion 'Version in the uninstall entry'
 
+    # Windows protects a running executable from mistakes in these cases, so
+    # try them with nothing running too.
+    Assert-SkipIsSafe 'with nothing running'
+
     Use-Version $oldVersion
 
     # A failed update leaves the old version as it was.
@@ -184,8 +199,7 @@ try {
     Assert-Unchanged $oldHash 'A failure to rename the executable'
 
     # "Skip this file" on the executable must not clean up the old version.
-    Invoke-Setup $skippedSetup 5
-    Assert-Unchanged $oldHash 'Skipping the executable'
+    Assert-SkipIsSafe 'while the old version runs'
 
     # Update while the old version runs.
     Invoke-Setup $newSetup 0
@@ -257,7 +271,9 @@ try {
         }
     }
 
-    # Uninstall.
+    # Uninstall, with a desktop shortcut to remove.
+    Invoke-Setup $newSetup 0 @('/TASKS=addtopath,contextmenu,desktopicon')
+    Assert-True (Test-Path -LiteralPath $desktopLink) 'No desktop shortcut before the uninstall.'
     Invoke-Setup "$app\unins000.exe" 0
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
     while ((Test-Path -LiteralPath "$app\unins000.exe") -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 200 }

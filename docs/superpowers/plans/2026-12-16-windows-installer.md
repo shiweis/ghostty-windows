@@ -1294,7 +1294,7 @@ git commit -m "Document the installer"
 - **Task 2:** the `-Live` session runs with `--shell-integration=none`. The PowerShell integration puts its own `-Command` before the arguments of a configured `powershell.exe -File <script>`, so the script never ran. That bug is older than the installer and has its own issue.
 - **Task 3:** `.gitignore` covers a locally built `*-setup.exe`.
 - **After review:** the listings above are no longer the final files.
-  - Choosing "Skip this file" for the executable counted as success, and the cleanup then removed the version still in use. The script now compares the installed executable with the packaged one, keeps the old version if they differ, and exits 5.
+  - Choosing "Skip this file" for the executable counted as success, and the cleanup then removed the version still in use. The script now compares the installed executable with the packaged one, keeps the old version and its entry in Windows Settings if they differ, and exits 5. A second review found that the first fix restored the old executable and then deleted it; the test now covers that with nothing running, because Windows hides the mistake while the old version runs.
   - The cleanup removes only `app-*` directories that hold a console runtime or our resources, because `/DIR` can name any directory.
   - Shortcuts, `PATH` and the folder menu are written in `ssPostInstall`, after Setup can no longer roll back. Setup's rollback would delete the old version's entries.
   - The uninstaller checks for a running GhostWin again after its confirmation, and for a running installer.

@@ -27,6 +27,7 @@
 #ifndef AppGuid
   #define AppGuid "5AE9D390-71CC-4D51-9D5B-29D1AE546650"
 #endif
+#define UninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\{" + AppGuid + "}_is1"
 #ifndef DisplayName
   #define DisplayName "GhostWin"
 #endif
@@ -80,11 +81,14 @@ Source: "{#SourceDir}\conpty.dll"; DestDir: "{app}\app-{#AppVersion}"; Flags: re
 Source: "{#SourceDir}\OpenConsole.exe"; DestDir: "{app}\app-{#AppVersion}"; Flags: replacesameversion uninsneveruninstall
 Source: "{#SourceDir}\LICENSE"; DestDir: "{app}\app-{#AppVersion}"; Flags: ignoreversion uninsneveruninstall
 Source: "{#SourceDir}\share\*"; DestDir: "{app}\app-{#AppVersion}\share"; Flags: ignoreversion recursesubdirs uninsneveruninstall
+; The test leaves the executable out as "Skip this file" does, either because
+; the old one could not be renamed, or after it was.
 #ifndef TestSkipExecutable
 Source: "{#SourceDir}\ghostwin.exe"; DestDir: "{app}"; Flags: ignoreversion; BeforeInstall: MoveOldExecutable
+#elif TestSkipExecutable == "renamed"
+Source: "{#SourceDir}\LICENSE"; DestDir: "{app}\app-{#AppVersion}"; Flags: ignoreversion uninsneveruninstall; BeforeInstall: MoveOldExecutable
 #endif
-; The test makes an update fail after the executable was replaced, and makes
-; one leave the old executable, as "Skip this file" does.
+; The test makes an update fail after the executable was replaced.
 #ifdef TestLockedFile
 Source: "{#SourceDir}\LICENSE"; DestDir: "{app}\locked"; Flags: ignoreversion
 #endif
@@ -101,6 +105,7 @@ var
   Installed: Boolean;
   CreatedVersionDir: Boolean;
   HadDesktopIcon: Boolean;
+  OldVersion: String;
 
 { Runs before the first file is written. Setup's own rollback skips files that
   are marked uninsneveruninstall, so DeinitializeSetup removes a new version
@@ -271,48 +276,84 @@ begin
     SetPreviousData(PreviousDataKey, 'DesktopShortcut', 'yes');
 end;
 
-{ False when the user chose to skip the executable after an error. }
+{ False when the user chose to skip the executable after an error. An antivirus
+  scan can hold a new file for a moment, so a failed read is tried again. }
 function HasNewExecutable: Boolean;
+var
+  Current, Hash: String;
+  Attempt: Integer;
 begin
-  try
-    Result := CompareText(GetSHA256OfFile(ExpandConstant('{app}\ghostwin.exe')),
-      '{#GetSHA256OfFile(SourceDir + "\ghostwin.exe")}') = 0;
-  except
-    Result := False;
+  Result := False;
+  Current := ExpandConstant('{app}\ghostwin.exe');
+  for Attempt := 1 to 10 do begin
+    if not FileExists(Current) then
+      exit;
+    try
+      Hash := GetSHA256OfFile(Current);
+      Result := CompareText(Hash, '{#GetSHA256OfFile(SourceDir + "\ghostwin.exe")}') = 0;
+      exit;
+    except
+      Log('Could not read the new executable: ' + GetExceptionMessage);
+      Sleep(200);
+    end;
   end;
 end;
 
-{ An antivirus scan can hold a new file for a moment. }
+{ Setup has registered the new version by the time it finds that the
+  executable was skipped. }
+procedure RestoreOldRegistration;
+var
+  Key: String;
+begin
+  if OldVersion = '' then
+    exit;
+  Key := '{#UninstallKey}';
+  RegWriteStringValue(HKEY_CURRENT_USER, Key, 'DisplayVersion', OldVersion);
+  RegWriteStringValue(HKEY_CURRENT_USER, Key, 'DisplayName', '{#DisplayName} ' + OldVersion);
+  if HadDesktopIcon then
+    RegWriteStringValue(HKEY_CURRENT_USER, Key, 'Inno Setup CodeFile: DesktopShortcut', 'yes');
+end;
+
+{ True when the old executable is in place. Runs a second time at the end of
+  Setup when the executable was skipped, and then has nothing to do. }
 function RestoreOldExecutable: Boolean;
 var
   Current: String;
   Attempt: Integer;
 begin
-  Result := MovedTo = '';
   Current := ExpandConstant('{app}\ghostwin.exe');
   for Attempt := 1 to 10 do begin
-    if Result then
-      exit;
+    if MovedTo = '' then
+      break;
     if Attempt > 1 then
       Sleep(200);
-    DeleteFile(Current);
-    Result := RenameFile(MovedTo, Current);
+    { Only delete the new executable while the old one is there to replace it. }
+    if FileExists(MovedTo) then begin
+      DeleteFile(Current);
+      if RenameFile(MovedTo, Current) then begin
+        Log('Put the old executable back');
+        MovedTo := '';
+      end;
+    end;
   end;
-  if Result then
-    Log('Put the old executable back')
-  else
+  Result := MovedTo = '';
+  if not Result then
     Log('Could not put the old executable back');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssInstall then
+  if CurStep = ssInstall then begin
     HadDesktopIcon := GetPreviousData('DesktopShortcut', '') = 'yes';
+    if not RegQueryStringValue(HKEY_CURRENT_USER, '{#UninstallKey}', 'DisplayVersion', OldVersion) then
+      OldVersion := '';
+  end;
   if CurStep <> ssPostInstall then
     exit;
   if not HasNewExecutable then begin
     Log('The new executable was not installed; keeping the old version');
     RestoreOldExecutable;
+    RestoreOldRegistration;
     SuppressibleMsgBox('GhostWin was not updated because ghostwin.exe could not be replaced. Run Setup again.',
       mbError, MB_OK, IDOK);
     exit;
@@ -367,6 +408,12 @@ begin
   end;
 end;
 
+procedure RemoveShortcut(const Path: String);
+begin
+  UnpinShellLink(Path);
+  DeleteFile(Path);
+end;
+
 function CanUninstall: Boolean;
 var
   Find: TFindRec;
@@ -404,9 +451,9 @@ begin
     exit;
   UpdatePath(False);
   UpdateFolderMenus(False);
-  DeleteFile(StartMenuShortcut);
+  RemoveShortcut(StartMenuShortcut);
   if GetPreviousData('DesktopShortcut', '') = 'yes' then
-    DeleteFile(DesktopShortcut);
+    RemoveShortcut(DesktopShortcut);
   if DeleteOldExecutables then
     DeleteVersionDirs('');
 end;
