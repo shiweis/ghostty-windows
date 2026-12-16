@@ -324,9 +324,20 @@ jobs:
         shell: pwsh
         run: |
           foreach ($engine in @("powershell.exe", "pwsh.exe")) {
-            & $engine -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_package.ps1
+            & $engine -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_package.ps1 -RequireInstaller
             if ($LASTEXITCODE -ne 0) {
               throw "Package validation failed under $engine"
+            }
+          }
+
+      # Compiles with the Inno Setup of the runner image.
+      - name: Test the installer (5.1 and 7)
+        shell: pwsh
+        run: |
+          foreach ($engine in @("powershell.exe", "pwsh.exe")) {
+            & $engine -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_installer.ps1
+            if ($LASTEXITCODE -ne 0) {
+              throw "Installer test failed under $engine"
             }
           }
 
@@ -339,8 +350,32 @@ jobs:
           .\dist\windows\package.ps1 -BuildDir zig-out -OutDir package `
             -AssetVersion $env:ASSET_VERSION `
             -ExpectedVersion $env:EXPECTED_VERSION -Commit $env:GITHUB_SHA `
-            -Repository $env:GITHUB_REPOSITORY
+            -Repository $env:GITHUB_REPOSITORY -RequireInstaller
           Get-Content package\update.json
+
+      # The published installer, with its real identity. Only safe on a
+      # disposable machine: it changes the user's PATH and folder menu.
+      - name: Install and remove the packaged installer
+        shell: pwsh
+        run: |
+          $setup = (Get-Item package\*-setup.exe).FullName
+          $app = "$env:LOCALAPPDATA\Programs\GhostWin"
+          $silent = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          $install = Start-Process $setup -ArgumentList $silent -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Setup exited with $($install.ExitCode)" }
+          $expected = (Get-Content package\update.json -Raw | ConvertFrom-Json).version
+          $about = & "$app\ghostwin.exe" --version | Out-String
+          if (-not $about.StartsWith("GhostWin $expected")) { throw "Installed: $about" }
+          if (-not (Test-Path "$app\app-$expected\conpty.dll")) { throw 'No version directory.' }
+          $path = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if ($path -split ';' -notcontains $app) { throw 'Not on PATH.' }
+          if (-not (Test-Path 'HKCU:\Software\Classes\Directory\shell\GhostWin\command')) { throw 'No folder menu.' }
+          $remove = Start-Process "$app\unins000.exe" -ArgumentList $silent -Wait -PassThru
+          if ($remove.ExitCode -ne 0) { throw "The uninstaller exited with $($remove.ExitCode)" }
+          for ($i = 0; (Test-Path $app) -and $i -lt 50; $i++) { Start-Sleep -Milliseconds 200 }
+          if (Test-Path $app) { throw 'The uninstaller left files behind.' }
+          $path = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if ("$path" -split ';' -contains $app) { throw 'Still on PATH.' }
 
       # publish-tip and windows-release.yml publish these files. A pull
       # request's package is kept a few days for anyone who wants to try it.
@@ -592,6 +627,9 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "gh $($args -join ' ') failed" }
           }
           $version = $env:TIP_VERSION
+          # Checked first, so that an incomplete package changes nothing.
+          $packages = @((Get-Item package/*.zip, package/*-setup.exe).FullName)
+          if ($packages.Count -ne 2) { throw "Expected a ZIP and an installer, found: $packages" }
           $stable = git describe --tags --abbrev=0 --match 'win-v[0-9]*'
           # The notes can do without the changelog text; a publish cannot wait for it.
           try { $unreleased = Get-ChangelogSection -Path CHANGELOG.md -Heading Unreleased }
@@ -611,6 +649,6 @@ jobs:
               --title 'GhostWin tip' --notes 'Publishing.'
           }
           gh release delete-asset tip update.json --yes *> $null
-          Invoke-Gh release upload tip (Get-Item package/*.zip).FullName package/SHA256SUMS.txt --clobber
+          Invoke-Gh release upload tip $packages[0] $packages[1] package/SHA256SUMS.txt --clobber
           Invoke-Gh release edit tip --prerelease --latest=false --title "GhostWin tip ($version)" --notes-file notes.md
           Invoke-Gh release upload tip package/update.json --clobber

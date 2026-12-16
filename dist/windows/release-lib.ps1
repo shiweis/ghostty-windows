@@ -116,7 +116,7 @@ function New-TipReleaseNotes {
         "- Commit: [$short](https://github.com/$Repository/commit/$Commit)",
         "- Changes since ${StableTag}: [compare](https://github.com/$Repository/compare/${StableTag}...$Commit)",
         '',
-        'Download `ghostwin-x64-tip.zip`, extract it and run `ghostwin.exe`.',
+        'Run `ghostwin-x64-tip-setup.exe` to install, or extract `ghostwin-x64-tip.zip` and run `ghostwin.exe`.',
         "Check a download with ``gh attestation verify <file> -R $Repository``."
     )
     if ($Unreleased) {

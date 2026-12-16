@@ -111,8 +111,8 @@ jobs:
           if ($manifest.version -cne $version -or $manifest.channel -cne 'stable') {
             throw "The package is $($manifest.channel) $($manifest.version), not stable $version"
           }
-          if (-not (Test-Path "package/ghostwin-x64-$version.zip")) {
-            throw "The package has no ghostwin-x64-$version.zip"
+          foreach ($name in "ghostwin-x64-$version.zip", "ghostwin-x64-$version-setup.exe") {
+            if (-not (Test-Path "package/$name")) { throw "The package has no $name" }
           }
 
       - name: Attest
