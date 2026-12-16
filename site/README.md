@@ -72,11 +72,6 @@ name does not always say what it does on Windows: `close_tab:this` closes
 the focused pane, and the tab only with its last pane. Read the Win32 runtime
 before describing an action.
 
-The comparison page, `content/ghostty-windows-ports.md`, describes other
-people's projects and gives the date its facts were checked. Take each fact
-from the project's own documentation or releases, say where another port is
-ahead, and change the date only after checking every row again.
-
 ## Deployment
 
 `.github/workflows/site.yml` builds and checks the site on every pull request

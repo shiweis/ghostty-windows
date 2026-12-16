@@ -16,7 +16,6 @@ not publish a Windows application. {{name}} is an independent,
 community-maintained port: it adds a native Windows application to Ghostty's
 code and uses the same terminal core, so terminal behavior and configuration
 match Ghostty wherever Windows allows. It regularly merges upstream changes.
-Other independent ports exist, and [this page compares them](/ghostty-windows-ports/).
 
 ## Is {{name}} affiliated with the Ghostty project?
 

@@ -44,8 +44,7 @@
 
 Looking for Ghostty for Windows? The Ghostty project ships macOS and Linux
 applications and has no Windows application. GhostWin is an independent port
-that fills that gap. It is not the only one:
-[how the Windows ports of Ghostty compare](https://ghostwin.dev/ghostty-windows-ports/).
+that fills that gap.
 
 GhostWin brings [Ghostty](https://ghostty.org), the fast and
 feature-rich GPU-accelerated terminal emulator, to Windows as a native

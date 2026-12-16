@@ -35,9 +35,6 @@ Until version {{last_former_version}} the project was published as
 "{{former_name}}". The Ghostty name and icon belong to the Ghostty project, so
 the port now has a name and an icon of its own. [The FAQ](/faq/) has the details.
 
-It is not the only port. [How the Windows ports of Ghostty compare](/ghostty-windows-ports/)
-says where each one is ahead, including where that is not {{name}}.
-
 ## What {{name}} aims to be {#goals}
 
 {{name}} exists to fill one gap: Ghostty has no Windows application. It aims
