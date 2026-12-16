@@ -1,4 +1,8 @@
-param([string]$BuildDir = (Join-Path $PSScriptRoot '..\..\zig-out'))
+param(
+    [string]$BuildDir = (Join-Path $PSScriptRoot '..\..\zig-out'),
+    # Fail when Inno Setup is missing instead of checking the ZIP alone.
+    [switch]$RequireInstaller
+)
 
 # No GUI or global input: exercise payload and executable/PE version validation.
 $ErrorActionPreference = 'Stop'
@@ -82,7 +86,8 @@ try {
     $commit = 'a' * 40
     $published = '2026-01-02T03:04:05Z'
     $out = Join-Path $testRoot 'out'
-    $packaged = & $package -BuildDir $BuildDir -OutDir $out -AssetVersion 'tip' -Commit $commit -PublishedAt $published
+    $packaged = & $package -BuildDir $BuildDir -OutDir $out -AssetVersion 'tip' -Commit $commit -PublishedAt $published `
+        -RequireInstaller:$RequireInstaller
     if ($packaged -cne $version) { throw "package.ps1 reported '$packaged', expected $version." }
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -131,9 +136,25 @@ try {
         $manifest.assets.zip.size -ne (Get-Item -LiteralPath $zipPath).Length) {
         throw 'update.json does not describe the ZIP.'
     }
-    if ($manifest.assets.PSObject.Properties.Name -contains 'installer') { throw 'update.json lists an installer.' }
+    $setupPath = Join-Path $out 'ghostwin-x64-tip-setup.exe'
+    $hasInstaller = Test-Path -LiteralPath $setupPath -PathType Leaf
+    if ($RequireInstaller -and -not $hasInstaller) { throw 'No installer was packaged.' }
+    $expectedSums = "$zipHash  ghostwin-x64-tip.zip`n"
+    if ($hasInstaller) {
+        $setupHash = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $expectedSums += "$setupHash  ghostwin-x64-tip-setup.exe`n"
+        if ($manifest.assets.installer.url -cne "$releases/download/$tag/ghostwin-x64-tip-setup.exe" -or
+            $manifest.assets.installer.sha256 -cne $setupHash -or
+            $manifest.assets.installer.size -ne (Get-Item -LiteralPath $setupPath).Length) {
+            throw 'update.json does not describe the installer.'
+        }
+        $product = (Get-Item -LiteralPath $setupPath).VersionInfo.ProductVersion.Trim()
+        if ($product -cne $version) { throw "The installer's version is '$product', expected $version." }
+    } elseif ($manifest.assets.PSObject.Properties.Name -contains 'installer') {
+        throw 'update.json lists an installer that was not built.'
+    }
     $sums = [System.IO.File]::ReadAllText((Join-Path $out 'SHA256SUMS.txt'))
-    if ($sums -cne "$zipHash  ghostwin-x64-tip.zip`n") { throw 'SHA256SUMS.txt does not match the ZIP.' }
+    if ($sums -cne $expectedSums) { throw 'SHA256SUMS.txt does not match the files.' }
 
     # The release workflow runs the stages one at a time, with signing between them.
     $work = Join-Path $testRoot 'work'
@@ -159,6 +180,12 @@ try {
         try { $stagedReadme = $reader.ReadToEnd() } finally { $reader.Dispose() }
     } finally { $archive.Dispose() }
     if (-not $stagedReadme.Contains('changed after staging')) { throw 'pack did not use the staged files as they were.' }
+
+    # An installer left by an earlier run must not be listed as this one's.
+    $stale = Join-Path $stagedOut "ghostwin-x64-$version-setup.exe"
+    [System.IO.File]::WriteAllText($stale, 'stale')
+    & $package -OutDir $stagedOut -WorkDir $work -Stage pack -Commit $commit | Out-Null
+    if ((Test-Path -LiteralPath $stale) -and (Get-Item -LiteralPath $stale).Length -lt 1MB) { throw 'pack kept a stale installer.' }
 
     & $package -OutDir $stagedOut -WorkDir $work -Stage manifest -Commit $commit -Tag 'win-v9.9.9' | Out-Null
     $tagged = [System.IO.File]::ReadAllText((Join-Path $stagedOut 'update.json')) | ConvertFrom-Json

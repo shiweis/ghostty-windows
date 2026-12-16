@@ -7,7 +7,9 @@ Three stages, run in order:
 
   stage     check the build with verify-build.ps1 and copy the files to ship
             into <WorkDir>\ghostwin in the portable layout
-  pack      write ghostwin-x64-<AssetVersion>.zip from the staged files
+  pack      write ghostwin-x64-<AssetVersion>.zip and, with Inno Setup
+            installed, ghostwin-x64-<AssetVersion>-setup.exe from the
+            staged files
   manifest  write SHA256SUMS.txt and update.json from the final files
 
 Without -Stage all three run. They are separate so that a release workflow
@@ -29,7 +31,10 @@ param(
     [string]$Commit = '',
     [string]$Tag = '',
     [string]$Repository = 'shiweis/ghostwin',
-    [string]$PublishedAt = ''
+    [string]$PublishedAt = '',
+    # Fail when Inno Setup is not installed. Without it, `pack` then writes
+    # only the ZIP.
+    [switch]$RequireInstaller
 )
 
 $ErrorActionPreference = 'Stop'
@@ -112,6 +117,13 @@ function Invoke-Pack {
         }
     } finally { $archive.Dispose() }
     Copy-Item -LiteralPath $zipPath -Destination (Join-Path $OutDir $zipName) -Force
+
+    $setupPath = Join-Path $OutDir "$setupName.exe"
+    if (Test-Path -LiteralPath $setupPath) { Remove-Item -LiteralPath $setupPath -Force }
+    $setup = & (Join-Path $PSScriptRoot 'installer\build-installer.ps1') -SourceDir $stageDir -Version $version `
+        -OutDir (Join-Path $WorkDir 'setup') -FileName $setupName -Required:$RequireInstaller
+    if ($setup) { Copy-Item -LiteralPath $setup -Destination $setupPath }
+    else { Write-Warning 'Inno Setup was not found; only the ZIP was packaged.' }
 }
 
 function Invoke-Manifest {
@@ -123,8 +135,17 @@ function Invoke-Manifest {
         [DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [System.Globalization.CultureInfo]::InvariantCulture)
     }
     $releases = "https://github.com/$Repository/releases"
-    $zip = Get-Item -LiteralPath (Join-Path $OutDir $zipName)
-    $zipHash = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    $assets = [ordered]@{}
+    $sums = ''
+    foreach ($entry in @('zip', $zipName), @('installer', "$setupName.exe")) {
+        $path = Join-Path $OutDir $entry[1]
+        if ($entry[0] -eq 'installer' -and -not (Test-Path -LiteralPath $path)) { continue }
+        $file = Get-Item -LiteralPath $path
+        $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+        $assets[$entry[0]] = [ordered]@{ url = "$releases/download/$releaseTag/$($entry[1])"; sha256 = $hash; size = $file.Length }
+        # Two spaces: the format `sha256sum --check` reads.
+        $sums += "$hash  $($entry[1])`n"
+    }
     $manifest = [ordered]@{
         schema       = 1
         channel      = $channel
@@ -132,13 +153,10 @@ function Invoke-Manifest {
         commit       = $Commit
         published_at = $published
         notes_url    = "$releases/tag/$releaseTag"
-        assets       = [ordered]@{
-            zip = [ordered]@{ url = "$releases/download/$releaseTag/$zipName"; sha256 = $zipHash; size = $zip.Length }
-        }
+        assets       = $assets
     }
     [System.IO.File]::WriteAllText((Join-Path $OutDir 'update.json'), (($manifest | ConvertTo-Json -Depth 5) + "`n"), $utf8)
-    # Two spaces: the format `sha256sum --check` reads.
-    [System.IO.File]::WriteAllText((Join-Path $OutDir 'SHA256SUMS.txt'), "$zipHash  $zipName`n", $utf8)
+    [System.IO.File]::WriteAllText((Join-Path $OutDir 'SHA256SUMS.txt'), $sums, $utf8)
 }
 
 $version = $null
@@ -154,7 +172,9 @@ try {
         if ($AssetVersion -match '^\d+\.\d+\.\d+' -and $AssetVersion -cne $version) {
             throw "-AssetVersion $AssetVersion names a version other than the executable's, $version."
         }
-        $zipName = 'ghostwin-x64-{0}.zip' -f $(if ($AssetVersion) { $AssetVersion } else { $version })
+        $baseName = 'ghostwin-x64-{0}' -f $(if ($AssetVersion) { $AssetVersion } else { $version })
+        $zipName = "$baseName.zip"
+        $setupName = "$baseName-setup"
         if ($Stage -in 'all', 'pack') { Invoke-Pack }
         if ($Stage -in 'all', 'manifest') { Invoke-Manifest }
     }
