@@ -98,11 +98,16 @@ use ghostty *
 
 The Windows runtime detects Windows PowerShell 5.1 (`powershell.exe`) and
 PowerShell 7 (`pwsh.exe`). When shell integration is enabled, it adds
-`-NoExit -Command` arguments to dot-source
+`-NoExit -Command` arguments that run the text of
 `shell-integration/powershell/ghostty-shell-integration.ps1` from the discovered
 resources directory. No profile edit is needed. In a portable package this
 directory is `share/ghostty/` beside `ghostwin.exe`, not the configuration
 directory under `%LOCALAPPDATA%`.
+
+The text is read and run as a script block instead of dot-sourcing the file,
+because the default execution policy of Windows PowerShell runs no script file,
+and PowerShell 7 runs none that is marked as downloaded. The execution policy
+of the session is not changed. Such a script has no `$PSScriptRoot`.
 
 The added arguments follow the command's own switches, because PowerShell
 reads everything after `-Command` as command text. Only switches that leave an
@@ -128,7 +133,12 @@ terminfo options. The application exports its executable name, without an
 extension, as `GHOSTTY_BIN_NAME` (`ghostwin` in the Windows application);
 each shell's wrapper runs that name from `GHOSTTY_BIN_DIR` and falls back to
 `ghostty` when the variable is absent.
-`ghostty-ssh.ps1` waits for the Windows GUI-subsystem executable so the
+In PowerShell the wrapper is the script file `ssh.ps1`. Where the execution
+policy does not allow that, its text becomes a function; `$LASTEXITCODE` is
+then still right, but `$?` is true even when SSH fails. If Group Policy forbids
+unsigned scripts, or the policy can't be read, `ssh` is not wrapped.
+`ghostty-ssh.ps1` runs in a process of its own with the `Bypass` policy, which
+it does not hand down to SSH, and waits for the Windows GUI-subsystem executable so the
 terminal and PowerShell pipelines receive the SSH session's output and exit code.
 
 Construct ESC with `[char]27`: Windows PowerShell 5.1 treats a backtick-e as

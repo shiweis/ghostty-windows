@@ -28,9 +28,53 @@ if ($GhosttyFeatures -contains 'path' -and $env:GHOSTTY_BIN_DIR) {
 }
 
 if ($env:GHOSTTY_BIN_DIR -and ($GhosttyFeatures -contains 'ssh-env' -or $GhosttyFeatures -contains 'ssh-terminfo')) {
-    # An external script preserves both $? and LASTEXITCODE when SSH fails.
     if (-not (Test-Path Alias:ssh)) {
-        Set-Alias -Name ssh -Value (Join-Path $PSScriptRoot 'ssh.ps1')
+        # Ghostty runs the text of this file, which then has no PSScriptRoot.
+        $GhosttyIntegrationDir = if ($PSScriptRoot) { $PSScriptRoot } else {
+            Join-Path $env:GHOSTTY_RESOURCES_DIR 'shell-integration\powershell'
+        }
+        # How the policy lets this session wrap ssh: 'script', 'function' or ''.
+        # In a function, so that the user's variables stay as they are.
+        function __ghostty_ssh_form {
+            try {
+                # ssh.ps1 starts ghostty-ssh.ps1 in a process with its own
+                # policy, but Group Policy also applies there.
+                $group = 'MachinePolicy', 'UserPolicy' |
+                    ForEach-Object { [string](Get-ExecutionPolicy -Scope $_ -ErrorAction Stop) } |
+                    Where-Object { $_ -ne 'Undefined' } | Select-Object -First 1
+                $session = [string](Get-ExecutionPolicy -ErrorAction Stop)
+            } catch {
+                # The session can't load the module that tells us the policy.
+                return ''
+            }
+            # These two policies refuse or question unsigned scripts from
+            # elsewhere: on a network path, or marked as downloaded, as files
+            # extracted from a ZIP can be.
+            $local = try {
+                $root = [System.IO.Path]::GetPathRoot($GhosttyIntegrationDir)
+                $root -notmatch '^[\\/]{2}' -and
+                    (New-Object System.IO.DriveInfo $root).DriveType -ne 'Network' -and
+                    -not (Get-ChildItem -LiteralPath $GhosttyIntegrationDir -Filter '*ssh.ps1' |
+                        Get-Item -Stream Zone.Identifier -ErrorAction SilentlyContinue)
+            } catch { $false }
+            $allowed = @('Bypass')
+            if ($local) { $allowed += 'RemoteSigned', 'Unrestricted' }
+            if ($group -and $group -notin $allowed) { return '' }
+            if ($session -in $allowed) { return 'script' }
+            return 'function'
+        }
+        switch (__ghostty_ssh_form) {
+            'script' {
+                # An external script preserves both $? and LASTEXITCODE when SSH fails.
+                Set-Alias -Name ssh -Value (Join-Path $GhosttyIntegrationDir 'ssh.ps1')
+            }
+            'function' {
+                # A function preserves LASTEXITCODE, but $? is always true.
+                $Function:__ghostty_ssh = [scriptblock]::Create((Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $GhosttyIntegrationDir 'ssh.ps1')))
+                Set-Alias -Name ssh -Value __ghostty_ssh
+            }
+        }
+        Remove-Item Function:\__ghostty_ssh_form
     }
 }
 

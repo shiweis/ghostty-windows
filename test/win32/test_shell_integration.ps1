@@ -154,6 +154,7 @@ $originalPath = $env:PATH
 $originalBin = $env:GHOSTTY_BIN_DIR
 $originalBinName = $env:GHOSTTY_BIN_NAME
 $originalRecord = $env:GHOSTTY_TEST_SSH_RECORD
+$originalResources = $env:GHOSTTY_RESOURCES_DIR
 try {
     New-Item -ItemType Directory -Path $scratch | Out-Null
     $source = Join-Path $scratch 'Arguments.cs'
@@ -168,6 +169,8 @@ class Arguments {
         var path = Environment.GetEnvironmentVariable("GHOSTTY_TEST_SSH_RECORD");
         File.WriteAllLines(path, Array.ConvertAll(args, a =>
             Convert.ToBase64String(Encoding.UTF8.GetBytes(a))));
+        File.WriteAllText(path + ".policy",
+            Environment.GetEnvironmentVariable("PSExecutionPolicyPreference") ?? "none");
         if (Array.IndexOf(args, "read-stdin") >= 0)
             Console.WriteLine(Console.ReadLine());
         return 37;
@@ -225,6 +228,96 @@ class Arguments {
         }
     }
 
+    # The same under each policy of a session that did not ask for one.
+    # Restricted is the default of Windows PowerShell and runs no script file,
+    # so load the integration the way setupPowershell does.
+    $engine = (Get-Process -Id $PID).Path
+    $powershellDir = Split-Path -Parent (Resolve-Path -LiteralPath $IntegrationPath).ProviderPath
+    $resources = Join-Path $scratch 'resources'
+    $installed = Join-Path $resources 'shell-integration\powershell'
+    New-Item -ItemType Directory -Path $installed | Out-Null
+    Copy-Item -Path (Join-Path $powershellDir '*.ps1') -Destination $installed
+    $env:GHOSTTY_RESOURCES_DIR = $resources
+    $env:GHOSTTY_SHELL_FEATURES = 'ssh-env,ssh-terminfo'
+    $child = @'
+$ProgressPreference = 'SilentlyContinue'
+# What a profile may have set, and names that are the user's own.
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$sshPolicy = $groupPolicy = $sshScript = $path = $policy = 'mine'
+$nativeArgs = @('-o', 'UserKnownHostsFile=C:\known hosts', 'test-host',
+    'echo "remote command"', 'path with spaces\', 'a\"b', '|&$', [string][char]0x6d4b, '')
+. ([scriptblock]::Create((Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $env:GHOSTTY_RESOURCES_DIR 'shell-integration\powershell\ghostty-shell-integration.ps1'))))
+"prompt=$([bool](Test-Path Function:\__ghostty_original_prompt))"
+# Never reach for the real ssh.
+if (-not (Test-Path Alias:ssh)) { 'no ssh wrapper'; exit 1 }
+ssh @nativeArgs
+"succeeded=$?"
+"code=$LASTEXITCODE"
+"stdin=$('through stdin' | ssh read-stdin)"
+"variables=$sshPolicy,$groupPolicy,$sshScript,$path,$policy"
+'@
+    function Invoke-PolicySession([string]$Policy) {
+        Remove-Item -LiteralPath $env:GHOSTTY_TEST_SSH_RECORD -ErrorAction SilentlyContinue
+        # The last call in the session is the one with standard input.
+        $text = $child.Replace('"stdin=', 'Copy-Item -LiteralPath $env:GHOSTTY_TEST_SSH_RECORD "$env:GHOSTTY_TEST_SSH_RECORD.first"' + "`n" + '"stdin=')
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($text))
+        # Calling an engine from itself would exchange objects, not text.
+        $start = New-Object System.Diagnostics.ProcessStartInfo
+        $start.FileName = $engine
+        $start.Arguments = "-NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $encoded"
+        $start.EnvironmentVariables.Remove('PSExecutionPolicyPreference')
+        if ($Policy) { $start.Arguments = "-ExecutionPolicy $Policy " + $start.Arguments }
+        $start.UseShellExecute = $false
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $process = [System.Diagnostics.Process]::Start($start)
+        $errors = $process.StandardError.ReadToEndAsync()
+        $text = $process.StandardOutput.ReadToEnd().Trim() -replace '\r?\n', '|'
+        $process.WaitForExit()
+        $process.Dispose()
+        if ($errors.Result) { $text += ' errors: ' + $errors.Result }
+        return $text
+    }
+    $expected = @('+ssh', '--' | ForEach-Object { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_)) })
+    foreach ($case in @(
+            @{ Policy = 'Restricted'; Succeeded = $true },
+            @{ Policy = 'RemoteSigned'; Succeeded = $false },
+            @{ Policy = 'RemoteSigned'; Succeeded = $true; Network = $true },
+            @{ Policy = 'Unrestricted'; Succeeded = $true; Network = $true },
+            @{ Policy = '' },
+            @{ Policy = 'RemoteSigned'; Succeeded = $true; Marked = $true })) {
+        $name = if ($case.Policy) { $case.Policy } else { 'The policy of this computer' }
+        $env:GHOSTTY_RESOURCES_DIR = $resources
+        if ($case.Network) {
+            # A host name with dots makes a file remote without any mark.
+            $name += ' with files on the network'
+            $env:GHOSTTY_RESOURCES_DIR = '\\127.0.0.1\' + $resources.Replace(':', '$')
+            if (-not (Test-Path -LiteralPath $env:GHOSTTY_RESOURCES_DIR)) {
+                Write-Output "SKIP=$name (no administrative share)"
+                continue
+            }
+        }
+        if ($case.Marked) {
+            # What Explorer puts on files it extracts from a downloaded ZIP.
+            $name += ' with downloaded files'
+            Get-ChildItem -LiteralPath $installed | ForEach-Object {
+                Set-Content -LiteralPath $_.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+            }
+        }
+        # A function cannot report a failure through $?; the script file can.
+        $want = "prompt=True|succeeded=$($case.Succeeded)|code=37|stdin=through stdin|variables=mine,mine,mine,mine,mine"
+        $got = Invoke-PolicySession $case.Policy
+        if (-not $case.Policy) { $got = $got -replace 'succeeded=(True|False)', 'succeeded=' }
+        if ($got -cne $want) { Write-Output "wanted [$want]"; Write-Output "got    [$got]" }
+        Assert-True ($got -ceq $want) "$name loads the integration and runs ssh through it"
+        $actual = [IO.File]::ReadAllLines("$env:GHOSTTY_TEST_SSH_RECORD.first")
+        Assert-True (($actual -join '|') -ceq (($expected + $nativeRecord) -join '|')) "$name forwards native SSH arguments"
+        Remove-Item -LiteralPath "$env:GHOSTTY_TEST_SSH_RECORD.first"
+        $want = if ($case.Policy) { $case.Policy } else { 'none' }
+        Assert-True ([IO.File]::ReadAllText("$env:GHOSTTY_TEST_SSH_RECORD.policy") -ceq $want) "$name gives ssh the policy variable of the session"
+    }
+
     # A build that does not export the name is upstream's, whose executable
     # is ghostty.exe.
     Move-Item -LiteralPath $probe -Destination (Join-Path $scratch 'ghostty.exe')
@@ -242,6 +335,7 @@ class Arguments {
     $env:GHOSTTY_BIN_NAME = $originalBinName
     $env:GHOSTTY_SHELL_FEATURES = $originalFeatures
     $env:GHOSTTY_TEST_SSH_RECORD = $originalRecord
+    $env:GHOSTTY_RESOURCES_DIR = $originalResources
     $global:LASTEXITCODE = $originalExitCode
     if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force }
 }

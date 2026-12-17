@@ -43,7 +43,8 @@ shell.
 
 Windows PowerShell 5.1 (`powershell.exe`) and PowerShell 7 (`pwsh.exe`) load
 the bundled integration script automatically. You do not edit your PowerShell
-profile, and the script keeps your existing prompt. It gives the terminal:
+profile or the execution policy, and the script keeps your existing prompt. It
+gives the terminal:
 
 - **Prompt marks**, so [[Ctrl+Shift+↑]] and [[Ctrl+Shift+↓]] jump between
   prompts and {{name}} can tell when a command finishes.
