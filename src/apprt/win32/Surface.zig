@@ -19,6 +19,7 @@ const Window = @import("Window.zig");
 const w32 = @import("win32.zig");
 const Clipboard = @import("Clipboard.zig");
 const Scrollbar = @import("Scrollbar.zig").Scrollbar;
+const Accessibility = @import("Accessibility.zig");
 
 const log = std.log.scoped(.win32);
 
@@ -207,6 +208,10 @@ presented_size: std.atomic.Value(u64) = .init(0),
 /// Created lazily after the surface HWND exists.
 scrollbar: ?*Scrollbar = null,
 drag_handle: @import("PaneDrag.zig") = .{},
+
+/// What screen readers see of this pane. Null until a UI Automation client
+/// asks for it. The UI thread sets it, and the renderer thread reads it.
+accessibility: std.atomic.Value(?*Accessibility) = .init(null),
 
 /// The current mouse cursor. Cached so WM_SETCURSOR can restore it
 /// (DefWindowProc resets the cursor to the class cursor on every
@@ -405,6 +410,11 @@ pub fn initWithOptions(
         if (self.hwnd) |owned| _ = w32.DestroyWindow(owned);
         self.hwnd = null;
     }
+    // A client can ask for the provider before the core surface is ready.
+    errdefer if (self.accessibility.swap(null, .acq_rel)) |accessibility| {
+        accessibility.detach();
+        accessibility.release();
+    };
 
     // Accept dropped files so a file dragged onto the terminal pastes
     // its path. WM_DROPFILES is delivered to surfaceWndProc.
@@ -502,6 +512,8 @@ pub fn initWithOptions(
     // (triggered by ShowWindow, wglCreateContext, etc.) must be ignored.
     self.core_surface_ready = true;
     self.core_surface_initialized = true;
+    if (self.accessibility.load(.acquire)) |accessibility|
+        accessibility.attach(&self.core_surface.renderer_state);
     app.requestPaletteRefresh();
 }
 /// The presenter runs on the renderer thread. Once it returns, the thread
@@ -693,6 +705,8 @@ pub fn backgroundOpacityOverride(self: *const Surface) ?f64 {
 }
 
 pub fn deinit(self: *Surface) void {
+    // Before the terminal it reads is freed.
+    if (self.accessibility.load(.acquire)) |accessibility| accessibility.detach();
     self.withdrawDesktopNotifications();
     self.bell.closeAudio();
     self.drag_handle.deinit();
@@ -713,12 +727,16 @@ pub fn deinit(self: *Surface) void {
             // A wedged surface thread can still SetEvent the frame_event
             // (signalFrameDrawn), use the WGL context, and SwapBuffers the
             // DC, so leave all three alive alongside everything the core
-            // deinit leaked. GUI-only resources are still safe to destroy.
+            // deinit leaked, and the accessibility state it reports to.
+            // GUI-only resources are still safe to destroy.
             self.leaked = true;
             self.deinitGui();
             return;
         }
     }
+
+    // The renderer thread, which reports frames to it, is gone.
+    if (self.accessibility.swap(null, .acq_rel)) |accessibility| accessibility.release();
 
     if (self.frame_event) |event| {
         _ = w32.CloseHandle(event);
@@ -1139,6 +1157,7 @@ pub fn setVisible(self: *Surface, visible: bool) void {
         self.drag_handle.hide();
         if (self.link_preview_hwnd) |h| _ = w32.ShowWindow(h, w32.SW_HIDE);
     }
+    if (self.accessibility.load(.acquire)) |accessibility| accessibility.setVisible(visible);
     if (!self.core_surface_ready) return;
     if (self.last_reported_visible == visible) return;
     self.last_reported_visible = visible;
@@ -1557,6 +1576,7 @@ pub fn setTitle(self: *Surface, title: [:0]const u8) void {
     @memcpy(self.title[0..len], title[0..len]);
     self.title[len] = 0;
     self.title_len = len;
+    self.updateAccessibleTitle();
     self.app.requestPaletteRefresh();
     self.parent_window.surfaceTitleChanged(self);
 }
@@ -1574,8 +1594,35 @@ pub fn setTitleOverride(self: *Surface, title: []const u8) !void {
     const next = if (title.len == 0) null else try alloc.dupeSentinel(u8, title, 0);
     if (self.title_override) |old| alloc.free(old);
     self.title_override = next;
+    self.updateAccessibleTitle();
     self.parent_window.surfaceTitleChanged(self);
     self.app.requestPaletteRefresh();
+}
+
+fn updateAccessibleTitle(self: *Surface) void {
+    if (self.accessibility.load(.acquire)) |accessibility| accessibility.setTitle(self.effectiveTitle());
+}
+
+/// Handle the WM_GETOBJECT of a UI Automation client. Null if there is no
+/// provider to return.
+pub fn handleGetObject(self: *Surface, wparam: usize, lparam: isize) ?isize {
+    const hwnd = self.hwnd orelse return null;
+    const accessibility = self.accessibility.load(.acquire) orelse accessibility: {
+        const created = Accessibility.create(
+            hwnd,
+            self.effectiveTitle(),
+            if (self.core_surface_ready) .init(self.core_surface.size) else .{},
+            w32.GetFocus() == hwnd,
+            self.last_reported_visible orelse true,
+        ) catch |err| {
+            log.warn("could not create a UI Automation provider: {}", .{err});
+            return null;
+        };
+        if (self.core_surface_ready) created.attach(&self.core_surface.renderer_state);
+        self.accessibility.store(created, .release);
+        break :accessibility created;
+    };
+    return accessibility.getObject(wparam, lparam);
 }
 
 /// Toggle fullscreen mode. Delegates to the parent Window.
@@ -4249,6 +4296,7 @@ fn sendText(self: *Surface, utf16: []const u16) bool {
     else
         null;
     defer if (heap_buf) |buf| alloc.free(buf);
+    if (self.accessibility.load(.acquire)) |accessibility| accessibility.typed(utf16);
     const utf8_buf = heap_buf orelse &stack_buf;
     const len = std.unicode.utf16LeToUtf8(utf8_buf, utf16) catch |err| {
         log.warn("text utf16→utf8 error: {}", .{err});
@@ -4625,6 +4673,7 @@ fn expectKeyText(self: *Surface, vk: u16, lparam: isize, comptime native: type) 
 /// posts one WM_CHAR per UTF-16 unit for exactly the keys that translate to
 /// text, control characters such as Enter and Tab included.
 fn setKeyText(self: *Surface, text: []const u16) void {
+    if (self.accessibility.load(.acquire)) |accessibility| accessibility.typed(text);
     const len = @min(text.len, self.key_text.len);
     @memcpy(self.key_text[0..len], text[0..len]);
     self.key_text_units = @intCast(len);
@@ -4926,6 +4975,8 @@ pub fn signalFrameDrawn(self: *Surface, width: u32, height: u32) void {
     if (self.frame_event) |event| {
         _ = w32.SetEvent(event);
     }
+    if (self.accessibility.load(.acquire)) |accessibility|
+        accessibility.frameDrawn(.init(self.core_surface.renderer.size));
 }
 
 /// Handle WM_SETFOCUS / WM_KILLFOCUS.
@@ -4936,6 +4987,7 @@ fn withdrawDesktopNotifications(self: *Surface) void {
 }
 
 pub fn handleFocus(self: *Surface, focused: bool) void {
+    if (self.accessibility.load(.acquire)) |accessibility| accessibility.setFocused(focused);
     if (!self.core_surface_ready) return;
     if (focused) {
         self.clearBell();

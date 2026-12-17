@@ -6,6 +6,17 @@ includes the underlying upstream commit when known.
 
 ## Unreleased
 
+### Screen readers
+
+- Let screen readers read the terminal. Each pane gives its visible text, caret
+  and selection through UI Automation, the interface that Narrator and NVDA use,
+  by character, word and line.
+- New output in the focused pane is announced. Text that you type is not
+  announced a second time when the program echoes it.
+- Moving the focus between panes, tabs and windows is announced.
+- The scrollback is readable when you scroll to it. Colors and other text
+  styles are not reported, and a screen reader cannot change the selection.
+
 ### Installer
 
 - Install GhostWin with `ghostwin-x64-<version>-setup.exe`. It installs for

@@ -530,6 +530,7 @@ bash test/win32/ghostty_test.sh reply_feedback
 bash test/win32/ghostty_test.sh mouse_reporting
 bash test/win32/ghostty_test.sh visibility
 bash test/win32/ghostty_test.sh injected_text
+bash test/win32/ghostty_test.sh accessibility
 ```
 
 The resize test uses a file handshake. The overview test sends messages only
@@ -549,6 +550,10 @@ bare characters to a test-owned terminal and checks that a stand-in program
 receives each one once, and none in read-only mode. Posted messages cannot
 carry the character that real `SendInput` stores, so this test does not cover
 text typed with the emoji panel, voice typing, or a touch keyboard.
+The accessibility test is a UI Automation client in its own process. It reads a
+test-owned window the way a screen reader does, checks the events for output,
+typing and focus, and moves the focus between two panes while it reads them.
+It does not replace a check with Narrator or NVDA.
 These tests use no desktop-global keyboard/mouse injection. The harness stages the
 app under Windows `%TEMP%`. The `resize` and `window_properties` cases also
 avoid global input. Each test removes its working directory under `%TEMP%`

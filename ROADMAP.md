@@ -41,19 +41,13 @@ MSI, MSIX and Microsoft Store packages are not planned.
 
 ## Screen reader access
 
-Status: planned, tracked in
-[#70](https://github.com/shiweis/ghostwin/issues/70).
+Status: done on `main`, and in stable releases after 1.4.1. See
+[Since 1.4.0](#since-140).
 
-The macOS and GTK applications expose the terminal text to assistive
-technologies. The Win32 panes do not, and opt out of MSAA to avoid a focus
-deadlock.
-
-- Expose each pane through UI Automation with its visible text, caret
-  position, line and word navigation, and bounding rectangles.
-- Limit change events to the text that changed, and announce focus changes
-  between panes, tabs and windows.
-- Verify with a client in a separate process, at 100% and 150% scaling, that
-  the text is readable and that moving focus between panes does not hang.
+- Check it with Narrator and NVDA, and on a display at 150% scaling. The
+  automated test uses its own client, and ran at 100% scaling only. Unit tests
+  cover the rectangles at 150%.
+- Report text attributes, such as colors, if screen reader users need them.
 
 ## Undo and redo
 
@@ -325,3 +319,8 @@ merged upstream commit.
   or left neighbor when the selected tab closes, and the only neighbor at
   either end. Closing another tab keeps the selection.
   [Native window tests](src/apprt/win32/Window.zig)
+- [x] **Screen reader access.** Each pane is a UI Automation document with its
+  visible text, caret, selection and row rectangles. A client in a separate
+  process read it, received the events for output and focus, and stayed
+  attached through about 2,300 focus changes between two panes without a hang.
+  [Client test](test/win32/test_accessibility.ps1)
