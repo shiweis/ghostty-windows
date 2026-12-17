@@ -483,12 +483,12 @@ The `check_for_updates` action still forces a check in every mode.
 
 ### Install kinds
 
-The updater acts according to how GhostWin was installed, decided at
-startup:
+The updater acts according to how GhostWin was installed, decided at each
+check:
 
 | Kind      | Detected by                                    | On a newer version                                          |
 | --------- | ---------------------------------------------- | ----------------------------------------------------------- |
-| installed | `app-<version>\` exists beside `ghostwin.exe`  | Offer or perform the install                                |
+| installed | Setup's uninstall entry names this directory   | Offer or perform the install                                |
 | managed   | a `package-manager` file beside `ghostwin.exe` | Notify and name the manager's update command                |
 | portable  | neither                                        | Notify; clicking opens the release page (today's behaviour) |
 
@@ -507,15 +507,17 @@ after an in-app update.
    equal version. A development build on the tip channel compares the
    manifest's `published_at` with its own build time instead, because its
    version number always sorts before a tip version.
-   Stop too if `app-<version>\` for that version exists: a GhostWin that was
-   running during an update still has the old version number.
+   Stop too if the version that Setup registered for this directory is the
+   same or newer: a GhostWin that was running during an update still has the
+   old version number. Version directories do not count, because an
+   interrupted update can leave one behind.
 3. `check`, or any kind other than installed: show the balloon. For the
    installed kind the text is "Click to install" and a click continues at
    step 4.
 4. Download `assets.installer` to `%LOCALAPPDATA%\ghostty\updates\`.
 5. Verify it (below).
 6. Run it with
-   `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=<file>`.
+   `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=<this copy> /LOG=<file>`.
 7. On exit code 0, show "GhostWin <version> is installed and will be used the
    next time GhostWin starts", and delete the download.
 
@@ -541,9 +543,11 @@ once.
 Any failure (network, missing manifest, mismatch, non-zero installer exit)
 is logged. It is shown as a balloon that links to the release page if the user
 asked for the check or the update, or if an update failed in `download` mode.
-An automatic check that cannot reach GitHub says nothing. A version that failed
-verification is not downloaded again by an automatic check of the same process.
-Nothing retries in a loop.
+An automatic check that cannot reach GitHub says nothing. Automatic checks do
+not try an installer again that failed its verification or its run; they know it
+by its hash, in the `failed` file of the `updates` folder. Nothing retries in a
+loop. If a tip build was replaced during its download, the updater continues
+with the new one.
 
 ### Channel changes
 

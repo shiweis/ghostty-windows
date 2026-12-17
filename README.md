@@ -458,7 +458,8 @@ Automatic checks run at startup and once a day, at most once per hour.
 
 - `auto-update = check`, the default, shows a notification. Clicking it installs
   the update if GhostWin came from the installer, and opens the download page
-  if it came from the ZIP.
+  if it came from the ZIP. An icon in the notification area stays until you
+  click it.
 - `auto-update = download` installs updates without asking. A copy from the ZIP
   still only notifies.
 - `auto-update = off` turns automatic checks off. The `check_for_updates` action

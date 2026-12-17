@@ -24,6 +24,10 @@ pub const exe_name = "ghostwin";
 /// The GitHub repository that publishes releases, as `owner/name`.
 pub const repository = "shiweis/ghostwin";
 
+/// `AppGuid` in `dist/windows/installer/ghostwin.iss`, which names the
+/// uninstall entry of an installed copy. Neither ever changes.
+pub const installer_guid = "5AE9D390-71CC-4D51-9D5B-29D1AE546650";
+
 test "the product name does not carry the upstream mark" {
     const testing = std.testing;
     inline for (.{ name, exe_name, repository }) |value| {

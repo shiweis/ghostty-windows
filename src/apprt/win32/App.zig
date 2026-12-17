@@ -680,6 +680,7 @@ pub fn terminate(self: *App) void {
         self.quick_terminal = null;
     }
 
+    self.removeUpdateIcon();
     if (self.msg_hwnd) |hwnd| {
         // Clear GWLP_USERDATA before destroying so msgWndProc sees
         // userdata=0 and falls through to DefWindowProc for any
@@ -2026,28 +2027,59 @@ fn startUpdate(self: *App, trigger: Updater.Trigger) void {
         log.debug("skipping update check (checked recently)", .{});
         return;
     }
-    const started = Updater.start(.{
+    const answer = Updater.start(.{
         .hwnd = hwnd,
         .message = WM_APP_UPDATE,
         .trigger = trigger,
         .download = mode == .download,
         .channel = self.config.@"auto-update-channel" orelse build_config.release_channel,
     });
-    if (started and trigger == .install)
-        self.showUpdateBalloon(product.name ++ " Update", "Downloading and installing the update.", .nothing);
+    if (trigger == .automatic) return;
+    if (answer) |event| self.showUpdateEvent(&event);
 }
 
 /// Tell the user how a check or an installation ended.
 fn showUpdateEvent(self: *App, event: *const Updater.Event) void {
     var buf: [256]u8 = undefined;
     const message = UpdateMessage.init(&buf, event) catch return;
-    self.showUpdateBalloon(message.title, message.body, message.click);
+    self.showUpdateBalloon(message);
+}
+
+/// Do what the notification offered. Its icon goes with it.
+fn clickUpdate(self: *App) void {
+    const click = self.update_click;
+    self.update_click = .nothing;
+    self.removeUpdateIcon();
+    switch (click) {
+        .nothing => {},
+        .install => self.startUpdate(.install),
+        .release_page => |channel| {
+            var buf: [256]u16 = undefined;
+            const len = std.unicode.utf8ToUtf16Le(buf[0 .. buf.len - 1], Updater.releasePage(channel)) catch return;
+            buf[len] = 0;
+            _ = w32.ShellExecuteW(null, std.unicode.utf8ToUtf16LeStringLiteral("open"), @ptrCast(&buf), null, null, w32.SW_SHOW);
+        },
+    }
+}
+
+fn removeUpdateIcon(self: *App) void {
+    const hwnd = self.msg_hwnd orelse return;
+    _ = w32.KillTimer(hwnd, NOTIF_UPDATE_TIMER_ID);
+    var nid: w32.NOTIFYICONDATAW = std.mem.zeroes(w32.NOTIFYICONDATAW);
+    nid.cbSize = @sizeOf(w32.NOTIFYICONDATAW);
+    nid.hWnd = hwnd;
+    nid.uID = NOTIF_UPDATE_UID;
+    _ = w32.Shell_NotifyIconW(w32.NIM_DELETE, &nid);
 }
 
 const UpdateMessage = struct {
     title: []const u8,
     body: []const u8,
     click: UpdateClick,
+    /// Keep the icon in the notification area until it is clicked. Windows
+    /// drops a notification together with its icon, and nobody may be there
+    /// to see this one.
+    stays: bool = false,
 
     fn init(buf: []u8, event: *const Updater.Event) std.fmt.BufPrintError!UpdateMessage {
         // Build metadata tells a person nothing.
@@ -2059,16 +2091,29 @@ const UpdateMessage = struct {
                 .title = product.name ++ " Update Available",
                 .body = try std.fmt.bufPrint(buf, "Version {s} is available.\nClick to open the download page.", .{version}),
                 .click = page,
+                .stays = true,
             },
             .installable => .{
                 .title = product.name ++ " Update Available",
                 .body = try std.fmt.bufPrint(buf, "Version {s} is available.\nClick to install it. Open sessions keep running.", .{version}),
                 .click = .install,
+                .stays = true,
             },
             .managed => .{
                 .title = product.name ++ " Update Available",
                 .body = try std.fmt.bufPrint(buf, "Version {s} is available.\nUpdate it with {s}.", .{ version, event.manager() }),
                 .click = page,
+                .stays = true,
+            },
+            .installing => .{
+                .title = product.name ++ " Update",
+                .body = try std.fmt.bufPrint(buf, "Downloading and installing version {s}.", .{version}),
+                .click = .nothing,
+            },
+            .in_progress => .{
+                .title = product.name ++ " Update",
+                .body = product.name ++ " is already checking for an update or installing one.",
+                .click = .nothing,
             },
             .installed => .{
                 .title = product.name ++ " Updated",
@@ -2092,7 +2137,9 @@ const UpdateMessage = struct {
     }
 };
 
-fn showUpdateBalloon(self: *App, title: []const u8, body: []const u8, click: UpdateClick) void {
+fn showUpdateBalloon(self: *App, message: UpdateMessage) void {
+    const title = message.title;
+    const body = message.body;
     const hwnd = self.msg_hwnd orelse return;
     var nid: w32.NOTIFYICONDATAW = std.mem.zeroes(w32.NOTIFYICONDATAW);
     nid.cbSize = @sizeOf(w32.NOTIFYICONDATAW);
@@ -2109,14 +2156,17 @@ fn showUpdateBalloon(self: *App, title: []const u8, body: []const u8, click: Upd
     if (title.len >= nid.szInfoTitle.len or body.len >= nid.szInfo.len) return;
     _ = std.unicode.utf8ToUtf16Le(&nid.szInfoTitle, title) catch return;
     _ = std.unicode.utf8ToUtf16Le(&nid.szInfo, body) catch return;
-    @memcpy(nid.szTip[0..product.name_w.len], product.name_w);
+    _ = std.unicode.utf8ToUtf16Le(nid.szTip[0 .. nid.szTip.len - 1], title) catch return;
 
-    self.update_click = click;
+    self.update_click = message.click;
     // Fails when the icon of an earlier balloon is still there, which
     // NIM_MODIFY then updates.
     _ = w32.Shell_NotifyIconW(w32.NIM_ADD, &nid);
     _ = w32.Shell_NotifyIconW(w32.NIM_MODIFY, &nid);
-    _ = w32.SetTimer(hwnd, NOTIF_UPDATE_TIMER_ID, 10000, null);
+    if (message.stays)
+        _ = w32.KillTimer(hwnd, NOTIF_UPDATE_TIMER_ID)
+    else
+        _ = w32.SetTimer(hwnd, NOTIF_UPDATE_TIMER_ID, 10000, null);
 }
 
 /// Start the quit timer. Called when the last surface closes.
@@ -2782,27 +2832,10 @@ fn msgWndProc(
             }
             return 0;
         }
-        if (wparam == NOTIF_UPDATE_UID and event == w32.NIN_BALLOONUSERCLICK) {
-            const click = app.update_click;
-            app.update_click = .nothing;
-            switch (click) {
-                .nothing => {},
-                .install => app.startUpdate(.install),
-                .release_page => |channel| {
-                    var url_buf: [256]u16 = undefined;
-                    const url = Updater.releasePage(channel);
-                    const url_len = std.unicode.utf8ToUtf16Le(url_buf[0 .. url_buf.len - 1], url) catch return 0;
-                    url_buf[url_len] = 0;
-                    _ = w32.ShellExecuteW(
-                        null,
-                        std.unicode.utf8ToUtf16LeStringLiteral("open"),
-                        @ptrCast(&url_buf),
-                        null,
-                        null,
-                        w32.SW_SHOW,
-                    );
-                },
-            }
+        if (wparam == NOTIF_UPDATE_UID and
+            (event == w32.NIN_BALLOONUSERCLICK or event == w32.WM_LBUTTONUP))
+        {
+            app.clickUpdate();
         }
         return 0;
     }
@@ -2830,12 +2863,7 @@ fn msgWndProc(
         return 0;
     }
     if (msg == w32.WM_TIMER and wparam == NOTIF_UPDATE_TIMER_ID) {
-        _ = w32.KillTimer(hwnd, wparam);
-        var nid: w32.NOTIFYICONDATAW = std.mem.zeroes(w32.NOTIFYICONDATAW);
-        nid.cbSize = @sizeOf(w32.NOTIFYICONDATAW);
-        nid.hWnd = hwnd;
-        nid.uID = NOTIF_UPDATE_UID;
-        _ = w32.Shell_NotifyIconW(w32.NIM_DELETE, &nid);
+        app.removeUpdateIcon();
         return 0;
     }
 

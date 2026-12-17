@@ -4025,7 +4025,8 @@ term: []const u8 = "xterm-ghostty",
 ///  * `check` - Check for updates and notify the user if an update is
 ///    available, but do not automatically download or install the update.
 ///  * `download` - Check for updates, automatically download the update,
-///    notify the user, but do not automatically install the update.
+///    and notify the user. On macOS, do not automatically install the update.
+///    On Windows, also install it, as described above.
 ///
 /// On macOS, if unset, we defer to Sparkle's default behavior, which respects the
 /// preference stored in the standard user defaults (`defaults(1)`).

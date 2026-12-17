@@ -5,7 +5,7 @@
 //! An install never touches a running GhostWin: Setup puts the new version
 //! beside the old one, and it is used from the next start. A process that was
 //! running before an update therefore still has the old version number, so
-//! "is there something to install" also looks at what is already on disk.
+//! "is there something to install" also asks which version Setup registered.
 //!
 //! The privacy policy (site/content/privacy.md) describes the requests made
 //! here. Change it together with them.
@@ -64,6 +64,10 @@ pub const Event = struct {
         installable,
         /// Newer version; the package manager in `manager` installs it.
         managed,
+        /// Asked for by a person; the answer follows when Setup ends.
+        installing,
+        /// A job of this or another GhostWin is already running.
+        in_progress,
         /// The version is on disk and used from the next start.
         installed,
         up_to_date,
@@ -119,10 +123,14 @@ pub fn claimCheck(alloc: Allocator, force: bool) bool {
     const io = global.io();
     const dir = global.environ().getAlloc(alloc, "LOCALAPPDATA") catch return true;
     defer alloc.free(dir);
-    const path = std.fs.path.join(alloc, &.{ dir, "ghostty", "update_check_at" }) catch return true;
+    const path = checkFile(alloc, dir) catch return true;
     defer alloc.free(path);
 
     return claimCheckAt(alloc, path, std.Io.Clock.now(.real, io).toSeconds(), force);
+}
+
+fn checkFile(alloc: Allocator, local_app_data: []const u8) ![]const u8 {
+    return std.fs.path.join(alloc, &.{ local_app_data, "ghostty", "update_check_at" });
 }
 
 fn claimCheckAt(alloc: Allocator, path: []const u8, now: i64, force: bool) bool {
@@ -149,20 +157,16 @@ fn claimCheckAt(alloc: Allocator, path: []const u8, now: i64, force: bool) bool 
 /// Set while a job runs in this process.
 var busy: std.atomic.Value(bool) = .init(false);
 
-/// The installer that failed its check, by the hash its manifest gave. Only
-/// the running job uses it.
-var rejected: ?[Sha256.digest_length]u8 = null;
-
-/// Start a job. False when one is already running or no thread can start.
-pub fn start(options: Options) bool {
-    if (busy.swap(true, .acq_rel)) return false;
+/// Start a job. Returns the answer when there will be none from a job.
+pub fn start(options: Options) ?Event {
+    if (busy.swap(true, .acq_rel)) return .{ .kind = .in_progress, .channel = options.channel };
     const thread = std.Thread.spawn(.{}, run, .{options}) catch |err| {
         log.warn("failed to start the update thread: {}", .{err});
         busy.store(false, .release);
-        return false;
+        return .{ .kind = .failed, .channel = options.channel };
     };
     thread.detach();
-    return true;
+    return null;
 }
 
 /// The thread uses nothing that belongs to App: GhostWin may exit while a
@@ -173,17 +177,21 @@ fn run(options: Options) void {
     var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
     defer arena.deinit();
 
-    const event = runJob(arena.allocator(), options) orelse return;
+    if (runJob(arena.allocator(), options)) |event| post(options, event);
+}
+
+fn post(options: Options, event: Event) void {
     const owned = std.heap.smp_allocator.create(Event) catch return;
     owned.* = event;
     if (w32.PostMessageW(options.hwnd, options.message, @intFromPtr(owned), 0) == 0) owned.destroy();
 }
 
 fn runJob(alloc: Allocator, options: Options) ?Event {
-    const job = Job.init(alloc, options.channel) catch |err| {
+    var job = Job.init(alloc, options.channel) catch |err| {
         log.warn("update check could not start err={}", .{err});
         return if (options.trigger == .automatic) null else .{ .kind = .failed, .channel = options.channel };
     };
+    job.progress = options;
     return job.perform(options.trigger, options.download);
 }
 
@@ -233,20 +241,13 @@ const Manifest = struct {
     }
 };
 
-const InstallKind = union(enum) {
-    /// Extracted by hand.
-    portable,
-    /// Came from the installer.
-    installed,
-    /// Came from the named package manager.
-    managed: []const u8,
-};
-
 const Job = struct {
     alloc: Allocator,
     io: std.Io,
     channel: Channel,
     endpoint: Endpoint,
+    /// Where to announce an installation that a person started.
+    progress: ?Options = null,
     current: std.SemanticVersion = build_config.version,
     current_string: []const u8 = build_config.version_string,
     /// When the running executable was built, in the manifest's format.
@@ -255,6 +256,9 @@ const Job = struct {
     exe_dir: []const u8,
     /// Downloads and Setup's log go here.
     download_dir: []const u8,
+    /// When the last check was; see `claimCheck`.
+    check_file: []const u8,
+    uninstall_key: [:0]const u16 = L("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{" ++ product.installer_guid ++ "}_is1"),
     mutex_name: [:0]const u16 = L("Local\\" ++ product.name ++ "Update"),
 
     fn init(alloc: Allocator, channel: Channel) !Job {
@@ -269,51 +273,86 @@ const Job = struct {
             .built_at = timestamp(@intCast(@max(0, stat.mtime.toSeconds()))),
             .exe_dir = std.fs.path.dirname(exe) orelse return error.NoDirectory,
             .download_dir = try std.fs.path.join(alloc, &.{ local, "ghostty", "updates" }),
+            .check_file = try checkFile(alloc, local),
         };
     }
 
     fn perform(self: *const Job, trigger: Trigger, download: bool) ?Event {
         const quiet = trigger == .automatic;
-        const manifest = self.fetchManifest() catch |err| {
+        var manifest = self.fetchManifest() catch |err| {
             // Being offline is normal, so an automatic check does not say so.
             log.info("update check failed err={}", .{err});
             return if (quiet) null else self.event(.failed, "");
         };
+        const registered = self.registeredVersion();
+        if (registered) |version| {
+            // Updated while this process ran, perhaps on the other channel.
+            if (isLater(version, self.current_string) and !isLater(manifest.version, version))
+                return if (quiet) null else self.event(.installed, version);
+        }
         if (!self.isNewer(manifest)) {
             log.debug("up to date: current={s} latest={s}", .{ self.current_string, manifest.version });
             return if (quiet) null else self.event(.up_to_date, "");
         }
         log.info("update available: current={s} latest={s}", .{ self.current_string, manifest.version });
 
-        // Before the install kind: Setup removes this version's directory, by
-        // which that is told, once no older GhostWin runs.
-        if (self.hasVersion(manifest.version))
-            return if (quiet) null else self.event(.installed, manifest.version);
-        switch (self.installKind()) {
-            .portable => return self.event(.available, manifest.version),
-            .managed => |manager| {
-                var result = self.event(.managed, manifest.version);
-                result.manager_len = manager.len;
-                @memcpy(result.manager_buf[0..manager.len], manager);
-                return result;
-            },
-            .installed => {},
+        if (self.packageManager()) |manager| {
+            var result = self.event(.managed, manifest.version);
+            result.manager_len = manager.len;
+            @memcpy(result.manager_buf[0..manager.len], manager);
+            return result;
         }
-        const installer = manifest.assets.installer orelse
-            return self.event(.available, manifest.version);
-        if (trigger != .install and !download) return self.event(.installable, manifest.version);
+        if (registered == null) return self.event(.available, manifest.version);
 
-        self.install(installer, manifest.version, trigger) catch |err| switch (err) {
-            // Another GhostWin is doing it and will report it.
-            error.UpdateInProgress => return null,
-            // It was reported when it failed.
-            error.PreviouslyRejected => return null,
-            else => {
-                log.warn("installing {s} failed err={}", .{ manifest.version, err });
-                return self.event(.failed, manifest.version);
-            },
+        var retried = false;
+        while (true) {
+            const installer = manifest.assets.installer orelse
+                return self.event(.available, manifest.version);
+            if (trigger != .install and !download) return self.event(.installable, manifest.version);
+
+            const err = if (self.install(installer, manifest.version, trigger))
+                return self.event(.installed, manifest.version)
+            else |err|
+                err;
+            switch (err) {
+                error.UpdateInProgress => return if (quiet) null else self.event(.in_progress, manifest.version),
+                // It was reported when it failed.
+                error.FailedBefore => return null,
+                else => log.warn("installing {s} failed err={}", .{ manifest.version, err }),
+            }
+            if (isDownloadError(err)) {
+                // A new tip build replaces the old one under the same address.
+                // That is no failure, and neither is going offline.
+                const now = self.fetchManifest() catch
+                    return if (quiet) null else self.event(.failed, manifest.version);
+                if (!std.mem.eql(u8, now.version, manifest.version)) {
+                    if (retried or !self.isNewer(now))
+                        return if (quiet) null else self.event(.failed, manifest.version);
+                    retried = true;
+                    manifest = now;
+                    continue;
+                }
+            }
+            switch (err) {
+                // Worth another try at the next check.
+                error.HttpStatus, error.InternetOpenUrlFailed, error.ReadFailed, error.Incomplete => {},
+                else => self.rememberFailure(installer),
+            }
+            return self.event(.failed, manifest.version);
+        }
+    }
+
+    fn isDownloadError(err: anyerror) bool {
+        return switch (err) {
+            error.HttpStatus,
+            error.InternetOpenUrlFailed,
+            error.ReadFailed,
+            error.Incomplete,
+            error.WrongSize,
+            error.WrongHash,
+            => true,
+            else => false,
         };
-        return self.event(.installed, manifest.version);
     }
 
     /// The version number of a development build says nothing about which tip
@@ -347,25 +386,52 @@ const Job = struct {
         return manifest;
     }
 
-    fn installKind(self: *const Job) InstallKind {
-        const marker = std.fs.path.join(self.alloc, &.{ self.exe_dir, "package-manager" }) catch return .portable;
-        if (std.Io.Dir.cwd().readFileAlloc(self.io, marker, self.alloc, .limited(256))) |contents| {
-            const name = std.mem.trim(u8, contents, " \t\r\n");
-            for (name) |c| {
-                if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_') break;
-            } else if (name.len > 0 and name.len <= 32) return .{ .managed = name };
-            return .{ .managed = "your package manager" };
-        } else |_| {}
-        return if (self.hasVersion(self.current_string)) .installed else .portable;
+    /// The package manager that this copy came from. Its manifest writes a
+    /// file with the name.
+    fn packageManager(self: *const Job) ?[]const u8 {
+        const marker = std.fs.path.join(self.alloc, &.{ self.exe_dir, "package-manager" }) catch return null;
+        const contents = std.Io.Dir.cwd().readFileAlloc(self.io, marker, self.alloc, .limited(256)) catch return null;
+        const name = std.mem.trim(u8, contents, " \t\r\n");
+        for (name) |c| {
+            if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_') break;
+        } else if (name.len > 0 and name.len <= 32) return name;
+        return "your package manager";
     }
 
-    /// Setup writes the version directory before the executable and removes
-    /// it when the update fails.
-    fn hasVersion(self: *const Job, version: []const u8) bool {
-        const dir = std.mem.concat(self.alloc, u8, &.{ "app-", version }) catch return false;
-        const path = std.fs.path.join(self.alloc, &.{ self.exe_dir, dir, "conpty.dll" }) catch return false;
-        std.Io.Dir.cwd().access(self.io, path, .{}) catch return false;
-        return true;
+    /// The version that Setup registered for the directory of this executable,
+    /// or null when this copy did not come from the installer. A failed update
+    /// leaves the old version registered, while files of the new one can stay
+    /// behind, so those say nothing. An administrator account other than the
+    /// one that installed GhostWin has no entry: Setup would register the copy
+    /// a second time there.
+    fn registeredVersion(self: *const Job) ?[]const u8 {
+        const location = registryString(self.alloc, self.uninstall_key, L("InstallLocation")) orelse return null;
+        if (!std.ascii.eqlIgnoreCase(
+            std.mem.trimEnd(u8, location, "\\"),
+            std.mem.trimEnd(u8, self.exe_dir, "\\"),
+        )) return null;
+        const version = registryString(self.alloc, self.uninstall_key, L("DisplayVersion")) orelse return null;
+        if (version.len > max_version_len) return null;
+        _ = std.SemanticVersion.parse(version) catch return null;
+        return version;
+    }
+
+    /// The file that remembers an installer that failed, by its hash, so that
+    /// automatic checks of any process do not try it again and again.
+    fn failurePath(self: *const Job) ![]const u8 {
+        return std.fs.path.join(self.alloc, &.{ self.download_dir, "failed" });
+    }
+
+    fn rememberFailure(self: *const Job, asset: Manifest.Asset) void {
+        const path = self.failurePath() catch return;
+        std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = path, .data = asset.sha256 }) catch |err|
+            log.warn("could not remember the failed update err={}", .{err});
+    }
+
+    fn failedBefore(self: *const Job, asset: Manifest.Asset) bool {
+        const path = self.failurePath() catch return false;
+        const hash = std.Io.Dir.cwd().readFileAlloc(self.io, path, self.alloc, .limited(256)) catch return false;
+        return std.mem.eql(u8, hash, asset.sha256);
     }
 
     fn install(self: *const Job, asset: Manifest.Asset, version: []const u8, trigger: Trigger) !void {
@@ -375,11 +441,13 @@ const Job = struct {
         if (asset.sha256.len != expected.len * 2) return error.InvalidHash;
         _ = try std.fmt.hexToBytes(&expected, asset.sha256);
         // A click is a person asking again, perhaps after a fixed release.
-        if (trigger == .automatic) {
-            if (rejected) |hash| if (std.mem.eql(u8, &hash, &expected)) return error.PreviouslyRejected;
-        }
+        if (trigger == .automatic and self.failedBefore(asset)) return error.FailedBefore;
 
-        const mutex = CreateMutexW(null, .FALSE, self.mutex_name.ptr) orelse return error.MutexFailed;
+        const mutex = CreateMutexW(null, .FALSE, self.mutex_name.ptr) orelse return switch (windows.GetLastError()) {
+            // An elevated GhostWin has it.
+            .ACCESS_DENIED => error.UpdateInProgress,
+            else => error.MutexFailed,
+        };
         defer _ = kernel32.CloseHandle(mutex);
         switch (kernel32.WaitForSingleObject(mutex, 0)) {
             // Abandoned: the GhostWin that held it exited.
@@ -389,9 +457,19 @@ const Job = struct {
         }
         defer _ = ReleaseMutex(mutex);
         // Another GhostWin may have finished since the check above.
-        if (self.hasVersion(version)) return;
+        if (self.registeredVersion()) |registered| {
+            if (!isLater(version, registered)) return;
+        }
+
+        if (trigger != .automatic) {
+            if (self.progress) |options| post(options, self.event(.installing, version));
+        }
 
         const cwd = std.Io.Dir.cwd();
+        // Closing the last window ends the download with the process. The next
+        // start then looks again at once instead of waiting for the hour.
+        cwd.deleteFile(self.io, self.check_file) catch {};
+        defer _ = claimCheckAt(self.alloc, self.check_file, std.Io.Clock.now(.real, self.io).toSeconds(), true);
         try cwd.createDirPath(self.io, self.download_dir);
         self.deleteDownloads();
         const name = try std.mem.concat(self.alloc, u8, &.{ "setup-", asset.sha256[0..16], ".exe" });
@@ -413,10 +491,7 @@ const Job = struct {
         );
         if (file == windows.INVALID_HANDLE_VALUE) return windows.unexpectedError(windows.GetLastError());
         defer _ = kernel32.CloseHandle(file);
-        verify(file, asset.size, expected) catch |err| {
-            rejected = expected;
-            return err;
-        };
+        try verify(file, asset.size, expected);
 
         const code = try self.runSetup(path, path_w);
         if (code != 0) {
@@ -450,6 +525,7 @@ const Job = struct {
             if (total > asset.size) return error.WrongSize;
             try file.writeStreamingAll(self.io, buf[0..n]);
         }
+        if (total < asset.size) return error.Incomplete;
     }
 
     /// Update this copy, wherever it is installed. Setup remembers the options
@@ -486,6 +562,22 @@ const Job = struct {
         return code;
     }
 };
+
+/// False for anything that is not a version.
+fn isLater(version: []const u8, than: []const u8) bool {
+    const a = std.SemanticVersion.parse(version) catch return false;
+    const b = std.SemanticVersion.parse(than) catch return false;
+    return a.order(b) == .gt;
+}
+
+/// A string value of a key under HKEY_CURRENT_USER.
+fn registryString(alloc: Allocator, key: [:0]const u16, name: [:0]const u16) ?[]const u8 {
+    var buf: [1024]u16 = undefined;
+    var size: windows.DWORD = @sizeOf(@TypeOf(buf));
+    const RRF_RT_REG_SZ = 0x2;
+    if (RegGetValueW(w32.HKEY_CURRENT_USER, key.ptr, name.ptr, RRF_RT_REG_SZ, null, &buf, &size) != 0) return null;
+    return std.unicode.wtf16LeToWtf8Alloc(alloc, std.mem.sliceTo(buf[0 .. size / 2], 0)) catch null;
+}
 
 fn verify(file: windows.HANDLE, size: u64, expected: [Sha256.digest_length]u8) !void {
     var hasher: Sha256 = .init(.{});
@@ -585,6 +677,9 @@ const WAIT_TIMEOUT = 0x102;
 
 extern "kernel32" fn GetModuleFileNameW(module: ?windows.HINSTANCE, filename: [*]u16, size: windows.DWORD) callconv(.winapi) windows.DWORD;
 extern "kernel32" fn CreateMutexW(attributes: ?*windows.SECURITY_ATTRIBUTES, initial_owner: windows.BOOL, name: [*:0]const u16) callconv(.winapi) ?windows.HANDLE;
+extern "advapi32" fn RegGetValueW(key: w32.HKEY, subkey: [*:0]const u16, value: [*:0]const u16, flags: windows.DWORD, kind: ?*windows.DWORD, data: ?*anyopaque, size: ?*windows.DWORD) callconv(.winapi) c_long;
+extern "advapi32" fn RegSetKeyValueW(key: w32.HKEY, subkey: [*:0]const u16, value: [*:0]const u16, kind: windows.DWORD, data: ?*const anyopaque, size: windows.DWORD) callconv(.winapi) c_long;
+extern "advapi32" fn RegDeleteTreeW(key: w32.HKEY, subkey: [*:0]const u16) callconv(.winapi) c_long;
 extern "kernel32" fn ReleaseMutex(mutex: windows.HANDLE) callconv(.winapi) windows.BOOL;
 
 // ---------------------------------------------------------------------- tests
@@ -711,8 +806,10 @@ const Harness = struct {
     base: []const u8,
     manifest: []const u8 = "",
     payload: []const u8 = "",
-    /// Requests served since the last reset, in order.
     downloads: usize = 0,
+    /// Offered from the first download on, as when a tip build is published.
+    next_manifest: ?[]const u8 = null,
+    key: [:0]const u16 = undefined,
 
     fn create() !*Harness {
         const self = try testing.allocator.create(Harness);
@@ -730,15 +827,44 @@ const Harness = struct {
         const alloc = self.arena.allocator();
         const io = testing.io;
         self.root = try self.tmp.dir.realPathFileAlloc(io, ".", alloc);
-        try self.tmp.dir.createDirPath(io, "app/app-1.0.0");
-        try self.tmp.dir.writeFile(io, .{ .sub_path = "app/app-1.0.0/conpty.dll", .data = "" });
+        try self.tmp.dir.createDirPath(io, "app");
+        self.key = try std.unicode.utf8ToUtf16LeAllocZ(alloc, try std.fmt.allocPrint(
+            alloc,
+            "Software\\GhostWinUpdaterTest-{d}-{x}",
+            .{ windows.GetCurrentProcessId(), @intFromPtr(self) },
+        ));
+        errdefer _ = RegDeleteTreeW(w32.HKEY_CURRENT_USER, self.key.ptr);
+        // Setup writes a final separator, and Windows ignores case.
+        const location = try std.ascii.allocUpperString(alloc, try std.mem.concat(alloc, u8, &.{ self.root, "\\app\\" }));
+        try self.register("InstallLocation", location);
+        try self.register("DisplayVersion", "1.0.0");
         const address = try std.Io.net.IpAddress.parseIp4("127.0.0.1", 0);
         self.server = try address.listen(io, .{});
         errdefer self.server.deinit(io);
         self.base = try std.fmt.allocPrint(alloc, "http://127.0.0.1:{d}/", .{self.server.socket.address.getPort()});
         self.thread = try .spawn(.{}, serve, .{self});
-        rejected = null;
         return self;
+    }
+
+    fn register(self: *Harness, comptime name: []const u8, value: []const u8) !void {
+        const wide = try std.unicode.utf8ToUtf16LeAllocZ(self.arena.allocator(), value);
+        const REG_SZ = 1;
+        if (RegSetKeyValueW(w32.HKEY_CURRENT_USER, self.key.ptr, L(name), REG_SZ, wide.ptr, @intCast((wide.len + 1) * 2)) != 0)
+            return error.RegistryFailed;
+    }
+
+    /// A virus scanner can hold a new program for a moment after it ran.
+    fn expectNoDownloads(self: *Harness) !void {
+        for (0..50) |_| {
+            var dir = try self.tmp.dir.openDir(testing.io, "up dates", .{ .iterate = true });
+            defer dir.close(testing.io);
+            var it = dir.iterate();
+            while (try it.next(testing.io)) |entry| {
+                if (std.mem.startsWith(u8, entry.name, "setup-")) break;
+            } else return;
+            testing.io.sleep(.fromMilliseconds(100), .awake) catch {};
+        }
+        return error.DownloadLeftBehind;
     }
 
     fn destroy(self: *Harness) void {
@@ -748,9 +874,9 @@ const Harness = struct {
         if (Request.open(self.arena.allocator(), quit, false)) |request| request.close() else |_| {}
         self.thread.join();
         self.server.deinit(io);
+        _ = RegDeleteTreeW(w32.HKEY_CURRENT_USER, self.key.ptr);
         self.tmp.cleanup();
         self.arena.deinit();
-        rejected = null;
         testing.allocator.destroy(self);
     }
 
@@ -778,7 +904,11 @@ const Harness = struct {
                 self.payload
             else
                 null;
-            if (body != null and body.?.ptr == self.payload.ptr) self.downloads += 1;
+            if (body != null and body.?.ptr == self.payload.ptr) {
+                self.downloads += 1;
+                if (self.next_manifest) |next| self.manifest = next;
+                self.next_manifest = null;
+            }
             var write_buf: [4096]u8 = undefined;
             var writer = stream.writer(io, &write_buf);
             const out = &writer.interface;
@@ -808,6 +938,8 @@ const Harness = struct {
             .built_at = timestamp(0),
             .exe_dir = try std.fs.path.join(alloc, &.{ self.root, "app" }),
             .download_dir = try std.fs.path.join(alloc, &.{ self.root, "up dates" }),
+            .check_file = try std.fs.path.join(alloc, &.{ self.root, "update_check_at" }),
+            .uninstall_key = self.key,
             .mutex_name = try std.unicode.utf8ToUtf16LeAllocZ(
                 alloc,
                 try std.fmt.allocPrint(alloc, "Local\\GhostWinUpdateTest-{d}-{x}", .{ windows.GetCurrentProcessId(), @intFromPtr(self) }),
@@ -837,8 +969,8 @@ const Harness = struct {
         );
     }
 
-    /// A program that acts as Setup: it records its arguments, creates the
-    /// directory that Setup would and exits with `code`. Compiled by the C#
+    /// A program that acts as Setup: it records its arguments, registers the
+    /// version if `code` is zero and exits with `code`. Compiled by the C#
     /// compiler that is part of Windows.
     fn compileSetup(self: *Harness, name: []const u8, version: []const u8, code: u8) ![]const u8 {
         const alloc = self.arena.allocator();
@@ -850,13 +982,12 @@ const Harness = struct {
             \\using System; using System.IO;
             \\class Setup {{ static int Main(string[] args) {{
             \\  File.WriteAllLines(Path.Combine("..", "arguments.txt"), args);
-            \\  foreach (string a in args) if ({d} == 0 && a.StartsWith("/DIR=")) {{
-            \\    string d = Path.Combine(a.Substring(5), "app-{s}");
-            \\    Directory.CreateDirectory(d); File.WriteAllText(Path.Combine(d, "conpty.dll"), "");
-            \\  }}
-            \\  return {d};
+            \\  int code = {d};
+            \\  if (code == 0) Microsoft.Win32.Registry.SetValue(@"HKEY_CURRENT_USER\{s}", "DisplayVersion", "{s}");
+            \\  if (File.Exists(@"{s}")) return 99;
+            \\  return code;
             \\}} }}
-        , .{ code, version, code });
+        , .{ code, try std.unicode.utf16LeToUtf8Alloc(alloc, self.key), version, try std.fs.path.join(alloc, &.{ self.root, "update_check_at" }) });
         const source_name = try std.mem.concat(alloc, u8, &.{ name, ".cs" });
         const exe_name = try std.mem.concat(alloc, u8, &.{ name, ".exe" });
         try self.tmp.dir.writeFile(io, .{ .sub_path = source_name, .data = source });
@@ -901,25 +1032,35 @@ test "update check answers by install kind and trigger" {
     try expectEvent(.installable, "1.0.1", job.perform(.automatic, false));
     try expectEvent(.installable, "1.0.1", job.perform(.manual, false));
 
-    // Already installed by another process; this one still runs the old one.
+    // Files of an update that was interrupted do not count as installed.
     try h.tmp.dir.createDirPath(testing.io, "app/app-1.0.1");
     try h.tmp.dir.writeFile(testing.io, .{ .sub_path = "app/app-1.0.1/conpty.dll", .data = "" });
-    try expectEvent(null, "", job.perform(.automatic, true));
-    try expectEvent(.installed, "1.0.1", job.perform(.manual, false));
-    try expectEvent(.installed, "1.0.1", job.perform(.install, false));
-    try h.tmp.dir.deleteFile(testing.io, "app/app-1.0.0/conpty.dll");
-    try expectEvent(null, "", job.perform(.automatic, true));
-    try h.tmp.dir.writeFile(testing.io, .{ .sub_path = "app/app-1.0.0/conpty.dll", .data = "" });
+    try expectEvent(.installable, "1.0.1", job.perform(.automatic, false));
+
+    // Updated by another process; this one still runs the old version. The
+    // second one is of the other channel and newer than what is offered.
+    for ([_][]const u8{ "1.0.1", "1.0.2-tip.3+aaaaaaaaa" }) |version| {
+        try h.register("DisplayVersion", version);
+        try expectEvent(null, "", job.perform(.automatic, true));
+        try expectEvent(.installed, version, job.perform(.manual, false));
+        try expectEvent(.installed, version, job.perform(.install, true));
+    }
+    // Between the check and its turn to install.
+    try job.install((try job.fetchManifest()).assets.installer.?, "1.0.1", .install);
+    try testing.expectEqual(@as(usize, 0), h.downloads);
 
     // Neither kind below is ever installed over, whatever the settings.
-    try h.offer("1.0.2", .{});
+    try h.register("DisplayVersion", "1.0.0");
     try h.tmp.dir.writeFile(testing.io, .{ .sub_path = "app/package-manager", .data = "scoop\r\n" });
     const managed = job.perform(.automatic, true);
-    try expectEvent(.managed, "1.0.2", managed);
+    try expectEvent(.managed, "1.0.1", managed);
     try testing.expectEqualStrings("scoop", managed.?.manager());
+    try h.tmp.dir.writeFile(testing.io, .{ .sub_path = "app/package-manager", .data = "a b\x00" });
+    try testing.expectEqualStrings("your package manager", job.perform(.automatic, true).?.manager());
     try h.tmp.dir.deleteFile(testing.io, "app/package-manager");
-    try h.tmp.dir.deleteFile(testing.io, "app/app-1.0.0/conpty.dll");
-    try expectEvent(.available, "1.0.2", job.perform(.install, true));
+    // A copy of an installed directory, or one that another account installed.
+    try h.register("InstallLocation", "C:\\Elsewhere\\");
+    try expectEvent(.available, "1.0.1", job.perform(.install, true));
     try testing.expectEqual(@as(usize, 0), h.downloads);
 
     // The wrong channel's manifest, an error page and a missing file.
@@ -974,25 +1115,55 @@ test "update refuses a download that does not match its manifest" {
     }
     try testing.expectEqual(@as(usize, 0), h.downloads);
 
-    for ([_]u64{ h.payload.len - 1, h.payload.len + 1 }) |size| {
-        try h.offer("1.0.1", .{ .size = size });
-        try testing.expectError(error.WrongSize, job.install((try job.fetchManifest()).assets.installer.?, "1.0.1", .install));
-    }
-    try h.offer("1.0.1", .{ .hash_of = "something else" });
+    // A download that ended early can be tried again at the next check.
+    try h.offer("1.0.1", .{ .size = h.payload.len + 1 });
     try expectEvent(.failed, "1.0.1", job.perform(.automatic, true));
-    try testing.expectEqual(@as(usize, 3), h.downloads);
+    try expectEvent(.failed, "1.0.1", job.perform(.automatic, true));
+    try testing.expectEqual(@as(usize, 2), h.downloads);
 
-    // The next automatic check leaves it alone; a person can try again.
+    // A wrong file is left alone by automatic checks, also of later
+    // processes. A person can try again.
+    for ([_]bool{ true, false }) |wrong_size| {
+        h.downloads = 0;
+        if (wrong_size)
+            try h.offer("1.0.1", .{ .size = h.payload.len - 1 })
+        else
+            try h.offer("1.0.1", .{ .hash_of = "something else" });
+        try expectEvent(.failed, "1.0.1", job.perform(.automatic, true));
+        try expectEvent(null, "", (try h.job()).perform(.automatic, true));
+        try testing.expectEqual(@as(usize, 1), h.downloads);
+        try expectEvent(.failed, "1.0.1", job.perform(.install, false));
+        try testing.expectEqual(@as(usize, 2), h.downloads);
+    }
+    try h.expectNoDownloads();
+}
+
+test "update is quiet when a newer build replaces the one it downloads" {
+    const h = try Harness.create();
+    defer h.destroy();
+    const job = try h.job();
+    h.payload = try h.compileSetup("setup", "1.0.1-tip.3", 0);
+
+    // Two builds in a row were published: give up until the next check.
+    try h.offer("1.0.1-tip.3", .{ .hash_of = "gone too" });
+    const third = h.manifest;
+    try h.offer("1.0.1-tip.2", .{ .hash_of = "gone" });
+    h.next_manifest = third;
+    const event = job.perform(.automatic, true);
+    try expectEvent(.failed, "1.0.1-tip.3", event);
+    try testing.expectEqual(@as(usize, 2), h.downloads);
+
+    // One was published: install that one.
+    try h.offer("1.0.1-tip.3", .{});
+    h.next_manifest = h.manifest;
+    try h.offer("1.0.1-tip.2", .{ .hash_of = "gone" });
+    try expectEvent(.installed, "1.0.1-tip.3", job.perform(.automatic, true));
+
+    // The manifest is missing while a build is published.
+    try h.register("DisplayVersion", "1.0.0");
+    h.next_manifest = "";
+    try h.offer("1.0.1-tip.4", .{ .hash_of = "gone" });
     try expectEvent(null, "", job.perform(.automatic, true));
-    try testing.expectEqual(@as(usize, 3), h.downloads);
-    try expectEvent(.failed, "1.0.1", job.perform(.install, false));
-    try testing.expectEqual(@as(usize, 4), h.downloads);
-
-    // No download stays behind.
-    var dir = try h.tmp.dir.openDir(testing.io, "up dates", .{ .iterate = true });
-    defer dir.close(testing.io);
-    var it = dir.iterate();
-    try testing.expect(try it.next(testing.io) == null);
 }
 
 test "update downloads and runs the installer once" {
@@ -1000,9 +1171,12 @@ test "update downloads and runs the installer once" {
     defer h.destroy();
     const job = try h.job();
 
+    // An installer that fails is not run again and again.
     h.payload = try h.compileSetup("broken", "1.0.1", 5);
     try h.offer("1.0.1", .{});
-    try expectEvent(.failed, "1.0.1", job.perform(.install, false));
+    try expectEvent(.failed, "1.0.1", job.perform(.automatic, true));
+    try expectEvent(null, "", job.perform(.automatic, true));
+    try testing.expectEqual(@as(usize, 1), h.downloads);
 
     h.payload = try h.compileSetup("setup", "1.0.1", 0);
     try h.offer("1.0.1", .{});
@@ -1023,16 +1197,21 @@ test "update downloads and runs the installer once" {
         var done: std.Io.Event = .unset;
         const thread = try std.Thread.spawn(.{}, Holder.hold, .{ job.mutex_name, &held, &done });
         held.waitUncancelable(testing.io);
-        const event = job.perform(.automatic, true);
+        const automatic = job.perform(.automatic, true);
+        const clicked = job.perform(.install, true);
         done.set(testing.io);
         thread.join();
-        try expectEvent(null, "", event);
+        try expectEvent(null, "", automatic);
+        try expectEvent(.in_progress, "1.0.1", clicked);
         try testing.expectEqual(@as(usize, 0), h.downloads);
     }
-    // A leftover of an update that never finished.
+    // A leftover of an update that never finished, and a recent check. The
+    // stand-in fails if the check is still on record while it runs.
     try h.tmp.dir.writeFile(testing.io, .{ .sub_path = "up dates/setup-0000.exe", .data = "" });
+    try h.tmp.dir.writeFile(testing.io, .{ .sub_path = "update_check_at", .data = "1800000000" });
     try expectEvent(.installed, "1.0.1", job.perform(.automatic, true));
     try testing.expectEqual(@as(usize, 1), h.downloads);
+    try h.tmp.dir.access(testing.io, "update_check_at", .{});
 
     const arguments = try h.tmp.dir.readFileAlloc(testing.io, "arguments.txt", h.arena.allocator(), .limited(4096));
     const expected = try std.fmt.allocPrint(
@@ -1045,8 +1224,5 @@ test "update downloads and runs the installer once" {
     // This process still runs 1.0.0, and does not install 1.0.1 again.
     try expectEvent(null, "", job.perform(.automatic, true));
     try testing.expectEqual(@as(usize, 1), h.downloads);
-    var dir = try h.tmp.dir.openDir(testing.io, "up dates", .{ .iterate = true });
-    defer dir.close(testing.io);
-    var it = dir.iterate();
-    try testing.expect(try it.next(testing.io) == null);
+    try h.expectNoDownloads();
 }

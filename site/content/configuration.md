@@ -134,7 +134,7 @@ once an hour.
 
 - `auto-update = check`, the default, shows a notification. Clicking it installs
   the update in a copy that came from the installer, and opens the download page
-  for a portable copy.
+  for a portable copy. An icon in the notification area stays until you click it.
 - `auto-update = download` installs updates without asking. A portable copy still
   only notifies.
 - `auto-update = off` disables the automatic check.
