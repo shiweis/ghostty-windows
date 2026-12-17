@@ -615,21 +615,3 @@ pub const Wasm = if (!builtin.target.isWasm()) struct {} else struct {
     //     }
     // }
 };
-
-test "tickFor stops at its limit and reports what is left" {
-    const testing = std.testing;
-    var app: App = undefined;
-    try app.init(testing.allocator);
-    defer app.deinit();
-
-    // No surface has this ID, so the app drops the messages.
-    const message: Message = .{ .surface_message = .{ .surface_id = 1, .message = .ring_bell } };
-    for (0..3) |_| try testing.expect(app.mailbox.push(global.io(), message, .instant) > 0);
-
-    // A limit that has already passed still handles one message.
-    try testing.expect(try app.tickFor(.zero));
-    try testing.expectEqual(2, app.mailbox.len);
-    try testing.expect(!try app.tickFor(.fromMilliseconds(60_000)));
-    try testing.expectEqual(0, app.mailbox.len);
-    try testing.expect(!try app.tickFor(.zero));
-}

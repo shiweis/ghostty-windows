@@ -3484,6 +3484,24 @@ test "releasing file drops queued for a terminal window keeps a pending quit" {
     }
 }
 
+test "core tickFor stops at its limit and reports what is left" {
+    const testing = std.testing;
+    var core: CoreApp = undefined;
+    try core.init(testing.allocator);
+    defer core.deinit();
+
+    // No surface has this ID, so the app drops the messages.
+    const message: CoreApp.Message = .{ .surface_message = .{ .surface_id = 1, .message = .ring_bell } };
+    for (0..3) |_| try testing.expect(core.mailbox.push(global.io(), message, .instant) > 0);
+
+    // A limit that has already passed still handles one message.
+    try testing.expect(try core.tickFor(.zero));
+    try testing.expectEqual(2, core.mailbox.len);
+    try testing.expect(!try core.tickFor(.fromMilliseconds(60_000)));
+    try testing.expectEqual(0, core.mailbox.len);
+    try testing.expect(!try core.tickFor(.zero));
+}
+
 test "a tick right after another one lets waiting input, painting and timers go first" {
     const testing = std.testing;
     const hinstance = w32.GetModuleHandleW(null).?;
