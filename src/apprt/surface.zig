@@ -200,7 +200,13 @@ pub const Mailbox = struct {
     surface: *Surface,
     app: App.Mailbox,
 
-    /// Send a message to the surface.
+    /// How often a sender that waits for room checks whether the surface is
+    /// closing.
+    const closing_interval_ns = 10 * std.time.ns_per_ms;
+
+    /// Send a message to the surface. Returns 0 and leaves the message to the
+    /// caller if there was no room in time. With `.forever` that happens only
+    /// when the surface closes, and the message is freed.
     pub fn push(
         self: Mailbox,
         msg: Message,
@@ -209,12 +215,25 @@ pub const Mailbox = struct {
         // Surface message sending is actually implemented on the app
         // thread, so we have to rewrap the message with our surface
         // ID and send it to the app thread.
-        return self.app.push(.{
+        const message: App.Message = .{
             .surface_message = .{
                 .surface_id = self.surface.id,
                 .message = msg,
             },
-        }, timeout);
+        };
+        if (timeout != .forever) return self.app.push(message, timeout);
+
+        // The app thread makes room, but not while it closes the surface and
+        // waits for the thread that sends this.
+        while (true) {
+            const closing = self.surface.closing.load(.acquire);
+            const size = self.app.push(message, if (closing) .instant else .{ .ns = closing_interval_ns });
+            if (size > 0) return size;
+            if (closing) {
+                msg.deinit();
+                return 0;
+            }
+        }
     }
 };
 

@@ -79,6 +79,10 @@ transparency_supported: bool = false,
 title_len: usize = 0,
 title: [4096]u8 = std.mem.zeroes([4096]u8),
 title_override: ?[:0]const u8 = null,
+/// When the window last showed a title that the program set, and whether a
+/// timer will show a newer one.
+title_shown_ms: ?u64 = null,
+title_timer: bool = false,
 
 /// The core terminal surface. Initialized by init() after creating
 /// the window and WGL context. Manages fonts, renderer, PTY, and IO.
@@ -1577,6 +1581,34 @@ pub fn setTitle(self: *Surface, title: [:0]const u8) void {
     self.title[len] = 0;
     self.title_len = len;
     self.updateAccessibleTitle();
+
+    // Changing the caption of a window is slow, and some programs set a title
+    // for each line they print, so show only the last of several quick
+    // changes. The macOS app waits as long.
+    if (self.title_timer) return;
+    if (self.title_shown_ms) |last| if (self.hwnd) |hwnd| {
+        const elapsed = w32.GetTickCount64() -| last;
+        if (elapsed < title_interval_ms and
+            w32.SetTimer(hwnd, TITLE_TIMER_ID, @intCast(title_interval_ms - elapsed), null) != 0)
+        {
+            self.title_timer = true;
+            return;
+        }
+    };
+    self.showTitle();
+}
+
+pub const TITLE_TIMER_ID: usize = 0x544C; // 'TL'
+const title_interval_ms = 75;
+
+/// Show the program's title where the window, its tabs and the command
+/// palette have it.
+pub fn showTitle(self: *Surface) void {
+    if (self.title_timer) {
+        self.title_timer = false;
+        if (self.hwnd) |hwnd| _ = w32.KillTimer(hwnd, TITLE_TIMER_ID);
+    }
+    self.title_shown_ms = w32.GetTickCount64();
     self.app.requestPaletteRefresh();
     self.parent_window.surfaceTitleChanged(self);
 }

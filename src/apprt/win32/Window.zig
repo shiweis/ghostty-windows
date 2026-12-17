@@ -3680,6 +3680,24 @@ test "native title overrides keep pane, tab, window and clipboard independent" {
     try Harness.caption(hwnd, std.unicode.utf8ToUtf16LeStringLiteral("Editor"));
     win.onSurfaceFocus(second);
     try Harness.caption(hwnd, std.unicode.utf8ToUtf16LeStringLiteral("New OSC title"));
+
+    // With a window to run the timer, quick changes wait, and then the last
+    // one is shown.
+    second.hwnd = chrome;
+    second.title_shown_ms = w32.GetTickCount64() + 60_000;
+    second.setTitle("Line 1");
+    second.setTitle("Line 2");
+    try Harness.caption(hwnd, std.unicode.utf8ToUtf16LeStringLiteral("New OSC title"));
+    try testing.expectEqualStrings("Line 2", second.getTitle().?);
+    try testing.expect(second.title_timer);
+    second.showTitle();
+    try Harness.caption(hwnd, std.unicode.utf8ToUtf16LeStringLiteral("Line 2"));
+    try testing.expect(!second.title_timer);
+    second.title_shown_ms = 0;
+    second.setTitle("Later");
+    try Harness.caption(hwnd, std.unicode.utf8ToUtf16LeStringLiteral("Later"));
+    second.hwnd = null;
+
     second.setTitle("");
     try testing.expect(second.titleClipboardContent() == null);
 }

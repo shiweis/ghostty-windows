@@ -169,7 +169,15 @@ pub fn destroy(self: *App) void {
 /// tick.
 pub fn tick(self: *App) !void {
     // Drain our mailbox
-    try self.drainMailbox();
+    _ = try self.drainMailbox(null);
+}
+
+/// Like `tick`, but stop after the first message that ends past `limit`.
+/// Returns whether messages can be left, for which the caller must tick
+/// again. A thread that always has another message to send would keep `tick`
+/// from returning if the messages are slower to handle than to send.
+pub fn tickFor(self: *App, limit: std.Io.Duration) !bool {
+    return try self.drainMailbox(limit);
 }
 
 /// Update the configuration associated with the app. This can only be
@@ -275,8 +283,10 @@ pub fn needsConfirmQuit(self: *const App) bool {
     return false;
 }
 
-/// Drain the mailbox.
-fn drainMailbox(self: *App) !void {
+/// Drain the mailbox. Returns false if it is empty, and true if `limit`
+/// passed first.
+fn drainMailbox(self: *App, limit: ?std.Io.Duration) !bool {
+    const start: std.Io.Timestamp = .now(global.io(), .awake);
     while (self.mailbox.pop(global.io())) |message| {
         if (comptime std.log.logEnabled(.debug, .app)) {
             switch (message) {
@@ -287,7 +297,12 @@ fn drainMailbox(self: *App) !void {
         switch (message) {
             .surface_message => |msg| try self.surfaceMessage(msg.surface_id, msg.message),
         }
+        if (limit) |duration| {
+            const elapsed = start.untilNow(global.io(), .awake);
+            if (elapsed.toNanoseconds() >= duration.toNanoseconds()) return true;
+        }
     }
+    return false;
 }
 
 pub fn focusSurface(self: *App, surface: *Surface) void {
@@ -600,3 +615,21 @@ pub const Wasm = if (!builtin.target.isWasm()) struct {} else struct {
     //     }
     // }
 };
+
+test "tickFor stops at its limit and reports what is left" {
+    const testing = std.testing;
+    var app: App = undefined;
+    try app.init(testing.allocator);
+    defer app.deinit();
+
+    // No surface has this ID, so the app drops the messages.
+    const message: Message = .{ .surface_message = .{ .surface_id = 1, .message = .ring_bell } };
+    for (0..3) |_| try testing.expect(app.mailbox.push(global.io(), message, .instant) > 0);
+
+    // A limit that has already passed still handles one message.
+    try testing.expect(try app.tickFor(.zero));
+    try testing.expectEqual(2, app.mailbox.len);
+    try testing.expect(!try app.tickFor(.fromMilliseconds(60_000)));
+    try testing.expectEqual(0, app.mailbox.len);
+    try testing.expect(!try app.tickFor(.zero));
+}
