@@ -1077,8 +1077,8 @@ test "powershell" {
             .args = &.{"powershell.exe"},
         },
         .{
-            .command = .{ .shell = "pwsh.exe -NoLogo -nop -EP Bypass -wd \"C:\\My Files\"" },
-            .args = &.{ "pwsh.exe", "-NoLogo", "-nop", "-EP", "Bypass", "-wd", "C:\\My Files" },
+            .command = .{ .shell = "pwsh.exe -NoLogo -nop -EP Bypass -w Normal -wd \"C:\\My Files\"" },
+            .args = &.{ "pwsh.exe", "-NoLogo", "-nop", "-EP", "Bypass", "-w", "Normal", "-wd", "C:\\My Files" },
         },
         .{
             .command = .{ .direct = &.{ "C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-Login" } },

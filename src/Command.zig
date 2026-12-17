@@ -637,7 +637,8 @@ fn windowsCreateCommandLine(allocator: mem.Allocator, argv: []const []const u8) 
 
     for (argv, 0..) |arg, arg_i| {
         if (arg_i != 0) try writer.writeByte(' ');
-        if (mem.indexOfAny(u8, arg, " \t\n\"") == null) {
+        // An empty argument has to be written as "" or it disappears.
+        if (arg.len > 0 and mem.indexOfAny(u8, arg, " \t\n\"") == null) {
             try writer.writeAll(arg);
             continue;
         }
@@ -663,6 +664,14 @@ fn windowsCreateCommandLine(allocator: mem.Allocator, argv: []const []const u8) 
     }
 
     return buf.toOwnedSliceSentinel(0);
+}
+
+test "windowsCreateCommandLine" {
+    const line = try windowsCreateCommandLine(testing.allocator, &.{
+        "a.exe", "", "b c", "d\"e", "f\\", "g h\\", "",
+    });
+    defer testing.allocator.free(line);
+    try testing.expectEqualStrings("a.exe \"\" \"b c\" \"d\\\"e\" f\\ \"g h\\\\\" \"\"", line);
 }
 
 test "createNullDelimitedEnvMap" {
