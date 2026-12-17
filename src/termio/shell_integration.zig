@@ -988,8 +988,8 @@ fn writePowershellQuoted(writer: *std.Io.Writer, str: []const u8) std.Io.Writer.
 }
 
 /// Setup PowerShell shell integration. This works by modifying the
-/// command to dot-source our integration script on startup via
-/// -NoExit -Command ". '<script path>'".
+/// command to run the text of our integration script on startup via
+/// -NoExit -Command.
 ///
 /// PowerShell reads everything after -Command as command text, so ours goes
 /// last, and a command that already runs something can't be integrated. We
@@ -1037,11 +1037,15 @@ fn setupPowershell(
         }
     }
 
-    // Dot-source our integration script and stay interactive.
+    // Run our integration script in the session's scope and stay interactive.
+    // We pass its text rather than its path: the default execution policy of
+    // Windows PowerShell runs no script file, and that of PowerShell 7 none
+    // from a downloaded ZIP. The policy stays in force for everything else.
     var source: std.Io.Writer.Allocating = .init(alloc);
     defer source.deinit();
-    try source.writer.writeAll(". ");
+    try source.writer.writeAll(". ([scriptblock]::Create((Get-Content -Raw -Encoding UTF8 -LiteralPath ");
     try writePowershellQuoted(&source.writer, script_path);
+    try source.writer.writeAll(")))");
     try args.appendSlice(alloc, &.{
         "-NoExit",
         "-Command",
@@ -1063,7 +1067,7 @@ test "powershell" {
     var env = EnvMap.init(alloc);
     defer env.deinit();
 
-    const source = try alloc.print(". '{s}'", .{try std.fs.path.join(alloc, &.{
+    const source = try alloc.print(". ([scriptblock]::Create((Get-Content -Raw -Encoding UTF8 -LiteralPath '{s}')))", .{try std.fs.path.join(alloc, &.{
         res.path,
         "shell-integration",
         "powershell",

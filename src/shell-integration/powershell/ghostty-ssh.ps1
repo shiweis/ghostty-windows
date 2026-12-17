@@ -8,6 +8,9 @@ $binName = if ($env:GHOSTTY_BIN_NAME) { $env:GHOSTTY_BIN_NAME } else { 'ghostty'
 $start.FileName = Join-Path $env:GHOSTTY_BIN_DIR "$binName.exe"
 $start.UseShellExecute = $false
 $start.WorkingDirectory = [Environment]::CurrentDirectory
+if ([Array]::IndexOf($commandLine, '-ExecutionPolicy', 0, $fileOption) -ge 0) {
+    $start.EnvironmentVariables.Remove('PSExecutionPolicyPreference')
+}
 
 # .NET Framework (Windows PowerShell 5.1) accepts only a single command line.
 # Double backslashes before a literal quote or the closing argument quote.

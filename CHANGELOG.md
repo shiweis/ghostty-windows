@@ -22,6 +22,9 @@ includes the underlying upstream commit when known.
   command first, so a prompt opened instead.
 - Switches such as `-NoLogo` and `-NoProfile` in `command` now take effect
   together with shell integration.
+- Load shell integration in Windows PowerShell 5.1 under its default execution
+  policy, which runs no script files, and in PowerShell 7 when the files are
+  marked as downloaded. GhostWin does not change the policy of your session.
 - Load shell integration when the path to GhostWin contains an apostrophe, as
   in a user folder named `O'Brien`.
 

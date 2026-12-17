@@ -28,9 +28,44 @@ if ($GhosttyFeatures -contains 'path' -and $env:GHOSTTY_BIN_DIR) {
 }
 
 if ($env:GHOSTTY_BIN_DIR -and ($GhosttyFeatures -contains 'ssh-env' -or $GhosttyFeatures -contains 'ssh-terminfo')) {
-    # An external script preserves both $? and LASTEXITCODE when SSH fails.
     if (-not (Test-Path Alias:ssh)) {
-        Set-Alias -Name ssh -Value (Join-Path $PSScriptRoot 'ssh.ps1')
+        # Ghostty runs the text of this file, which then has no PSScriptRoot.
+        $GhosttyIntegrationDir = if ($PSScriptRoot) { $PSScriptRoot } else {
+            Join-Path $env:GHOSTTY_RESOURCES_DIR 'shell-integration\powershell'
+        }
+        # Whether an execution policy lets a session run an unsigned script.
+        # Files extracted from a downloaded ZIP can be marked as downloaded.
+        function __ghostty_can_run([string]$Policy, [string]$Name) {
+            if ($Policy -eq 'Bypass') { return $true }
+            if ($Policy -notin 'RemoteSigned', 'Unrestricted') { return $false }
+            $path = Join-Path $GhosttyIntegrationDir $Name
+            return -not (Get-Item -LiteralPath $path -Stream Zone.Identifier -ErrorAction SilentlyContinue)
+        }
+        # ssh.ps1 starts ghostty-ssh.ps1 in a process with its own policy, but
+        # Group Policy also applies there. Keep plain ssh if it forbids that,
+        # or if the session can't load the module that tells us the policy.
+        try {
+            $sshPolicy = [string](Get-ExecutionPolicy -ErrorAction Stop)
+            $groupPolicy = 'MachinePolicy', 'UserPolicy' |
+                ForEach-Object { [string](Get-ExecutionPolicy -Scope $_ -ErrorAction Stop) } |
+                Where-Object { $_ -ne 'Undefined' } | Select-Object -First 1
+            if (-not $groupPolicy) { $groupPolicy = 'Bypass' }
+        } catch {
+            $groupPolicy = ''
+        }
+        if (__ghostty_can_run $groupPolicy 'ghostty-ssh.ps1') {
+            $sshScript = Join-Path $GhosttyIntegrationDir 'ssh.ps1'
+            if (__ghostty_can_run $sshPolicy 'ssh.ps1') {
+                # An external script preserves both $? and LASTEXITCODE when SSH fails.
+                Set-Alias -Name ssh -Value $sshScript
+            } else {
+                # A function preserves LASTEXITCODE, but $? is always true.
+                $Function:__ghostty_ssh = [scriptblock]::Create((Get-Content -Raw -Encoding UTF8 -LiteralPath $sshScript))
+                Set-Alias -Name ssh -Value __ghostty_ssh
+            }
+        }
+        Remove-Item Function:\__ghostty_can_run
+        Remove-Variable -Name sshPolicy, groupPolicy, sshScript -ErrorAction SilentlyContinue
     }
 }
 
