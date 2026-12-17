@@ -114,6 +114,10 @@ renderer_thr: std.Thread,
 /// can still touch, including the surface allocation itself.
 deinit_leaked: bool = false,
 
+/// Set when deinit starts. Threads of the surface that wait for room in the
+/// app's mailbox then give up (see `Mailbox.push`).
+closing: std.atomic.Value(bool) = .init(false),
+
 /// Mouse state.
 mouse: Mouse,
 
@@ -966,6 +970,10 @@ fn joinBounded(thr: std.Thread) bool {
 }
 
 pub fn deinit(self: *Surface) void {
+    // The threads below can be waiting for room in the app's mailbox, which
+    // this thread will not make before they exit.
+    self.closing.store(true, .release);
+
     // Stop search thread. Bounded like the joins below: the search
     // thread pushes into the renderer mailbox, so a wedged renderer can
     // stall it (for the push timeout per message) and an unbounded join

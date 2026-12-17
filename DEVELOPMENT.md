@@ -531,6 +531,7 @@ bash test/win32/ghostty_test.sh mouse_reporting
 bash test/win32/ghostty_test.sh visibility
 bash test/win32/ghostty_test.sh injected_text
 bash test/win32/ghostty_test.sh accessibility
+bash test/win32/ghostty_test.sh output_flood
 ```
 
 The resize test uses a file handshake. The overview test sends messages only
@@ -554,6 +555,9 @@ The accessibility test is a UI Automation client in its own process. It reads a
 test-owned window the way a screen reader does, checks the events for output,
 typing and focus, and moves the focus between two panes while it reads them.
 It does not replace a check with Narrator or NVDA.
+The output-flood test runs programs that change the title, folder, progress or
+mouse shape without a pause. It checks that the window keeps answering, closes
+promptly and ends up with the last title.
 These tests use no desktop-global keyboard/mouse injection. The harness stages the
 app under Windows `%TEMP%`. The `resize` and `window_properties` cases also
 avoid global input. Each test removes its working directory under `%TEMP%`

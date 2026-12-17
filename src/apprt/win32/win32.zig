@@ -729,6 +729,18 @@ pub extern "user32" fn KillTimer(
     uIDEvent: usize,
 ) callconv(.winapi) i32;
 
+/// The shortest interval of SetTimer.
+pub const USER_TIMER_MINIMUM: u32 = 10;
+
+pub const QS_TIMER: u32 = 0x0010;
+pub const QS_PAINT: u32 = 0x0020;
+pub const QS_HOTKEY: u32 = 0x0080;
+/// Keyboard, mouse, raw input, touch and pointer messages.
+pub const QS_INPUT: u32 = 0x1C07;
+
+/// The high word of the result has the kinds of messages in the queue.
+pub extern "user32" fn GetQueueStatus(flags: u32) callconv(.winapi) u32;
+
 // -----------------------------------------------------------------------
 // Synchronization API
 // -----------------------------------------------------------------------

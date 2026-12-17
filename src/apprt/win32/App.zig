@@ -59,6 +59,7 @@ const WM_APP_REFRESH_PALETTE: u32 = w32.WM_APP + 21;
 
 /// Timer ID for the quit-after-last-window-closed delay.
 const QUIT_TIMER_ID: usize = 1;
+const TICK_TIMER_ID: usize = 2;
 
 /// Window class for the top-level container (GDI painting, no CS_OWNDC).
 pub const WINDOW_CLASS_NAME = std.unicode.utf8ToUtf16LeStringLiteral("GhosttyWindow");
@@ -86,6 +87,11 @@ color_scheme_sync_pending: bool = false,
 /// A message-only window used to receive WM_APP_WAKEUP.
 /// This is not a visible window; it just participates in the message loop.
 msg_hwnd: ?w32.HWND = null,
+/// A tick is posted or scheduled and has not started, so that it will see
+/// every message sent until then.
+wakeup_pending: std.atomic.Value(bool) = .init(false),
+/// When the last tick ended.
+last_tick: ?std.Io.Timestamp = null,
 
 /// The HINSTANCE for this module.
 hinstance: w32.HINSTANCE,
@@ -742,9 +748,9 @@ pub fn terminate(self: *App) void {
 /// Wake up the message loop from any thread by posting a message
 /// to the message-only window.
 pub fn wakeup(self: *App) void {
-    if (self.msg_hwnd) |hwnd| {
-        _ = w32.PostMessageW(hwnd, WM_APP_WAKEUP, 0, 0);
-    }
+    const hwnd = self.msg_hwnd orelse return;
+    if (self.wakeup_pending.swap(true, .seq_cst)) return;
+    if (w32.PostMessageW(hwnd, WM_APP_WAKEUP, 0, 0) == 0) self.wakeup_pending.store(false, .seq_cst);
 }
 
 fn confirmQuitIfNeeded(self: *App) bool {
@@ -2240,11 +2246,32 @@ pub fn clearDesktopNotifications(self: *App, surface_id: u64) void {
     self.notifications.clear(self.notificationSink(), surface_id);
 }
 
+/// How long one tick can keep input and painting waiting. Ticks closer
+/// together than this let them go first.
+const tick_limit: std.Io.Duration = .fromMilliseconds(8);
+
 /// Notify the core app of a tick.
 fn tick(self: *App) void {
-    self.core_app.tick() catch |err| {
+    // A thread that sends messages all the time posts the next wakeup right
+    // after a tick, and Windows gives out input, painting and timers only
+    // when no posted message is left. The timer comes after all of them.
+    if (self.last_tick) |last| {
+        const waiting = w32.GetQueueStatus(w32.QS_INPUT | w32.QS_HOTKEY | w32.QS_PAINT | w32.QS_TIMER) >> 16;
+        if (waiting != 0 and
+            last.untilNow(global.io(), .awake).toNanoseconds() < tick_limit.toNanoseconds() and
+            w32.SetTimer(self.msg_hwnd, TICK_TIMER_ID, w32.USER_TIMER_MINIMUM, null) != 0) return;
+    }
+    // Before the messages are read, so that a later one posts another wakeup.
+    // A message can open a dialog, whose message loop needs it too.
+    self.wakeup_pending.store(false, .seq_cst);
+    defer self.last_tick = .now(global.io(), .awake);
+
+    const more = self.core_app.tickFor(tick_limit) catch |err| more: {
+        // The message that failed is gone, but not the ones behind it.
         log.err("core app tick error: {}", .{err});
+        break :more true;
     };
+    if (more) self.wakeup();
 }
 
 /// The button of a WM_XBUTTONDOWN or WM_XBUTTONUP message. Back and forward
@@ -2308,6 +2335,12 @@ pub fn surfaceWndProc(
         Surface.WM_REPLAY_KEY_MESSAGES => {
             // Posted when an input event ends that deferred key messages.
             if (is_surface_window) surface.replayKeyMessages();
+            return 0;
+        },
+        w32.WM_TIMER => {
+            if (!is_surface_window or wparam != Surface.TITLE_TIMER_ID)
+                return w32.DefWindowProcW(hwnd, msg, wparam, lparam);
+            surface.showTitle();
             return 0;
         },
         w32.WM_ENTERSIZEMOVE => {
@@ -2804,6 +2837,11 @@ fn msgWndProc(
         return 0;
     }
     if (msg == WM_APP_WAKEUP) {
+        app.tick();
+        return 0;
+    }
+    if (msg == w32.WM_TIMER and wparam == TICK_TIMER_ID) {
+        _ = w32.KillTimer(hwnd, TICK_TIMER_ID);
         app.tick();
         return 0;
     }
@@ -3444,6 +3482,131 @@ test "releasing file drops queued for a terminal window keeps a pending quit" {
             try testing.expectEqual(Native.drop, Native.finished[0]);
         }
     }
+}
+
+test "core tickFor stops at its limit and reports what is left" {
+    const testing = std.testing;
+    var core: CoreApp = undefined;
+    try core.init(testing.allocator);
+    defer core.deinit();
+
+    // No surface has this ID, so the app drops the messages.
+    const message: CoreApp.Message = .{ .surface_message = .{ .surface_id = 1, .message = .ring_bell } };
+    for (0..3) |_| try testing.expect(core.mailbox.push(global.io(), message, .instant) > 0);
+
+    // A limit that has already passed still handles one message.
+    try testing.expect(try core.tickFor(.zero));
+    try testing.expectEqual(2, core.mailbox.len);
+    try testing.expect(!try core.tickFor(.fromMilliseconds(60_000)));
+    try testing.expectEqual(0, core.mailbox.len);
+    try testing.expect(!try core.tickFor(.zero));
+}
+
+test "a tick right after another one lets waiting input, painting and timers go first" {
+    const testing = std.testing;
+    const hinstance = w32.GetModuleHandleW(null).?;
+    const class = std.unicode.utf8ToUtf16LeStringLiteral("GhosttyTickTest");
+    const wc: w32.WNDCLASSEXW = .{
+        .cbSize = @sizeOf(w32.WNDCLASSEXW),
+        .style = 0,
+        .lpfnWndProc = msgWndProc,
+        .cbClsExtra = 0,
+        .cbWndExtra = 0,
+        .hInstance = hinstance,
+        .hIcon = null,
+        .hCursor = null,
+        .hbrBackground = null,
+        .lpszMenuName = null,
+        .lpszClassName = class,
+        .hIconSm = null,
+    };
+    if (w32.RegisterClassExW(&wc) == 0) return error.Win32Error;
+    defer _ = w32.UnregisterClassW(class, hinstance);
+    const hwnd = w32.CreateWindowExW(0, class, class, 0, 0, 0, 0, 0, w32.HWND_MESSAGE, null, hinstance, null) orelse
+        return error.Win32Error;
+    defer _ = w32.DestroyWindow(hwnd);
+
+    var core: CoreApp = undefined;
+    try core.init(testing.allocator);
+    defer core.deinit();
+    var app: App = .{
+        .core_app = &core,
+        .config = try Config.default(testing.allocator),
+        .msg_hwnd = hwnd,
+        .hinstance = hinstance,
+    };
+    defer app.config.deinit();
+    _ = w32.SetWindowLongPtrW(hwnd, w32.GWLP_USERDATA, @bitCast(@intFromPtr(&app)));
+    defer _ = w32.SetWindowLongPtrW(hwnd, w32.GWLP_USERDATA, 0);
+
+    const mailbox: CoreApp.Mailbox = .{ .rt_app = &app, .mailbox = &core.mailbox };
+    // No surface has this ID, so the app drops the messages.
+    const message: CoreApp.Message = .{ .surface_message = .{ .surface_id = 1, .message = .ring_bell } };
+
+    // A timer stands for input and painting, which also wait until no posted
+    // message is left.
+    const other_timer = w32.SetTimer(null, 0, w32.USER_TIMER_MINIMUM, null);
+    if (other_timer == 0) return error.Win32Error;
+    defer _ = w32.KillTimer(null, other_timer);
+    const armed = w32.GetTickCount64();
+    while (w32.GetQueueStatus(w32.QS_TIMER) >> 16 == 0) {
+        if (w32.GetTickCount64() - armed > 10_000) return error.NoTimer;
+        try std.Thread.yield();
+    }
+
+    // The first tick runs at once.
+    _ = mailbox.push(message, .instant);
+    app.tick();
+    try testing.expectEqual(0, core.mailbox.len);
+
+    // The next one comes too soon after it.
+    app.last_tick = .now(global.io(), .awake);
+    _ = mailbox.push(message, .instant);
+    app.tick();
+    try testing.expectEqual(1, core.mailbox.len);
+    try testing.expect(app.wakeup_pending.load(.seq_cst));
+
+    // It is only delayed.
+    const start = w32.GetTickCount64();
+    var msg: w32.MSG = undefined;
+    while (core.mailbox.len > 0) {
+        if (w32.GetTickCount64() - start > 10_000) return error.TickLost;
+        if (w32.PeekMessageW(&msg, null, 0, 0, w32.PM_REMOVE) != 0) _ = w32.DispatchMessageW(&msg);
+    }
+}
+
+test "a thread of a closing surface does not wait for room in the app's mailbox" {
+    const testing = std.testing;
+    var core: CoreApp = undefined;
+    try core.init(testing.allocator);
+    defer core.deinit();
+    // Without a window, wakeups do nothing.
+    var app: App = undefined;
+    app.msg_hwnd = null;
+    const surface = try testing.allocator.create(CoreSurface);
+    defer testing.allocator.destroy(surface);
+    surface.id = 1;
+    surface.closing = .init(false);
+    const mailbox: apprt.surface.Mailbox = .{
+        .surface = surface,
+        .app = .{ .rt_app = &app, .mailbox = &core.mailbox },
+    };
+    while (mailbox.push(.ring_bell, .instant) > 0) {}
+
+    const Sender = struct {
+        fn run(target: apprt.surface.Mailbox, sent: *usize) void {
+            // Too long for the small variant, so testing.allocator reports
+            // it if the message is dropped and not freed.
+            const pwd: [apprt.surface.Message.WriteReq.Small.Max + 1]u8 = @splat('/');
+            const request = apprt.surface.Message.WriteReq.init(testing.allocator, @as([]const u8, &pwd)) catch unreachable;
+            sent.* = target.push(.{ .pwd_change = request }, .forever);
+        }
+    };
+    var sent: usize = 1;
+    const thread = try std.Thread.spawn(.{}, Sender.run, .{ mailbox, &sent });
+    surface.closing.store(true, .release);
+    thread.join();
+    try testing.expectEqual(0, sent);
 }
 
 test "export terminal IO requires a surface target" {

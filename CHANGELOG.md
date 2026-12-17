@@ -17,6 +17,15 @@ includes the underlying upstream commit when known.
 - The scrollback is readable when you scroll to it. Colors and other text
   styles are not reported, and a screen reader cannot change the selection.
 
+### Responsiveness
+
+- Keep the window responsive while a program changes the title, the folder, the
+  progress or the mouse shape without a pause. A loop typed at a `cmd` prompt
+  froze the window until it ended, because `cmd` sets a title for each command.
+- Run such programs faster. Quick title changes are collected for 75 ms, as in
+  the macOS app.
+- Close a pane without a delay of two seconds while such a program runs in it.
+
 ### Installer
 
 - Install GhostWin with `ghostwin-x64-<version>-setup.exe`. It installs for

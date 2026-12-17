@@ -169,7 +169,15 @@ pub fn destroy(self: *App) void {
 /// tick.
 pub fn tick(self: *App) !void {
     // Drain our mailbox
-    try self.drainMailbox();
+    _ = try self.drainMailbox(null);
+}
+
+/// Like `tick`, but stop after the first message that ends past `limit`.
+/// Returns whether messages can be left, for which the caller must tick
+/// again. A thread that always has another message to send would keep `tick`
+/// from returning if the messages are slower to handle than to send.
+pub fn tickFor(self: *App, limit: std.Io.Duration) !bool {
+    return try self.drainMailbox(limit);
 }
 
 /// Update the configuration associated with the app. This can only be
@@ -275,8 +283,10 @@ pub fn needsConfirmQuit(self: *const App) bool {
     return false;
 }
 
-/// Drain the mailbox.
-fn drainMailbox(self: *App) !void {
+/// Drain the mailbox. Returns false if it is empty, and true if `limit`
+/// passed first.
+fn drainMailbox(self: *App, limit: ?std.Io.Duration) !bool {
+    const start: std.Io.Timestamp = .now(global.io(), .awake);
     while (self.mailbox.pop(global.io())) |message| {
         if (comptime std.log.logEnabled(.debug, .app)) {
             switch (message) {
@@ -287,7 +297,12 @@ fn drainMailbox(self: *App) !void {
         switch (message) {
             .surface_message => |msg| try self.surfaceMessage(msg.surface_id, msg.message),
         }
+        if (limit) |duration| {
+            const elapsed = start.untilNow(global.io(), .awake);
+            if (elapsed.toNanoseconds() >= duration.toNanoseconds()) return true;
+        }
     }
+    return false;
 }
 
 pub fn focusSurface(self: *App, surface: *Surface) void {
