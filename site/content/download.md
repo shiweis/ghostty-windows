@@ -32,8 +32,9 @@ It installs for your user only, in `%LOCALAPPDATA%\Programs\{{name}}`, and
 needs no administrator rights. If you extracted the portable ZIP into that
 folder before, delete those files first: the installer leaves them there.
 
-The files are not code-signed yet, so Windows may show a SmartScreen warning
-the first time. To continue, choose "More info", then "Run anyway".
+The files are [not code-signed yet](#code-signing-policy), so Windows may show
+a SmartScreen warning the first time. To continue, choose "More info", then
+"Run anyway".
 [Check the download](#check-a-download) first if you want to know where it was
 built.
 
@@ -122,11 +123,18 @@ and uninstall {{name}} there. Otherwise delete the folder you extracted. The
 configuration stays in `%LOCALAPPDATA%\ghostty` until you delete that folder
 too.
 
-## Signing and package managers
+## Code signing policy
+
+{{name}} is applying to use the [SignPath Foundation](https://signpath.org/)
+for code signing of stable releases. Until it is accepted, releases are not
+signed. The [code signing policy](/code-signing/) says what will be signed and
+who approves it, and the [privacy policy](/privacy/) when {{name}} uses the
+network.
+
+## Updater and package managers
 
 These are planned, and none of them is available yet:
 
-- code signing for stable releases
 - an updater that can install an update, not just announce it
 - winget and Scoop listings
 

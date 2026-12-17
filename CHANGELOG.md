@@ -28,6 +28,10 @@ includes the underlying upstream commit when known.
 - Load shell integration when the path to GhostWin contains an apostrophe, as
   in a user folder named `O'Brien`.
 
+### Updates
+
+- The update check no longer sends cookies that Windows had stored for GitHub.
+
 ## win-v1.4.1 — 2026-12-15
 
 ### Renamed to GhostWin

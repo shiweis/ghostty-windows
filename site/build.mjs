@@ -314,6 +314,8 @@ ${page.html}
           <a href="${repoUrl}/releases">Releases</a>
           <a href="${repoUrl}/issues">Report an issue</a>
           <a href="${repoUrl}/blob/${config.branch}/LICENSE">MIT license</a>
+          <a href="/code-signing/">Code signing policy</a>
+          <a href="/privacy/">Privacy</a>
         </p>
         <p>
           The terminal core and its configuration are upstream Ghostty's:

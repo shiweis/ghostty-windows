@@ -122,6 +122,16 @@ Code signing, an updater that can install, and winget and Scoop listings are
 GhostWin checks GitHub for a newer release at most once an hour and only shows
 a notification. It never downloads or installs updates itself.
 
+### Code signing policy
+
+Releases are not signed yet. GhostWin is applying to the
+[SignPath Foundation](https://signpath.org/) for code signing of stable
+releases. The [code signing policy](https://ghostwin.dev/code-signing/) says
+what will be signed and who approves it.
+
+GhostWin has no telemetry and collects no data about you. The
+[privacy policy](https://ghostwin.dev/privacy/) lists when it uses the network.
+
 ## Highlights
 
 - **Native Win32 app**: one `ghostwin.exe`, with no WSL, Cygwin,

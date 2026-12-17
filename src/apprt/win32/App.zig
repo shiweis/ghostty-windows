@@ -2186,7 +2186,9 @@ fn fetchLatestVersion() !VersionResult {
     const url_len = std.unicode.utf8ToUtf16Le(&url_buf, UPDATE_URL) catch return error.UrlTooLong;
     url_buf[url_len] = 0;
 
-    const flags = w32.INTERNET_FLAG_SECURE | w32.INTERNET_FLAG_NO_CACHE_WRITE | w32.INTERNET_FLAG_RELOAD;
+    // The privacy policy (site/content/privacy.md) describes this request.
+    const flags = w32.INTERNET_FLAG_SECURE | w32.INTERNET_FLAG_NO_CACHE_WRITE |
+        w32.INTERNET_FLAG_RELOAD | w32.INTERNET_FLAG_NO_COOKIES;
     const conn = w32.InternetOpenUrlW(inet, @ptrCast(&url_buf), null, 0, flags, 0) orelse
         return error.InternetOpenUrlFailed;
     defer _ = w32.InternetCloseHandle(conn);

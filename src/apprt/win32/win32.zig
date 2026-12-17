@@ -1458,6 +1458,7 @@ pub const INTERNET_OPEN_TYPE_PRECONFIG: u32 = 0;
 pub const INTERNET_FLAG_SECURE: u32 = 0x00800000;
 pub const INTERNET_FLAG_NO_CACHE_WRITE: u32 = 0x04000000;
 pub const INTERNET_FLAG_RELOAD: u32 = 0x80000000;
+pub const INTERNET_FLAG_NO_COOKIES: u32 = 0x00080000;
 
 pub extern "wininet" fn InternetOpenW(
     lpszAgent: [*:0]const u16,
