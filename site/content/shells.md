@@ -54,7 +54,8 @@ profile, and the script keeps your existing prompt. It gives the terminal:
 
 The script is in the `share\` folder beside `{{exe}}`, which is why that
 folder has to stay with the executable. Set `shell-integration = none` to
-turn integration off.
+turn integration off. A `command` that runs a script or a command, such as
+`powershell.exe -File script.ps1`, runs without integration.
 
 ## WSL
 

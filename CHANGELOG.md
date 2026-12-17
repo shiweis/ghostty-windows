@@ -15,6 +15,16 @@ includes the underlying upstream commit when known.
 - Update by running a newer installer. Open sessions keep running on the old
   version until you close them.
 
+### PowerShell
+
+- Run the script or command of a PowerShell command line such as
+  `ghostwin -e powershell.exe -File script.ps1`. Shell integration put its own
+  command first, so a prompt opened instead.
+- Switches such as `-NoLogo` and `-NoProfile` in `command` now take effect
+  together with shell integration.
+- Load shell integration when the path to GhostWin contains an apostrophe, as
+  in a user folder named `O'Brien`.
+
 ## win-v1.4.1 — 2026-12-15
 
 ### Renamed to GhostWin

@@ -927,9 +927,77 @@ test "nushell: missing resources" {
     try testing.expectEqual(0, env.count());
 }
 
+/// PowerShell switches that still leave an interactive session, and that
+/// therefore work together with our own -Command. PowerShell accepts every
+/// switch abbreviated down to `min`.
+const powershell_switches = [_]struct {
+    name: []const u8,
+    min: []const u8,
+    alias: ?[]const u8 = null,
+    has_value: bool = false,
+}{
+    .{ .name = "login", .min = "l" },
+    .{ .name = "mta", .min = "mta" },
+    .{ .name = "noexit", .min = "noe" },
+    .{ .name = "nologo", .min = "nol" },
+    .{ .name = "noprofile", .min = "nop" },
+    .{ .name = "sta", .min = "sta" },
+    .{ .name = "executionpolicy", .min = "ex", .alias = "ep", .has_value = true },
+    .{ .name = "windowstyle", .min = "w", .has_value = true },
+    .{ .name = "workingdirectory", .min = "wo", .alias = "wd", .has_value = true },
+};
+
+/// Returns whether the switch takes a value, or null if the argument is
+/// anything other than one of the switches above.
+fn powershellSwitchHasValue(arg: []const u8) ?bool {
+    if (arg.len < 2 or arg[0] != '-') return null;
+    const name = arg[1..];
+    for (powershell_switches) |sw| {
+        if (sw.alias) |alias| {
+            if (std.ascii.eqlIgnoreCase(name, alias)) return sw.has_value;
+        }
+        if (name.len >= sw.min.len and
+            std.ascii.startsWithIgnoreCase(sw.name, name)) return sw.has_value;
+    }
+    return null;
+}
+
+/// Write a PowerShell single-quoted string. PowerShell treats the
+/// typographic single quotes U+2018 to U+201B like an apostrophe, and all
+/// of them are legal in Windows file names.
+fn writePowershellQuoted(writer: *std.Io.Writer, str: []const u8) std.Io.Writer.Error!void {
+    try writer.writeByte('\'');
+    var i: usize = 0;
+    while (i < str.len) {
+        const rest = str[i..];
+        const len: usize = if (rest[0] == '\'')
+            1
+        else if (rest.len >= 3 and rest[0] == 0xE2 and rest[1] == 0x80 and
+            rest[2] >= 0x98 and rest[2] <= 0x9B)
+            3
+        else {
+            try writer.writeByte(rest[0]);
+            i += 1;
+            continue;
+        };
+        try writer.writeAll(rest[0..len]);
+        try writer.writeAll(rest[0..len]);
+        i += len;
+    }
+    try writer.writeByte('\'');
+}
+
 /// Setup PowerShell shell integration. This works by modifying the
 /// command to dot-source our integration script on startup via
 /// -NoExit -Command ". '<script path>'".
+///
+/// PowerShell reads everything after -Command as command text, so ours goes
+/// last, and a command that already runs something can't be integrated. We
+/// leave every command with an argument we don't know alone: that covers
+/// -File, -Command, -EncodedCommand and a script or command without a switch.
+/// Users can still source the script themselves.
+///
+/// The result is a direct command so that the arguments keep their quoting.
 fn setupPowershell(
     alloc: Allocator,
     command: config.Command,
@@ -951,36 +1019,154 @@ fn setupPowershell(
         return null;
     };
 
-    var stack_buf: [4096]u8 = undefined;
-    var stack_fallback: std.heap.BufferFirstAllocator = .init(&stack_buf, alloc);
-    var cmd = internal_os.shell.ShellCommandBuilder.init(stack_fallback.allocator());
-    defer cmd.deinit();
-
     var iter = try command.argIterator(alloc);
     defer iter.deinit();
 
-    // Add the executable (powershell.exe or pwsh.exe).
-    if (iter.next()) |exe| {
-        try cmd.appendArg(exe);
-    } else return null;
+    var args: std.ArrayList([:0]const u8) = .empty;
+    errdefer args.deinit(alloc);
 
-    // Add -NoExit so PowerShell stays interactive after sourcing.
-    try cmd.appendArg("-NoExit");
-
-    // Dot-source our integration script.
-    const source_cmd = try alloc.print(". '{s}'", .{script_path});
-    defer alloc.free(source_cmd);
-    try cmd.appendArg("-Command");
-    try cmd.appendArg(source_cmd);
-
-    // Pass through remaining arguments.
+    // The executable (powershell.exe or pwsh.exe) and its switches.
+    const exe = iter.next() orelse return null;
+    try args.append(alloc, try alloc.dupeSentinel(u8, exe, 0));
     while (iter.next()) |arg| {
-        try cmd.appendArg(arg);
+        const has_value = powershellSwitchHasValue(arg) orelse return null;
+        try args.append(alloc, try alloc.dupeSentinel(u8, arg, 0));
+        if (has_value) {
+            const value = iter.next() orelse return null;
+            try args.append(alloc, try alloc.dupeSentinel(u8, value, 0));
+        }
     }
 
-    const command_text = try cmd.toOwnedSlice();
-    defer stack_fallback.allocator().free(command_text);
-    return .{ .shell = try alloc.dupeSentinel(u8, command_text, 0) };
+    // Dot-source our integration script and stay interactive.
+    var source: std.Io.Writer.Allocating = .init(alloc);
+    defer source.deinit();
+    try source.writer.writeAll(". ");
+    try writePowershellQuoted(&source.writer, script_path);
+    try args.appendSlice(alloc, &.{
+        "-NoExit",
+        "-Command",
+        try source.toOwnedSliceSentinel(0),
+    });
+
+    return .{ .direct = try args.toOwnedSlice(alloc) };
+}
+
+test "powershell" {
+    const testing = std.testing;
+    var arena = ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var res: TmpResourcesDir = try .init(.powershell);
+    defer res.deinit();
+
+    var env = EnvMap.init(alloc);
+    defer env.deinit();
+
+    const source = try alloc.print(". '{s}'", .{try std.fs.path.join(alloc, &.{
+        res.path,
+        "shell-integration",
+        "powershell",
+        "ghostty-shell-integration.ps1",
+    })});
+
+    const Case = struct { command: config.Command, args: []const []const u8 };
+    const cases = [_]Case{
+        .{
+            .command = .{ .shell = "powershell.exe" },
+            .args = &.{"powershell.exe"},
+        },
+        .{
+            .command = .{ .shell = "pwsh.exe -NoLogo -nop -EP Bypass -w Normal -wd \"C:\\My Files\"" },
+            .args = &.{ "pwsh.exe", "-NoLogo", "-nop", "-EP", "Bypass", "-w", "Normal", "-wd", "C:\\My Files" },
+        },
+        .{
+            .command = .{ .direct = &.{ "C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-Login" } },
+            .args = &.{ "C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-Login" },
+        },
+    };
+    for (cases) |case| {
+        const command = (try setupPowershell(alloc, case.command, res.path, &env)).?;
+        const actual = command.direct;
+        try testing.expectEqual(case.args.len + 3, actual.len);
+        for (case.args, actual[0..case.args.len]) |expected, arg| {
+            try testing.expectEqualStrings(expected, arg);
+        }
+        try testing.expectEqualStrings("-NoExit", actual[case.args.len]);
+        try testing.expectEqualStrings("-Command", actual[case.args.len + 1]);
+        try testing.expectEqualStrings(source, actual[case.args.len + 2]);
+    }
+}
+
+test "powershell: unsupported options" {
+    const testing = std.testing;
+    var arena = ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var res: TmpResourcesDir = try .init(.powershell);
+    defer res.deinit();
+
+    var env = EnvMap.init(alloc);
+    defer env.deinit();
+
+    const cmdlines = [_][:0]const u8{
+        "powershell.exe -NoProfile -File script.ps1",
+        "powershell.exe -f script.ps1",
+        "powershell.exe /File script.ps1",
+        "pwsh.exe --File script.ps1",
+        "pwsh.exe -NoLogo script.ps1 -NoLogo",
+        "powershell.exe Get-Date",
+        "powershell.exe -Command Get-Date",
+        "powershell.exe -c Get-Date",
+        "powershell.exe -EncodedCommand ZABpAHIA",
+        "powershell.exe -enc ZABpAHIA",
+        "pwsh.exe -CommandWithArgs Get-Date",
+        "powershell.exe -NonInteractive",
+        "pwsh.exe -Version",
+        "pwsh.exe -no",
+        "pwsh.exe -ExecutionPolicy",
+        "pwsh.exe -",
+    };
+    for (cmdlines) |cmdline| {
+        errdefer std.log.err("command: {s}", .{cmdline});
+        try testing.expect(try setupPowershell(alloc, .{ .shell = cmdline }, res.path, &env) == null);
+    }
+}
+
+test "powershell: quoted" {
+    const testing = std.testing;
+    var buf: [64]u8 = undefined;
+    for ([_][2][]const u8{
+        .{ "C:\\a b", "C:\\a b" },
+        .{ "C:\\O'Brien", "C:\\O''Brien" },
+        // PowerShell ends a single-quoted string at any of these as well.
+        .{ "\u{2018}\u{2019}\u{201A}\u{201B}", "\u{2018}\u{2018}\u{2019}\u{2019}\u{201A}\u{201A}\u{201B}\u{201B}" },
+        .{ "\u{2013}\u{201C}", "\u{2013}\u{201C}" },
+    }) |case| {
+        var writer: std.Io.Writer = .fixed(&buf);
+        try writePowershellQuoted(&writer, case[0]);
+        try testing.expectEqualStrings(case[1], writer.buffered()[1 .. writer.end - 1]);
+        try testing.expectEqual('\'', writer.buffered()[0]);
+        try testing.expectEqual('\'', writer.buffered()[writer.end - 1]);
+    }
+}
+
+test "powershell: missing resources" {
+    const testing = std.testing;
+    var arena = ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+
+    const resources_dir = try tmp_dir.dir.realPathFileAlloc(testing.io, ".", alloc);
+
+    var env = EnvMap.init(alloc);
+    defer env.deinit();
+
+    try testing.expect(try setupPowershell(alloc, .{ .shell = "pwsh" }, resources_dir, &env) == null);
 }
 
 /// Setup the zsh automatic shell integration. This works by setting
