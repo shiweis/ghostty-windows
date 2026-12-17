@@ -4003,10 +4003,14 @@ term: []const u8 = "xterm-ghostty",
 /// macOS and Windows. Linux builds are distributed via package managers
 /// that are not centrally controlled by Ghostty.
 ///
-/// On Windows, automatic checks run at startup, at most once per hour.
-/// `download` behaves like `check`; updates are not downloaded or installed
-/// automatically. If unset, automatic checks are enabled. An explicit
+/// On Windows, automatic checks run at startup and once a day after that, at
+/// most once per hour. If unset, this is `check`. An explicit
 /// `check_for_updates` action always checks, even with `off` or a recent check.
+/// Only a copy that the installer put there can be updated from within
+/// Ghostty: with `check`, clicking the notification installs the update, and
+/// with `download` it is installed without asking. Open terminals keep running
+/// on the old version until you close them. For a portable copy, both values
+/// only notify.
 ///
 /// Checking or downloading an update does not send any information to
 /// the project beyond standard network information mandated by the
@@ -4021,7 +4025,8 @@ term: []const u8 = "xterm-ghostty",
 ///  * `check` - Check for updates and notify the user if an update is
 ///    available, but do not automatically download or install the update.
 ///  * `download` - Check for updates, automatically download the update,
-///    notify the user, but do not automatically install the update.
+///    and notify the user. On macOS, do not automatically install the update.
+///    On Windows, also install it, as described above.
 ///
 /// On macOS, if unset, we defer to Sparkle's default behavior, which respects the
 /// preference stored in the standard user defaults (`defaults(1)`).
@@ -4047,7 +4052,11 @@ term: []const u8 = "xterm-ghostty",
 ///
 /// Changing this value at runtime takes effect at the next update check.
 ///
-/// This only works on macOS since only macOS has an auto-update feature.
+/// Ghostty never installs an older version. After changing `tip` to `stable`,
+/// the current version stays until a newer stable release exists.
+///
+/// This only works on macOS and Windows since only they have an auto-update
+/// feature.
 @"auto-update-channel": ?build_config.ReleaseChannel = null,
 
 /// This is set by the CLI parser for deinit.

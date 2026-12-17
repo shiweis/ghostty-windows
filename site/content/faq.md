@@ -97,9 +97,10 @@ file, reload, and press [[Ctrl]] with the backtick key from any application.
 
 ## How do I update {{name}}?
 
-{{name}} shows a notification when a newer release exists. It never
-downloads or installs an update itself. Run the new installer, or download the
-new ZIP and replace the old folder with its contents. [More about updates](/download/#updates).
+{{name}} shows a notification when a newer version is out. If you used the
+installer, click it to install the update. Otherwise download the new ZIP and
+replace the old folder with its contents. Version {{first_setup_after}} and
+earlier only notify. [More about updates](/download/#updates).
 
 ## Why does it not start in a virtual machine or a remote session?
 

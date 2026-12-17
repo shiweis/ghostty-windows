@@ -169,5 +169,15 @@ class WindowsPackage(unittest.TestCase):
         self.assertIn("fast optimization", result.stderr)
 
 
+class InstallerId(unittest.TestCase):
+    def test_updater_and_installer_agree(self):
+        # The updater finds an installed copy by the ID that Setup registers.
+        guid = "5AE9D390-71CC-4D51-9D5B-29D1AE546650"
+        setup = (REPO / "dist/windows/installer/ghostwin.iss").read_text()
+        self.assertIn(f'#define AppGuid "{guid}"', setup)
+        product = (REPO / "src/apprt/win32/product.zig").read_text()
+        self.assertIn(f'installer_guid = "{guid}"', product)
+
+
 if __name__ == "__main__":
     unittest.main()

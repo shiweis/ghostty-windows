@@ -127,17 +127,25 @@ focus. Any binding can carry it, not just this one. Shells started in the
 quick terminal and its splits receive the environment variable
 `GHOSTTY_QUICK_TERMINAL=1`, which a shell profile can test for.
 
-## Update checks
+## Updates
 
-{{name}} checks GitHub for a newer release at startup, at most once an hour,
-and only shows a notification.
+{{name}} checks GitHub for a newer version at startup and once a day, at most
+once an hour.
 
+- `auto-update = check`, the default, shows a notification. Clicking it installs
+  the update in a copy that came from the installer, and opens the download page
+  for a portable copy. An icon in the notification area stays until you click it.
+- `auto-update = download` installs updates without asking. A portable copy still
+  only notifies.
 - `auto-update = off` disables the automatic check.
-- Unset, `check` and `download` all mean the same on Windows: notify only.
-  Nothing is downloaded or installed.
 - The `check_for_updates` action checks immediately, even when automatic
   checks are off.
-- `auto-update-channel` applies to macOS only.
+- `auto-update-channel` is `stable` or `tip`. Unset, it follows the kind of build
+  that you run. {{name}} never installs an older version, so after a change from
+  `tip` to `stable` it waits for the next stable release.
+
+In version {{first_setup_after}} and earlier, `check` and `download` both only
+notify, and `auto-update-channel` has no effect.
 
 ## What keeps the Ghostty name
 

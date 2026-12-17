@@ -113,14 +113,17 @@ pre-release, as an installer,
 and as a ZIP,
 [`ghostwin-x64-tip.zip`](https://github.com/shiweis/ghostwin/releases/download/tip/ghostwin-x64-tip.zip)
 ([details](https://github.com/shiweis/ghostwin/releases/tag/tip)). A
-tip build has the newest fixes and has had less testing. It does not announce
-newer tip builds yet, so download it again to update.
+tip build has the newest fixes and has had less testing, and updates to newer
+tip builds.
 
-Code signing, an updater that can install, and winget and Scoop listings are
+**Updates:** GhostWin looks for a newer version on GitHub when it starts and
+once a day. With the installer version, click the notification to install it;
+open sessions keep running. For the portable ZIP, the notification opens the
+download page. Version 1.4.1 and earlier only notify. See
+[Windows updates](#windows-updates) for the settings.
+
+Code signing and winget and Scoop listings are
 [planned](ROADMAP.md#distribution); none of them is available yet.
-
-GhostWin checks GitHub for a newer release at most once an hour and only shows
-a notification. It never downloads or installs updates itself.
 
 ### Code signing policy
 
@@ -229,9 +232,9 @@ GhostWin has no telemetry and collects no data about you. The
 - Taskbar flash when a command exits non-zero in an unfocused window
 - Confirm-close dialogs for running commands, including tab-strip X and
   middle-click closes; a tab close checks every split and confirms once
-- Auto-update check against GitHub releases (rate-limited to once per
-  hour); clicking the "Update available" balloon opens the releases
-  page in your browser
+- Updates from GitHub releases on a stable or a tip channel; an installed copy
+  updates with one click, or by itself if you turn that on, without closing
+  open sessions
 - Horizontal scroll wheels / trackpad gestures (`WM_MOUSEHWHEEL`)
 
 ### Ghostty 1.4 compatibility
@@ -449,13 +452,26 @@ keybind = global:ctrl+grave_accent=toggle_quick_terminal
 
 See the [upstream documentation](https://ghostty.org/docs/config) for the full list of config options. Most settings work on Windows — the exceptions are platform-specific options (GTK, macOS).
 
-### Windows update checks
+### Windows updates
 
-Automatic checks run at startup, at most once per hour. Set `auto-update = off`
-to disable those checks. Unset, `check`, and `download` all enable notification-only
-checks on Windows; updates are not downloaded or installed automatically.
-The `check_for_updates` action explicitly checks even when automatic checks are
-off or the hourly limit has not elapsed. `auto-update-channel` is macOS-only.
+Automatic checks run at startup and once a day, at most once per hour.
+
+- `auto-update = check`, the default, shows a notification. Clicking it installs
+  the update if GhostWin came from the installer, and opens the download page
+  if it came from the ZIP. An icon in the notification area stays until you
+  click it.
+- `auto-update = download` installs updates without asking. A copy from the ZIP
+  still only notifies.
+- `auto-update = off` turns automatic checks off. The `check_for_updates` action
+  still checks, whatever the setting.
+- `auto-update-channel = stable` or `tip` chooses the releases to follow. By
+  default, stable releases follow `stable`, and tip and development builds
+  follow `tip`. GhostWin never installs an older version, so after a change from
+  `tip` to `stable` it waits for the next stable release.
+
+An update replaces nothing that a running GhostWin uses. The new version starts
+with the next GhostWin process. The download must match the size and SHA-256
+hash in the release's `update.json`.
 
 ### PowerShell integration
 
