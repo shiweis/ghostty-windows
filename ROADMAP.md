@@ -11,8 +11,8 @@ The remaining work comes first. None of it has a release date. The
 
 ## Distribution
 
-Status: phases 1 and 2 are done. Phases 3 to 5 are planned and nothing from
-them is available yet.
+Status: phases 1, 2 and 4 are done. Phase 5 is prepared, and phase 3 waits for
+the signing service.
 
 The [distribution design](docs/superpowers/specs/2026-12-14-windows-distribution-design.md)
 describes each phase. The updater and the package-manager listings need the
@@ -33,7 +33,9 @@ installer. Signing needs only phase 1.
   verify and install an update for an installed copy. Checking and notifying
   stays the default. Tip builds have it now, and stable releases after 1.4.1.
 - [ ] **Phase 5: winget and Scoop.** List stable releases on both and keep the
-  listings current from CI. The package identifiers are not chosen yet.
+  listings current. The manifests for `shiweis.GhostWin` and `ghostwin` are
+  ready and tested in CI. They can be submitted once a stable release has the
+  installer. See [Package managers](DEVELOPMENT.md#package-managers).
 
 MSI, MSIX and Microsoft Store packages are not planned.
 

@@ -377,6 +377,18 @@ jobs:
           $path = [Environment]::GetEnvironmentVariable('Path', 'User')
           if ("$path" -split ';' -contains $app) { throw 'Still on PATH.' }
 
+      # Like the step above, with the manifests that build-manifests.ps1 writes.
+      - name: Install and remove the package through winget and Scoop (5.1 and 7)
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          foreach ($engine in @("powershell.exe", "pwsh.exe")) {
+            & $engine -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_listings.ps1 -PackageDir package
+            if ($LASTEXITCODE -ne 0) {
+              throw "Listing tests failed under $engine"
+            }
+          }
+
       # publish-tip and windows-release.yml publish these files. A pull
       # request's package is kept a few days for anyone who wants to try it.
       - name: Upload package

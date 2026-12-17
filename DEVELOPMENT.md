@@ -371,6 +371,39 @@ section, run the Windows CI workflow by hand on the branch, tag the branch, and
 merge the tag back into `main` so that tip versions move past it. Delete the
 branch after the merge.
 
+### Package managers
+
+Stable releases are to be listed as `shiweis.GhostWin` on winget and as
+`ghostwin` on Scoop. Neither is submitted yet. The README and the site name an
+install command only once it works.
+
+`dist/windows/packaging/` has the templates and `build-manifests.ps1`, which
+fills them from a release's `update.json`. The **Windows Listings** workflow does
+that for a published release and keeps the result as the artifact
+`package-manifests`. Check a template change without installing anything:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File test/win32/test_listings.ps1
+```
+
+CI also runs it with `-PackageDir`, which installs the real GhostWin and changes
+the user's `PATH`. Do not do that on your own machine.
+
+To list GhostWin for the first time, after a stable release with an installer:
+
+1. **winget:** create a classic GitHub token with the `public_repo` scope and
+   store it as the repository secret `WINGET_TOKEN`. Run Windows Listings on the
+   release tag with `submit`. Sign Microsoft's contributor agreement when the
+   pull request asks for it. Once the package is accepted, set the repository
+   variable `WINGET_SUBMIT` to `true`, and later releases are submitted by
+   themselves.
+2. **Scoop:** open a package request in `ScoopInstaller/Extras`. Once it is
+   accepted, open a pull request that adds `ghostwin.json` from the artifact as
+   `bucket/ghostwin.json`, titled `ghostwin: Add version X.Y.Z`. The bucket finds
+   later releases by itself.
+
+A published ZIP or installer must never be replaced: both listings pin its hash.
+
 ### Checking a download
 
 ```bash

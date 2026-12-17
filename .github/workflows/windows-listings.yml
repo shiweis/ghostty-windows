@@ -1,0 +1,90 @@
+# The winget and Scoop manifests of a stable release.
+#
+# Writes both from the release's update.json, checks them and keeps them as an
+# artifact. With `submit`, it also opens the pull request that adds the version
+# to microsoft/winget-pkgs. Scoop needs no such step: its bucket looks for new
+# releases by itself.
+#
+# windows-release.yml starts this for a release that it published, and a draft
+# published by hand starts it too. Both submit only while the repository
+# variable WINGET_SUBMIT is `true`. Submitting needs the secret WINGET_TOKEN.
+# See "Package managers" in DEVELOPMENT.md.
+name: Windows Listings
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release, such as win-v1.5.0
+        required: true
+      submit:
+        description: Open the winget pull request
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-listings
+  cancel-in-progress: false
+
+jobs:
+  manifests:
+    name: Manifests
+    if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'win-v') }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+      SUBMIT: ${{ inputs.submit || (github.event_name == 'release' && vars.WINGET_SUBMIT == 'true') }}
+    steps:
+      # The names and texts of today, not those of the release.
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: main
+
+      - name: Write the manifests
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if ($env:RELEASE_TAG -cnotmatch '^win-v[0-9]+\.[0-9]+\.[0-9]+$') { throw "Not a stable release: $env:RELEASE_TAG" }
+          # A hotfix of an older line is not what new users should get.
+          $latest = gh api "repos/$env:GH_REPO/releases/latest" --jq .tag_name
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read the latest release.' }
+          if ($latest -cne $env:RELEASE_TAG) { throw "$env:RELEASE_TAG is not the latest release, $latest is." }
+          gh release download $env:RELEASE_TAG --pattern update.json
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download update.json.' }
+          ./dist/windows/packaging/build-manifests.ps1 -UpdateJson update.json -OutDir manifests
+          Get-ChildItem manifests -Recurse -File | ForEach-Object { "== $($_.Name)"; Get-Content $_.FullName }
+          winget validate --manifest manifests/winget --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { throw 'winget rejects the manifests.' }
+
+      - name: Upload the manifests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-manifests
+          path: manifests/
+          if-no-files-found: error
+
+      - name: Open the winget pull request
+        if: ${{ env.SUBMIT == 'true' }}
+        shell: pwsh
+        env:
+          # wingetcreate reads the token from this variable.
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          TOOL_URL: https://github.com/microsoft/winget-create/releases/download/v1.28.1.0/wingetcreate.exe
+          TOOL_SHA256: 63D980BA79E97042395BD6EB5992C2DB9E01E9E7A8A22958A95C288F27310413
+        run: |
+          if (-not $env:WINGET_CREATE_GITHUB_TOKEN) { throw 'The secret WINGET_TOKEN is not set.' }
+          $tool = Join-Path $env:RUNNER_TEMP 'wingetcreate.exe'
+          Invoke-WebRequest $env:TOOL_URL -OutFile $tool
+          if ((Get-FileHash $tool).Hash -cne $env:TOOL_SHA256) { throw 'wingetcreate.exe is not the expected file.' }
+          $version = $env:RELEASE_TAG.Substring('win-v'.Length)
+          & $tool submit --no-open --prtitle "shiweis.GhostWin version $version" manifests/winget
+          if ($LASTEXITCODE -ne 0) { throw 'wingetcreate could not submit the manifests.' }
