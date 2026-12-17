@@ -7,11 +7,11 @@
 $engine = if ($PSVersionTable.PSEdition -eq 'Desktop') { 'powershell.exe' } else { 'pwsh.exe' }
 $engine = Join-Path $PSHOME $engine
 $launcher = Join-Path $GhosttyIntegrationDir 'ghostty-ssh.ps1'
-$hostArgs = @('-NoLogo', '-NoProfile', '-NonInteractive')
-# Only for that process, which runs nothing but our own script. The launcher
-# does not pass the policy on to SSH.
-if ($env:PSExecutionPolicyPreference -ne 'Bypass') { $hostArgs += '-ExecutionPolicy', 'Bypass' }
-$hostArgs += '-File', $launcher
+# The policy is only for that process, which runs nothing but our own script.
+# PowerShell hands it down in a variable, so the launcher gets the session's
+# value to restore for SSH.
+$hostArgs = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', $launcher, "policy=$env:PSExecutionPolicyPreference")
 $flags = @('+ssh')
 if ($GhosttyFeatures -notcontains 'ssh-env') { $flags += '--forward-env=false' }
 if ($GhosttyFeatures -notcontains 'ssh-terminfo') { $flags += '--terminfo=false' }

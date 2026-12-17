@@ -137,8 +137,8 @@ In PowerShell the wrapper is the script file `ssh.ps1`. Where the execution
 policy does not allow that, its text becomes a function; `$LASTEXITCODE` is
 then still right, but `$?` is true even when SSH fails. If Group Policy forbids
 unsigned scripts, or the policy can't be read, `ssh` is not wrapped.
-`ghostty-ssh.ps1` runs in a process of its own with the `Bypass` policy and
-waits for the Windows GUI-subsystem executable so the
+`ghostty-ssh.ps1` runs in a process of its own with the `Bypass` policy, which
+it does not hand down to SSH, and waits for the Windows GUI-subsystem executable so the
 terminal and PowerShell pipelines receive the SSH session's output and exit code.
 
 Construct ESC with `[char]27`: Windows PowerShell 5.1 treats a backtick-e as

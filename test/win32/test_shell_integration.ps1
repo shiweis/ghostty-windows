@@ -169,6 +169,8 @@ class Arguments {
         var path = Environment.GetEnvironmentVariable("GHOSTTY_TEST_SSH_RECORD");
         File.WriteAllLines(path, Array.ConvertAll(args, a =>
             Convert.ToBase64String(Encoding.UTF8.GetBytes(a))));
+        File.WriteAllText(path + ".policy",
+            Environment.GetEnvironmentVariable("PSExecutionPolicyPreference") ?? "none");
         if (Array.IndexOf(args, "read-stdin") >= 0)
             Console.WriteLine(Console.ReadLine());
         return 37;
@@ -239,6 +241,10 @@ class Arguments {
     $env:GHOSTTY_SHELL_FEATURES = 'ssh-env,ssh-terminfo'
     $child = @'
 $ProgressPreference = 'SilentlyContinue'
+# What a profile may have set, and names that are the user's own.
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$sshPolicy = $groupPolicy = $sshScript = $path = $policy = 'mine'
 $nativeArgs = @('-o', 'UserKnownHostsFile=C:\known hosts', 'test-host',
     'echo "remote command"', 'path with spaces\', 'a\"b', '|&$', [string][char]0x6d4b, '')
 . ([scriptblock]::Create((Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $env:GHOSTTY_RESOURCES_DIR 'shell-integration\powershell\ghostty-shell-integration.ps1'))))
@@ -249,7 +255,7 @@ ssh @nativeArgs
 "succeeded=$?"
 "code=$LASTEXITCODE"
 "stdin=$('through stdin' | ssh read-stdin)"
-"policy=$(Get-ExecutionPolicy)"
+"variables=$sshPolicy,$groupPolicy,$sshScript,$path,$policy"
 '@
     function Invoke-PolicySession([string]$Policy) {
         Remove-Item -LiteralPath $env:GHOSTTY_TEST_SSH_RECORD -ErrorAction SilentlyContinue
@@ -259,7 +265,9 @@ ssh @nativeArgs
         # Calling an engine from itself would exchange objects, not text.
         $start = New-Object System.Diagnostics.ProcessStartInfo
         $start.FileName = $engine
-        $start.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy $Policy -OutputFormat Text -EncodedCommand $encoded"
+        $start.Arguments = "-NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $encoded"
+        $start.EnvironmentVariables.Remove('PSExecutionPolicyPreference')
+        if ($Policy) { $start.Arguments = "-ExecutionPolicy $Policy " + $start.Arguments }
         $start.UseShellExecute = $false
         $start.RedirectStandardOutput = $true
         $start.RedirectStandardError = $true
@@ -275,8 +283,21 @@ ssh @nativeArgs
     foreach ($case in @(
             @{ Policy = 'Restricted'; Succeeded = $true },
             @{ Policy = 'RemoteSigned'; Succeeded = $false },
+            @{ Policy = 'RemoteSigned'; Succeeded = $true; Network = $true },
+            @{ Policy = 'Unrestricted'; Succeeded = $true; Network = $true },
+            @{ Policy = '' },
             @{ Policy = 'RemoteSigned'; Succeeded = $true; Marked = $true })) {
-        $name = $case.Policy
+        $name = if ($case.Policy) { $case.Policy } else { 'The policy of this computer' }
+        $env:GHOSTTY_RESOURCES_DIR = $resources
+        if ($case.Network) {
+            # A host name with dots makes a file remote without any mark.
+            $name += ' with files on the network'
+            $env:GHOSTTY_RESOURCES_DIR = '\\127.0.0.1\' + $resources.Replace(':', '$')
+            if (-not (Test-Path -LiteralPath $env:GHOSTTY_RESOURCES_DIR)) {
+                Write-Output "SKIP=$name (no administrative share)"
+                continue
+            }
+        }
         if ($case.Marked) {
             # What Explorer puts on files it extracts from a downloaded ZIP.
             $name += ' with downloaded files'
@@ -285,13 +306,16 @@ ssh @nativeArgs
             }
         }
         # A function cannot report a failure through $?; the script file can.
-        $want = "prompt=True|succeeded=$($case.Succeeded)|code=37|stdin=through stdin|policy=$($case.Policy)"
+        $want = "prompt=True|succeeded=$($case.Succeeded)|code=37|stdin=through stdin|variables=mine,mine,mine,mine,mine"
         $got = Invoke-PolicySession $case.Policy
+        if (-not $case.Policy) { $got = $got -replace 'succeeded=(True|False)', 'succeeded=' }
         if ($got -cne $want) { Write-Output "wanted [$want]"; Write-Output "got    [$got]" }
         Assert-True ($got -ceq $want) "$name loads the integration and runs ssh through it"
         $actual = [IO.File]::ReadAllLines("$env:GHOSTTY_TEST_SSH_RECORD.first")
         Assert-True (($actual -join '|') -ceq (($expected + $nativeRecord) -join '|')) "$name forwards native SSH arguments"
         Remove-Item -LiteralPath "$env:GHOSTTY_TEST_SSH_RECORD.first"
+        $want = if ($case.Policy) { $case.Policy } else { 'none' }
+        Assert-True ([IO.File]::ReadAllText("$env:GHOSTTY_TEST_SSH_RECORD.policy") -ceq $want) "$name gives ssh the policy variable of the session"
     }
 
     # A build that does not export the name is upstream's, whose executable
