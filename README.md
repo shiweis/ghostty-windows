@@ -281,8 +281,8 @@ PowerShell prompt injection, and hidden-window visibility. See the
 - `undo`/`redo` — not implemented on Windows; a custom bounded undo stack is planned
 - `secure_input` — macOS EnableSecureEventInput only
 - Tab overview uses a searchable title list; live thumbnails are not implemented
-- Screen readers cannot read the terminal text yet
-  ([#70](https://github.com/shiweis/ghostwin/issues/70))
+- Screen readers can read the visible terminal text after 1.4.1. Colors and
+  other text styles are not reported
 - The installer and the portable ZIP are not code-signed; signing and winget and
   Scoop listings are planned
 - Terminal-supplied HTTP(S)/mailto links open directly; custom protocols require

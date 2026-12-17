@@ -109,7 +109,8 @@ today:
 - The `undo` and `redo` actions are not implemented yet.
 - The tab overview is a searchable list of titles. Live thumbnails are planned.
 - Secure keyboard entry is a macOS feature and has no Windows counterpart.
-- Screen readers cannot read the terminal text yet.
+- Screen readers cannot read the terminal text in version {{first_setup_after}}
+  and earlier. The next release adds this.
 - Releases are not code-signed yet, so Windows may show a warning before the
   first start. The [code signing policy](/code-signing/) describes the plan.
 - Updates install from the notification only in a copy that came from the

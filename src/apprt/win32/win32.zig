@@ -143,9 +143,21 @@ pub const WM_GETOBJECT: u32 = 0x003D;
 /// main one — returning 0 (not -4 as some docs suggest) before reaching
 /// DefWindowProc skips the oleacc default proxy that otherwise causes
 /// re-entrant focus / IME deadlocks under our multi-HWND split layout.
-/// Typed as isize so it compares cleanly with the LPARAM the WindowProc
-/// receives.
-pub const OBJID_CLIENT: isize = -4;
+pub const OBJID_CLIENT: i32 = -4;
+/// The object ID with which UI Automation asks for a provider.
+pub const UiaRootObjectId: i32 = -25;
+
+/// The object ID in the LPARAM of a WM_GETOBJECT. Only its low 32 bits
+/// count: the sender may not have extended the sign.
+pub fn objectId(lparam: isize) i32 {
+    return @truncate(lparam);
+}
+
+test "the object ID of WM_GETOBJECT ignores the upper half of the LPARAM" {
+    try std.testing.expectEqual(OBJID_CLIENT, objectId(-4));
+    try std.testing.expectEqual(OBJID_CLIENT, objectId(0xFFFFFFFC));
+    try std.testing.expectEqual(UiaRootObjectId, objectId(0xFFFFFFE7));
+}
 pub const WM_DWMCOMPOSITIONCHANGED: u32 = 0x031E;
 pub const WM_ERASEBKGND: u32 = 0x0014;
 pub const WM_PAINT: u32 = 0x000F;

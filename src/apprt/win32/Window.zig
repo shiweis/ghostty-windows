@@ -3987,7 +3987,7 @@ pub fn windowWndProc(
             // prevents oleacc from creating an AccWrap proxy whose
             // later destruction can re-enter our WindowProc via
             // SetFocus and deadlock on a COM marshaling reply.
-            if (lparam == w32.OBJID_CLIENT) return 0;
+            if (w32.objectId(lparam) == w32.OBJID_CLIENT) return 0;
             return w32.DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         w32.WM_TIMER => {

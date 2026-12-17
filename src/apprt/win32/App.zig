@@ -16,6 +16,7 @@ const global = @import("../../global.zig");
 const QuickTerminal = @import("QuickTerminal.zig");
 const Surface = @import("Surface.zig");
 const Window = @import("Window.zig");
+const Accessibility = @import("Accessibility.zig");
 const TabOverview = @import("TabOverview.zig");
 const PaneDrag = @import("PaneDrag.zig");
 const Notifications = @import("Notifications.zig");
@@ -2364,6 +2365,7 @@ pub fn surfaceWndProc(
                 // Only terminal destruction ends the core surface's native
                 // lifetime. Its owned popups can be destroyed independently.
                 surface.cancelOpaquePresentationFallback();
+                Accessibility.windowDestroyed(hwnd);
                 surface.hwnd = null;
                 surface.core_surface_ready = false;
                 // The window is detached first, so a message dispatched
@@ -2467,11 +2469,19 @@ pub fn surfaceWndProc(
             // focus dance), so AccWraps that exist there are never
             // destroyed in this re-entrant pattern. Returning 0 here for
             // OBJID_CLIENT prevents AccWrap creation for our surface
-            // windows, breaking the chain at the source. We don't expose
-            // terminal-cell-level accessibility today anyway, so the only
-            // thing this disables is the generic window-frame proxy that
-            // screen readers would otherwise see.
-            if (lparam == w32.OBJID_CLIENT) return 0;
+            // windows, breaking the chain at the source.
+            //
+            // Screen readers read the terminal through UI Automation
+            // instead. Its provider does not have this problem: clients call
+            // it on other threads, and it is not destroyed here (see
+            // Accessibility.zig).
+            switch (w32.objectId(lparam)) {
+                w32.OBJID_CLIENT => return 0,
+                w32.UiaRootObjectId => if (is_surface_window) {
+                    if (surface.handleGetObject(wparam, lparam)) |result| return result;
+                },
+                else => {},
+            }
             return w32.DefWindowProcW(hwnd, msg, wparam, lparam);
         },
 
@@ -2689,7 +2699,10 @@ fn unownedSurfaceWndProc(hwnd: w32.HWND, msg: u32, wparam: usize, lparam: isize)
             if (wparam != 0) w32.DragFinish(@ptrFromInt(wparam));
             return 0;
         },
-        w32.WM_DESTROY => releaseQueuedDrops(hwnd),
+        w32.WM_DESTROY => {
+            releaseQueuedDrops(hwnd);
+            Accessibility.windowDestroyed(hwnd);
+        },
         else => {},
     }
     return w32.DefWindowProcW(hwnd, msg, wparam, lparam);

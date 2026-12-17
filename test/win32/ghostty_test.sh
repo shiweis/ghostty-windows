@@ -12,11 +12,11 @@ set -uo pipefail
 # Most legacy cases use desktop-global keyboard/mouse injection. Refuse them
 # before launching or cleaning up anything on a developer's shared desktop.
 case "${1:-all}" in
-    list|resize|window_properties|program_window_resize|tab_overview|reply_feedback|mouse_reporting|visibility|window_lifecycle|scrollback_compression|injected_text|toggle_opacity) ;;
+    list|resize|window_properties|program_window_resize|tab_overview|reply_feedback|mouse_reporting|visibility|window_lifecycle|scrollback_compression|injected_text|accessibility|toggle_opacity) ;;
     *)
         if [ "${GHOSTTY_TEST_ISOLATED_DESKTOP:-}" != "1" ]; then
             echo "Input tests require a dedicated desktop and GHOSTTY_TEST_ISOLATED_DESKTOP=1." >&2
-            echo "Safe cases: program_window_resize, tab_overview, reply_feedback, mouse_reporting, visibility, window_lifecycle, scrollback_compression, injected_text, resize, window_properties, toggle_opacity." >&2
+            echo "Safe cases: program_window_resize, tab_overview, reply_feedback, mouse_reporting, visibility, window_lifecycle, scrollback_compression, injected_text, accessibility, resize, window_properties, toggle_opacity." >&2
             exit 2
         fi
         ;;
@@ -43,6 +43,7 @@ list_tests() {
     echo "  window_lifecycle   — Window navigation, directory inheritance, and application quit"
     echo "  scrollback_compression — Compare history memory, search, and rendered colors with compression on and off"
     echo "  injected_text      — Unicode packet (VK_PACKET) and posted characters reach the program once"
+    echo "  accessibility      — Screen reader text, events and focus changes through UI Automation"
     echo "  notifications      — Desktop notification via OSC 9"
     echo "  window_size_config — Custom window size from config"
     echo "  search             — Search bar open/close/input"
@@ -1825,7 +1826,7 @@ run_test() {
         reply_feedback)      test_reply_feedback ;;
         mouse_reporting)     test_mouse_reporting ;;
         visibility)          test_visibility ;;
-        window_lifecycle|scrollback_compression|injected_text) test_window_case "$1" ;;
+        window_lifecycle|scrollback_compression|injected_text|accessibility) test_window_case "$1" ;;
         notifications)       test_notifications ;;
         window_size_config)  test_window_size_config ;;
         search)              test_search ;;
@@ -1893,6 +1894,7 @@ case "${1:-all}" in
         test_window_case scrollback_compression
         echo ""
         test_window_case injected_text
+        test_window_case accessibility
         echo ""
         test_notifications
         echo ""

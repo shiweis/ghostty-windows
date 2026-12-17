@@ -27,7 +27,10 @@ test {
     _ = @import("win32/ClipboardMime.zig");
     _ = @import("win32/UntrustedUrl.zig");
     _ = @import("win32/Updater.zig");
+    _ = @import("win32/Accessibility.zig");
+    _ = @import("win32/accessibility_text.zig");
     _ = @import("win32/product.zig");
+    _ = @import("win32/win32.zig");
 }
 
 const internal_os = @import("../os/main.zig");
