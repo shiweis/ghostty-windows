@@ -104,6 +104,14 @@ resources directory. No profile edit is needed. In a portable package this
 directory is `share/ghostty/` beside `ghostwin.exe`, not the configuration
 directory under `%LOCALAPPDATA%`.
 
+The added arguments follow the command's own switches, because PowerShell
+reads everything after `-Command` as command text. Only switches that leave an
+interactive session are accepted: `-ExecutionPolicy`, `-Login`, `-Mta`,
+`-NoExit`, `-NoLogo`, `-NoProfile`, `-Sta`, `-WindowStyle` and
+`-WorkingDirectory`, with their abbreviations. A command with any other
+argument, such as `-File`, `-Command` or a script path, runs unchanged and
+without integration.
+
 The script wraps the existing `prompt` function and preserves its text and
 `LASTEXITCODE`. It emits semantic prompt markers (OSC 133) and the working
 directory (OSC 7). Cursor shape and title updates are controlled by

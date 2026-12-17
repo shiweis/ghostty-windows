@@ -251,7 +251,7 @@ try {
         $script = Join-Path $root 'beat.ps1'
         Set-Content -LiteralPath $script "while (`$true) { [IO.File]::WriteAllText('$beat', [DateTime]::UtcNow.Ticks); Start-Sleep -Milliseconds 200 }"
         $terminal = Start-Process -FilePath "$app\ghostwin.exe" -PassThru -ArgumentList @(
-            '--config-default-files=false', '--auto-update=off', '--shell-integration=none', '-e', 'powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script)
+            '--config-default-files=false', '--auto-update=off', '-e', 'powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script)
         try {
             $deadline = [DateTime]::UtcNow.AddSeconds(30)
             while (-not (Test-Path -LiteralPath $beat)) {
