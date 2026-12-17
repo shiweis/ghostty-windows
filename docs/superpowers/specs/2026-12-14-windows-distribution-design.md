@@ -564,31 +564,30 @@ keeps its existing privacy statement.
 
 ## 6. Listings
 
-Listings are stable-only.
+Listings are stable-only. The names, chosen on 2026-12-17, are permanent:
+`shiweis.GhostWin` with the moniker `ghostwin` on winget, and `ghostwin` on
+Scoop.
 
-**Open, for the maintainer to decide:** the winget package identifier and
-moniker, and the Scoop package name. The first design named them after Ghostty
-for Windows, which no longer applies. They have to be chosen before anything
-is submitted, because users and the package managers refer to them from then
-on.
+`dist/windows/packaging/build-manifests.ps1` fills the templates beside it from
+a release's `update.json`. CI installs and removes every package through winget
+and Scoop.
 
-- **winget:** uses the installer (`InstallerType: inno`, `Scope: user`)
-  instead of the draft's portable ZIP. That removes the draft's open question
-  about `conpty.dll` and symbolic links. winget supplies Inno Setup's silent
-  switches itself. The first version is a hand-made pull request to
-  `microsoft/winget-pkgs`, which asks the submitter to sign Microsoft's
-  contributor agreement. After that, a job in `windows-release.yml` runs
-  `wingetcreate update --submit` when a release is published. It needs a
-  GitHub token in a repository secret, which the maintainer creates.
-- **Scoop:** uses the ZIP and is proposed directly to the Extras bucket.
-  Extras asks for 100 stars or 50 forks, and the repository has 101 stars. The manifest sets `checkver` to the regex
-  `win-v([\d.]+)`, because Scoop's default does not match the tag prefix;
-  the bucket's automation then follows new releases. The manifest also
-  writes the `package-manager` file. If Extras declines, the same manifest
-  goes into a bucket repository under the maintainer's account.
-
-The drafts on the local branch `packaging/winget-scoop` are the starting
-point. That branch is rebased and reworked in phase 5, not merged as is.
+- **winget:** uses the installer (`InstallerType: inno`, `Scope: user`), so
+  `conpty.dll` and symbolic links are no concern. winget supplies Inno Setup's
+  silent switches itself and finds an installed copy by the `ProductCode`, also
+  after an in-app update. `windows-listings.yml` opens the pull request to
+  `microsoft/winget-pkgs` with `wingetcreate submit`, the first one included. It
+  needs a GitHub token in a repository secret, which the maintainer creates, and
+  Microsoft's contributor agreement, which the maintainer signs. After the first
+  version is accepted, a repository variable makes every published release do
+  this by itself.
+- **Scoop:** uses the ZIP and is proposed directly to the Extras bucket, which
+  asks for 100 stars or 50 forks; the repository has 104 stars. Extras wants an
+  accepted package request before a pull request. The manifest sets `checkver` to
+  the regex `win-v([\d.]+)`, because Scoop's default does not match the tag
+  prefix; the bucket's automation then follows new releases. The manifest also
+  writes the `package-manager` file. If Extras declines, the same manifest goes
+  into a bucket repository under the maintainer's account.
 
 ## 7. README and announcements
 
@@ -619,7 +618,7 @@ input.
 | 3     | Release workflow fails if signing is on and `ghostwin.exe` or the installer lacks a valid signature  |
 | 4     | Unit tests: manifest parsing, version comparison, install kind, URL prefix, size and hash check      |
 | 4     | Unit test: the whole flow against a local web server and a fixture installer                         |
-| 5     | `winget validate` on the manifest and Scoop's manifest checks                                        |
+| 5     | `winget validate`, then installing and removing the package through winget and Scoop                 |
 
 The second phase 2 test creates the process with `CREATE_SUSPENDED`. That
 maps the executable exactly as a running GhostWin does and needs no window,

@@ -86,7 +86,7 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-      # Start the site's workflow.
+      # Start the site's and the listings' workflows.
       actions: write
     env:
       GH_TOKEN: ${{ github.token }}
@@ -165,5 +165,19 @@ jobs:
           gh workflow run site.yml --ref main
           if ($LASTEXITCODE -ne 0) {
             Write-Host '::warning::The release is published, but the site workflow did not start. Run: gh workflow run site.yml --ref main'
+            $global:LASTEXITCODE = 0
+          }
+
+      # The same holds for windows-listings.yml. It opens winget's pull request
+      # only while the variable is `true`.
+      - name: Write the winget and Scoop manifests
+        if: ${{ env.KEEP_DRAFT != 'true' }}
+        shell: pwsh
+        env:
+          SUBMIT: ${{ vars.WINGET_SUBMIT == 'true' }}
+        run: |
+          gh workflow run windows-listings.yml --ref main -f "tag=$env:GITHUB_REF_NAME" -f "submit=$env:SUBMIT"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::warning::The release is published, but the listings workflow did not start. Run: gh workflow run windows-listings.yml --ref main -f tag=$env:GITHUB_REF_NAME -f submit=$env:SUBMIT"
             $global:LASTEXITCODE = 0
           }

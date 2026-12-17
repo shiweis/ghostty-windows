@@ -122,6 +122,11 @@ A file for [guiding coding agents](https://agents.md/).
   deleted; Windows lets the directory of a running version be renamed and
   emptied. After changing the installer, run `test/win32/test_installer.ps1`
   under both PowerShell engines.
+- winget and Scoop manifests come from the templates in
+  `dist/windows/packaging/`. Never change the package names
+  (`shiweis.GhostWin`, `ghostwin`). Run `test/win32/test_listings.ps1` without
+  arguments after a change; `-PackageDir` installs the real GhostWin and is for
+  CI only. Submitting a listing is a maintainer operation.
 - Windows release tags use `win-vX.Y.Z` so they do not collide with upstream
   `vX.Y.Z` tags. Local release packaging (`package.sh --release`) must run on the
   exact release tag so the binary and ZIP obtain the intended semantic
