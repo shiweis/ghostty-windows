@@ -1449,12 +1449,13 @@ pub const WS_EX_TOPMOST: u32 = 0x00000008;
 pub const SW_SHOWNOACTIVATE: i32 = 4;
 
 // -----------------------------------------------------------------------
-// WinINet — HTTP client for update checks
+// WinINet — HTTP client for updates
 // -----------------------------------------------------------------------
 
 pub const HINTERNET = *opaque {};
 
 pub const INTERNET_OPEN_TYPE_PRECONFIG: u32 = 0;
+pub const INTERNET_OPEN_TYPE_DIRECT: u32 = 1;
 pub const INTERNET_FLAG_SECURE: u32 = 0x00800000;
 pub const INTERNET_FLAG_NO_CACHE_WRITE: u32 = 0x04000000;
 pub const INTERNET_FLAG_RELOAD: u32 = 0x80000000;
@@ -1476,6 +1477,17 @@ pub extern "wininet" fn InternetOpenUrlW(
     dwFlags: u32,
     dwContext: usize,
 ) callconv(.winapi) ?HINTERNET;
+
+pub const HTTP_QUERY_STATUS_CODE: u32 = 19;
+pub const HTTP_QUERY_FLAG_NUMBER: u32 = 0x20000000;
+
+pub extern "wininet" fn HttpQueryInfoW(
+    hRequest: HINTERNET,
+    dwInfoLevel: u32,
+    lpBuffer: ?*anyopaque,
+    lpdwBufferLength: *u32,
+    lpdwIndex: ?*u32,
+) callconv(.winapi) i32;
 
 pub extern "wininet" fn InternetReadFile(
     hFile: HINTERNET,

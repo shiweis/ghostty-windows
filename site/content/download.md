@@ -81,8 +81,7 @@ pre-release named [tip]({{tip_url}}), with the files `{{tip_setup_asset}}` and
 `{{tip_asset}}`. A tip build has the newest fixes and has had less testing than
 a stable release.
 
-A tip build does not announce newer tip builds yet. Download it again to
-update. Its version reads `X.Y.Z-tip.N+commit`: newer than the last stable
+A tip build [updates](#updates) to newer tip builds. Its version reads `X.Y.Z-tip.N+commit`: newer than the last stable
 release, older than the next one.
 
 ## Check a download
@@ -104,17 +103,20 @@ gh attestation verify .\{{tip_asset}} -R {{repository}}
 
 ## Updates
 
-{{name}} looks for a newer release on GitHub when it starts, at most once an
-hour. If there is one it shows a notification, and clicking the notification
-opens the releases page in your browser. It never downloads or installs an
-update itself.
+{{name}} looks for a newer version on GitHub when it starts and once a day, and
+shows a notification if there is one.
 
-To update an installed copy, run the new installer. Open sessions keep running
-on the old version until you close them, and your options are kept. To update a
-portable copy, download the new ZIP and replace the old folder with its
-contents. Your configuration is stored elsewhere, so it is kept. Set
-`auto-update = off` in the [configuration](/configuration/#update-checks) to
-stop the automatic checks.
+- **Installed copy:** click the notification to install the update. Open
+  sessions keep running on the old version until you close them, and your
+  options are kept. Running the new installer yourself does the same.
+- **Portable copy:** the notification opens the download page. Download the new
+  ZIP and replace the old folder with its contents.
+
+Your configuration is stored elsewhere, so it is kept. The
+[configuration](/configuration/#updates) can also turn the checks off, install
+updates without asking, or follow tip builds.
+
+Version {{first_setup_after}} and earlier only notify, and have no installer.
 
 ## Remove {{name}}
 
@@ -131,11 +133,10 @@ signed. The [code signing policy](/code-signing/) says what will be signed and
 who approves it, and the [privacy policy](/privacy/) when {{name}} uses the
 network.
 
-## Updater and package managers
+## Package managers
 
-These are planned, and none of them is available yet:
+These are planned and not available yet:
 
-- an updater that can install an update, not just announce it
 - winget and Scoop listings
 
 The [roadmap]({{source_url}}/ROADMAP.md#distribution) tracks them.

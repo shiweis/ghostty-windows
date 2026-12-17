@@ -30,6 +30,15 @@ includes the underlying upstream commit when known.
 
 ### Updates
 
+- Click the update notification to download and install the new version. Open
+  sessions keep running, and the new version is used the next time GhostWin
+  starts. This needs a copy that came from the installer; a portable copy opens
+  the download page as before.
+- Install updates without asking with `auto-update = download`.
+- Follow tip builds or stable releases with `auto-update-channel`. Tip builds now
+  update to newer tip builds.
+- Check once a day while GhostWin runs, not only when it starts.
+- Tell you the result when you check for updates yourself.
 - The update check no longer sends cookies that Windows had stored for GitHub.
 
 ## win-v1.4.1 — 2026-12-15

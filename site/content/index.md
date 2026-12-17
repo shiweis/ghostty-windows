@@ -112,7 +112,8 @@ today:
 - Screen readers cannot read the terminal text yet.
 - Releases are not code-signed yet, so Windows may show a warning before the
   first start. The [code signing policy](/code-signing/) describes the plan.
-- The update check only notifies. It never downloads or installs anything.
+- Updates install from the notification only in a copy that came from the
+  installer. The portable ZIP is replaced by hand.
 - ConPTY sits between the shell and the terminal and can consume some escape
   sequences before they reach {{name}}.
 

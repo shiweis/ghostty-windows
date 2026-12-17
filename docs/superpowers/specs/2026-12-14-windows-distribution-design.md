@@ -504,7 +504,11 @@ after an in-app update.
    GhostWin processes stays.
 2. Stop unless its version is newer than the running version by
    semantic-version precedence. The updater never installs an older or
-   equal version.
+   equal version. A development build on the tip channel compares the
+   manifest's `published_at` with its own build time instead, because its
+   version number always sorts before a tip version.
+   Stop too if `app-<version>\` for that version exists: a GhostWin that was
+   running during an update still has the old version number.
 3. `check`, or any kind other than installed: show the balloon. For the
    installed kind the text is "Click to install" and a click continues at
    step 4.
@@ -522,7 +526,7 @@ The updater installs a download only if all of these hold:
 - The manifest's asset URL starts with
   `https://github.com/shiweis/ghostwin/releases/download/`.
 - The file's size and SHA-256 match the manifest.
-- On the stable channel, if the running `ghostwin.exe` has a valid
+- From phase 3 on, when signed builds exist: on the stable channel, if the running `ghostwin.exe` has a valid
   Authenticode signature, the installer has a valid signature from the same
   subject. A signed stable build therefore never replaces itself with an
   unsigned one. Tip builds are unsigned, so the tip channel relies on the
@@ -535,10 +539,11 @@ once.
 ### Failures
 
 Any failure (network, missing manifest, mismatch, non-zero installer exit)
-is logged and, if it happened after the user clicked or in `download` mode,
-shown as a balloon that links to the release page. A version that failed
-verification is not downloaded again by the same process. Nothing retries
-in a loop.
+is logged. It is shown as a balloon that links to the release page if the user
+asked for the check or the update, or if an update failed in `download` mode.
+An automatic check that cannot reach GitHub says nothing. A version that failed
+verification is not downloaded again by an automatic check of the same process.
+Nothing retries in a loop.
 
 ### Channel changes
 
@@ -597,20 +602,20 @@ already look. Each one states that this is an unofficial community fork.
 Every phase adds automated tests that run in Windows CI without a GPU or
 input.
 
-| Phase | Test                                                                                                            |
-| ----- | --------------------------------------------------------------------------------------------------------------- |
-| 1     | Tip version derivation from `git describe` output, including a tag on the commit itself                         |
-| 1     | `std.SemanticVersion` orders `tip.9` before `tip.10`, and any tip before the next stable (unit test)            |
-| 1     | `test_package.ps1`: ZIP entry separators, `update.json` fields, `SHA256SUMS.txt` matches the files              |
-| 1     | Changelog section extraction for release notes                                                                  |
-| 2     | Silent install to a temporary directory, layout check, `ghostwin.exe +version` runs                             |
-| 2     | Install a second version over the first while a suspended `ghostwin.exe` process holds the old files            |
-| 2     | Unit tests for the versioned-directory lookup in `Conpty.zig` and `resourcesdir.zig`                            |
-| 2     | Uninstall removes files, `PATH` entry and registry keys, and keeps `%LOCALAPPDATA%\ghostty`                     |
-| 3     | Release workflow fails if signing is on and `ghostwin.exe` or the installer lacks a valid signature             |
-| 4     | Unit tests: manifest parsing, version comparison, install kind, URL prefix, size and hash check                 |
-| 4     | End-to-end against a local manifest and a fixture installer, using a URL override that only Debug builds honour |
-| 5     | `winget validate` on the manifest and Scoop's manifest checks                                                   |
+| Phase | Test                                                                                                 |
+| ----- | ---------------------------------------------------------------------------------------------------- |
+| 1     | Tip version derivation from `git describe` output, including a tag on the commit itself              |
+| 1     | `std.SemanticVersion` orders `tip.9` before `tip.10`, and any tip before the next stable (unit test) |
+| 1     | `test_package.ps1`: ZIP entry separators, `update.json` fields, `SHA256SUMS.txt` matches the files   |
+| 1     | Changelog section extraction for release notes                                                       |
+| 2     | Silent install to a temporary directory, layout check, `ghostwin.exe +version` runs                  |
+| 2     | Install a second version over the first while a suspended `ghostwin.exe` process holds the old files |
+| 2     | Unit tests for the versioned-directory lookup in `Conpty.zig` and `resourcesdir.zig`                 |
+| 2     | Uninstall removes files, `PATH` entry and registry keys, and keeps `%LOCALAPPDATA%\ghostty`          |
+| 3     | Release workflow fails if signing is on and `ghostwin.exe` or the installer lacks a valid signature  |
+| 4     | Unit tests: manifest parsing, version comparison, install kind, URL prefix, size and hash check      |
+| 4     | Unit test: the whole flow against a local web server and a fixture installer                         |
+| 5     | `winget validate` on the manifest and Scoop's manifest checks                                        |
 
 The second phase 2 test creates the process with `CREATE_SUSPENDED`. That
 maps the executable exactly as a running GhostWin does and needs no window,

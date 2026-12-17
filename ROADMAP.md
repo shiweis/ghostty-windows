@@ -29,9 +29,9 @@ installer. Signing needs only phase 1.
 - [ ] **Phase 3: code signing.** Sign the executable and the installer of
   stable releases. Tip builds stay unsigned. The signing service has to accept
   the project first.
-- [ ] **Phase 4: updater.** Follow the stable or tip channel, and download,
+- [x] **Phase 4: updater.** Follow the stable or tip channel, and download,
   verify and install an update for an installed copy. Checking and notifying
-  stays the default.
+  stays the default. Tip builds have it now, and stable releases after 1.4.1.
 - [ ] **Phase 5: winget and Scoop.** List stable releases on both and keep the
   listings current from CI. The package identifiers are not chosen yet.
 

@@ -10,19 +10,23 @@ description: "GhostWin has no telemetry, crash reporting or accounts. It asks Gi
 The project receives no information about you or about what you do in the
 terminal.
 
-## Update check
+## Updates
 
-When {{name}} starts, at most once an hour, it asks GitHub for the version
-number of the latest release. "Check for updates" does the same when you choose
-it.
+{{name}} asks GitHub for the newest version when it starts and once a day, at
+most once an hour. "Check for updates" does the same when you choose it. If you
+click an update to install it, or set `auto-update = download`, {{name}} also
+downloads the installer from GitHub.
 
-The request goes to `api.github.com`. It contains the name of the program and
-no version, identifier or cookie. Like any web server, GitHub sees your IP
-address; the
+The requests go to `github.com` and the download servers it redirects to. They
+contain the name of the program and no version, identifier or cookie. Like any
+web server, GitHub sees your IP address; the
 [GitHub privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)
-applies. In version 1.4.1 and earlier, Windows can add cookies that it already
-stored for GitHub. {{name}} compares the versions on your computer and keeps the time of
-the last check in `%LOCALAPPDATA%\ghostty`.
+applies. {{name}} compares the versions on your computer. It keeps the time of
+the last check and the log of the last update in `%LOCALAPPDATA%\ghostty`.
+
+Version 1.4.1 and earlier ask `api.github.com`, only when they start, and never
+download anything. Windows can add cookies to that request that it already
+stored for GitHub.
 
 To turn the automatic check off, add this to the
 [config file](/configuration/):
