@@ -25,6 +25,7 @@ const Inspector = @import("Inspector.zig");
 const SplitTree = @import("../../datastruct/split_tree.zig").SplitTree;
 const w32 = @import("win32.zig");
 const UntrustedUrl = @import("UntrustedUrl.zig");
+const Undo = @import("Undo.zig");
 
 const OpenUrlRequest = struct {
     kind: apprt.action.OpenUrl.Kind,
@@ -60,6 +61,10 @@ const WM_APP_REFRESH_PALETTE: u32 = w32.WM_APP + 21;
 /// Timer ID for the quit-after-last-window-closed delay.
 const QUIT_TIMER_ID: usize = 1;
 const TICK_TIMER_ID: usize = 2;
+/// Fires at the nearest deadline of an undo or redo step.
+const UNDO_TIMER_ID: usize = 6;
+/// Applies an undo (wparam 0) or redo (wparam 1) step from the message loop.
+const WM_APP_UNDO: u32 = w32.WM_APP + 24;
 
 /// Window class for the top-level container (GDI painting, no CS_OWNDC).
 pub const WINDOW_CLASS_NAME = std.unicode.utf8ToUtf16LeStringLiteral("GhosttyWindow");
@@ -108,6 +113,10 @@ msg_class_atom: u16 = 0,
 
 /// List of active Window containers (tabbed windows).
 windows: std.ArrayList(*Window) = .empty,
+/// Windows that were closed and are hidden until their undo step expires.
+closed_windows: std.ArrayList(*Window) = .empty,
+/// Undo and redo steps for window, tab and split operations.
+undo: Undo.Stack(Window.UndoOp) = .{},
 
 /// The visible palette receives coalesced refreshes after surface and
 /// config changes, outside core callbacks and native window destruction.
@@ -155,6 +164,197 @@ pub fn findReadySurface(self: *App, id: u64) ?*Surface {
         if (surface.core_surface_ready and !surface.parent_window.closing and surface.core_surface.id == id) return surface;
     }
     return null;
+}
+
+/// Set the state that closing a pane, a tab or a window reads, for a test
+/// fixture that leaves the App undefined. Undo is off: a close releases its
+/// panes at once.
+pub fn initCloseStateForTest(self: *App) void {
+    self.undo = .{};
+    self.windows = .empty;
+    self.closed_windows = .empty;
+    self.msg_hwnd = null;
+    self.quick_terminal = null;
+    self.config.@"undo-timeout" = .{ .duration = 0 };
+}
+
+pub fn undoValid(self: *App, op: *const Window.UndoOp) bool {
+    return Window.validUndoOp(self, op);
+}
+
+pub fn undoApply(self: *App, op: Window.UndoOp) ?Window.UndoOp {
+    return Window.applyUndoOp(self, op);
+}
+
+pub fn undoDrop(self: *App, op: Window.UndoOp) void {
+    Window.dropUndoOp(self, op);
+}
+
+fn undoTimeoutMs(self: *const App) u64 {
+    return self.config.@"undo-timeout".asMilliseconds();
+}
+
+/// Record one operation as its own step, or as part of the open step.
+/// Takes ownership of `op`: with a zero `undo-timeout`, or when it cannot be
+/// stored, the operation is dropped, which ends the sessions it holds.
+pub fn recordUndo(self: *App, op: Window.UndoOp) void {
+    self.beginUndoStep();
+    self.undo.record(self.core_app.alloc, self, op);
+    self.endUndoStep();
+}
+
+/// Open a step that collects the operations recorded until endUndoStep.
+pub fn beginUndoStep(self: *App) void {
+    self.undo.begin();
+}
+
+pub fn endUndoStep(self: *App) void {
+    self.undo.commit(self.core_app.alloc, self, w32.GetTickCount64(), self.undoTimeoutMs());
+    if (self.undo.open_depth == 0) {
+        self.undoSweep();
+        self.armUndoTimer();
+    }
+}
+
+/// Handle the `undo` or `redo` action: report whether a step is waiting, and
+/// apply it from the message loop. A binding runs inside an input event of a
+/// pane that the step may close.
+pub fn requestUndo(self: *App, side: Undo.Side) bool {
+    const now = w32.GetTickCount64();
+    self.expireUndo(now);
+    if (!self.undo.has(side)) return false;
+    const hwnd = self.msg_hwnd orelse return self.applyUndo(side, now);
+    return w32.PostMessageW(hwnd, WM_APP_UNDO, @backingInt(side), 0) != 0;
+}
+
+/// Apply the newest step of `side` and return whether one was applied.
+pub fn applyUndo(self: *App, side: Undo.Side, now_ms: u64) bool {
+    const alloc = self.core_app.alloc;
+    self.undo.expire(alloc, self, now_ms);
+    // A step can take a pane out of its tab, and the pane then ends with the
+    // step. A pane that is delivering an input event must stay, as a close
+    // waits for the event (see Surface.deferClose). A prompt that such an
+    // event opened dispatches this request from its own message loop.
+    if (self.inputEventOpen()) return false;
+    const applied = self.undo.apply(alloc, self, side, now_ms, self.undoTimeoutMs());
+    self.undoSweep();
+    self.armUndoTimer();
+    return applied;
+}
+
+/// Whether a pane of any tab is delivering an input event.
+fn inputEventOpen(self: *const App) bool {
+    const open = struct {
+        fn in(window: *const Window) bool {
+            for (window.tab_trees[0..window.tab_count]) |*tree| {
+                var it = tree.iterator();
+                while (it.next()) |entry| {
+                    if (entry.view.input_event_depth > 0) return true;
+                }
+            }
+            return false;
+        }
+    };
+    for (self.windows.items) |window| if (open.in(window)) return true;
+    for (self.closed_windows.items) |window| if (open.in(window)) return true;
+    if (self.quick_terminal) |qt| return open.in(qt.window);
+    return false;
+}
+
+/// Drop the steps whose deadline has passed, which ends the sessions that
+/// only they hold.
+pub fn expireUndo(self: *App, now_ms: u64) void {
+    self.undo.expire(self.core_app.alloc, self, now_ms);
+    self.armUndoTimer();
+}
+
+fn armUndoTimer(self: *App) void {
+    const hwnd = self.msg_hwnd orelse return;
+    const deadline = self.undo.nextDeadline() orelse {
+        _ = w32.KillTimer(hwnd, UNDO_TIMER_ID);
+        return;
+    };
+    const wait = @min(@max(deadline -| w32.GetTickCount64(), w32.USER_TIMER_MINIMUM), std.math.maxInt(i32));
+    _ = w32.SetTimer(hwnd, UNDO_TIMER_ID, @intCast(wait), null);
+}
+
+/// Drop every step. Used before a change that moves panes between tabs
+/// without recording a step, which the steps could not be applied after.
+pub fn clearUndo(self: *App) void {
+    self.undo.clear(self.core_app.alloc, self);
+    self.armUndoTimer();
+}
+
+/// Whether GhostWin keeps running once `window` is closed, so that a window
+/// kept for undo can still be restored. The macOS app decides the same way:
+/// a window is restorable until the application quits.
+pub fn keepsRunningWithout(self: *const App, window: *const Window) bool {
+    for (self.windows.items) |other| {
+        if (other != window and !other.closing) return true;
+    }
+    if (self.quick_terminal != null) return true;
+    if (!self.config.@"quit-after-last-window-closed") return true;
+    return self.config.@"quit-after-last-window-closed-delay" != null;
+}
+
+/// Drop every step that names `window` or holds a pane that is its child.
+/// Pane windows are destroyed with their top-level window.
+pub fn dropUndoFor(self: *App, window: *Window) void {
+    const touches = struct {
+        fn tree(target: *Window, held: *const SplitTree(Surface)) bool {
+            var it = held.iterator();
+            while (it.next()) |entry| {
+                if (entry.view.parent_window == target) return true;
+            }
+            return false;
+        }
+        fn op(target: *Window, held: *const Window.UndoOp) bool {
+            return switch (held.*) {
+                .tree => |*t| tree(target, &t.tree),
+                .tab_insert => |*t| t.window == target or tree(target, &t.tree),
+                .tab_remove => false,
+                .window_hide => |w| w == target,
+                // A pane of a kept window can be shown in another window
+                // after a move (see Window.transferPane).
+                .window_show => |w| w == target or for (w.tab_trees[0..w.tab_count]) |*t| {
+                    if (tree(target, t)) break true;
+                } else false,
+            };
+        }
+    };
+    self.undo.dropIf(self.core_app.alloc, self, window, touches.op);
+}
+
+/// Hide every held pane that is in no visible tab, and lay out the windows.
+/// Recording and applying never hide a pane themselves: a pane can be in two
+/// trees until a step is complete.
+pub fn undoSweep(self: *App) void {
+    const hide = struct {
+        fn tree(held: *const SplitTree(Surface)) void {
+            var it = held.iterator();
+            while (it.next()) |entry| {
+                if (entry.view.isKept()) entry.view.hideKept();
+            }
+        }
+        fn op(_: *App, held: *const Window.UndoOp) void {
+            switch (held.*) {
+                .tree => |*t| tree(&t.tree),
+                .tab_insert => |*t| tree(&t.tree),
+                .tab_remove, .window_show, .window_hide => {},
+            }
+        }
+    };
+    self.undo.each(self, hide.op);
+    for (self.windows.items) |window| self.undoLayout(window);
+    if (self.quick_terminal) |qt| self.undoLayout(qt.window);
+}
+
+fn undoLayout(_: *App, window: *Window) void {
+    const hwnd = window.hwnd orelse return;
+    // A minimized window has no client area to lay out; its panes keep
+    // their sizes until it is restored (see the WM_SIZE handler).
+    if (window.closing or w32.IsIconic(hwnd) != 0) return;
+    window.layoutSplits();
 }
 
 pub fn requestPaletteRefresh(self: *App) void {
@@ -700,6 +900,10 @@ pub fn terminate(self: *App) void {
 
     // Deinit and free all Window containers.
     const alloc = self.core_app.alloc;
+    // The undo steps hold panes and hidden windows of their own.
+    self.undo.clear(alloc, self);
+    std.debug.assert(self.closed_windows.items.len == 0);
+    self.closed_windows.deinit(alloc);
     for (self.windows.items) |window| {
         window.deinit();
         alloc.destroy(window);
@@ -756,6 +960,9 @@ pub fn wakeup(self: *App) void {
 fn confirmQuitIfNeeded(self: *App) bool {
     for (self.core_app.surfaces.items) |surface| {
         if (!surface.core_surface_ready or !surface.core_surface.needsConfirmQuit()) continue;
+        // A closed pane that waits for its undo step was confirmed when it
+        // closed.
+        if (surface.isKept()) continue;
         // A task-modal dialog with no owner disables all of our windows.
         return w32.MessageBoxW(
             null,
@@ -842,6 +1049,7 @@ pub fn performAction(
                 log.err("failed to add tab to new window err={}", .{err});
                 return true;
             };
+            self.recordUndo(.{ .window_hide = window });
             return true;
         },
 
@@ -873,6 +1081,7 @@ pub fn performAction(
         .set_window_theme => {
             self.window_theme_override = value;
             for (self.windows.items) |window| window.updateTheme();
+            for (self.closed_windows.items) |window| window.updateTheme();
             if (self.quick_terminal) |qt| qt.window.updateTheme();
             self.requestColorSchemeSync();
             return true;
@@ -909,6 +1118,7 @@ pub fn performAction(
                 // every live window so a config reload that changes
                 // the background color updates the title bar.
                 for (self.windows.items) |w| w.onConfigChange();
+                for (self.closed_windows.items) |w| w.onConfigChange();
 
                 // Re-register global hotkeys against the new keybinds.
                 for (self.global_hotkeys.items) |hk| _ = w32.UnregisterHotKey(null, hk.id);
@@ -1216,6 +1426,9 @@ pub fn performAction(
                 .surface => |core_surface| {
                     const exit_code = value.exit_code;
                     if (exit_code != 0) {
+                        // The program of a closed pane that waits for its
+                        // undo step ended: report nothing.
+                        if (core_surface.rt_surface.isKept()) return true;
                         // Show a message box including the actual exit code.
                         const hwnd_val = core_surface.rt_surface.parent_window.hwnd;
                         var utf8_buf: [128]u8 = undefined;
@@ -1374,11 +1587,12 @@ pub fn performAction(
         .cell_size,
         // Platform-specific actions that don't apply on Windows:
         .secure_input, // macOS EnableSecureEventInput
-        .undo, // macOS NSUndoManager
-        .redo, // macOS NSUndoManager
         .show_gtk_inspector, // GTK-only
         .show_on_screen_keyboard, // GTK/mobile
         => return true,
+
+        .undo => return self.requestUndo(.undo),
+        .redo => return self.requestUndo(.redo),
 
         .renderer_health => {
             // Surface a warning when the GPU renderer degrades so a frozen
@@ -1404,6 +1618,9 @@ pub fn performAction(
             switch (target) {
                 .app => {},
                 .surface => |core_surface| {
+                    // A closed pane that waits for its undo step reports
+                    // no progress.
+                    if (core_surface.rt_surface.isKept()) return true;
                     const hwnd = core_surface.rt_surface.parent_window.hwnd orelse
                         return true;
                     const tb = self.taskbarList() orelse return true;
@@ -1572,7 +1789,8 @@ pub fn performAction(
             if (target != .surface) return false;
             const surface = target.surface.rt_surface;
             const win = surface.parent_window;
-            if (!surface.core_surface_ready or win.closing) return false;
+            // A window that is kept for undo comes back by undo only.
+            if (!surface.core_surface_ready or win.closing or win.kept) return false;
             const idx = win.findTabIndex(surface) orelse return false;
             if (self.quick_terminal) |qt| {
                 if (qt.window == win and (if (qt.animating) qt.animation_direction == .out else !qt.visible)) qt.toggle();
@@ -2233,6 +2451,8 @@ fn showDesktopNotification(self: *App, target: apprt.Target, title: []const u8, 
     const id: u64 = switch (target) {
         .app => 0,
         .surface => |core| blk: {
+            // A closed pane that waits for its undo step stays silent.
+            if (core.rt_surface.isKept()) return;
             core.rt_surface.has_desktop_notifications = true;
             break :blk core.id;
         },
@@ -2888,6 +3108,15 @@ fn msgWndProc(
         {
             app.clickUpdate();
         }
+        return 0;
+    }
+
+    if (msg == w32.WM_TIMER and wparam == UNDO_TIMER_ID) {
+        app.expireUndo(w32.GetTickCount64());
+        return 0;
+    }
+    if (msg == WM_APP_UNDO) {
+        _ = app.applyUndo(if (wparam == 0) .undo else .redo, w32.GetTickCount64());
         return 0;
     }
 
@@ -3883,4 +4112,22 @@ test "native desktop notifications replace by pane and content, route clicks, an
     app.clearDesktopNotifications(a.surface.id);
     _ = msgWndProc(hwnd, WM_APP_TRAY, independent, w32.NIN_BALLOONHIDE);
     try t.expectEqual(@as(usize, 0), app.notifications.entries.items.len);
+}
+
+test "undo and redo report nothing to do on empty stacks" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var core: CoreApp = undefined;
+    try core.init(alloc);
+    defer core.deinit();
+    var app: App = .{
+        .core_app = &core,
+        .hinstance = w32.GetModuleHandleW(null) orelse return error.Win32Error,
+        .config = try Config.default(alloc),
+    };
+    defer app.config.deinit();
+    defer app.undo.clear(alloc, &app);
+    try testing.expect(!app.requestUndo(.undo));
+    try testing.expect(!app.requestUndo(.redo));
+    try testing.expect(!app.applyUndo(.undo, 0));
 }

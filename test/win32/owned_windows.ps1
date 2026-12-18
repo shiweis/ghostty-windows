@@ -18,6 +18,7 @@ public static class OwnedTestWindows {
     [DllImport("user32", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
     [DllImport("user32", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
     [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32")] static extern bool IsWindow(IntPtr h);
     [DllImport("user32")] static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
     [DllImport("user32")] static extern bool GetGUIThreadInfo(uint thread, ref Gui info);
     [DllImport("user32", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint m, UIntPtr w, StringBuilder l, uint flags, uint timeout, out UIntPtr result);
@@ -52,6 +53,8 @@ public static class OwnedTestWindows {
         else if (Ours(parent)) EnumChildWindows(parent, check, IntPtr.Zero);
         return found.ToArray();
     }
+    // Whether a window of the test process still exists, shown or hidden.
+    public static bool Exists(IntPtr h) { return IsWindow(h) && Ours(h); }
     public static IntPtr Focus(IntPtr h) {
         uint pid, thread = GetWindowThreadProcessId(h, out pid);
         var info = new Gui(); info.size = (uint)Marshal.SizeOf(info);

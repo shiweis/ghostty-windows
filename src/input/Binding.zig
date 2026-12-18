@@ -930,7 +930,7 @@ pub const Action = union(enum) {
     /// in the background indefinitely, and the keybinds become available
     /// for terminal applications to use.
     ///
-    /// Only implemented on macOS.
+    /// Only implemented on macOS and Windows.
     undo,
 
     /// Redo the last undoable action for the focused surface or terminal,

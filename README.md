@@ -266,7 +266,7 @@ from `main`. The [changelog](CHANGELOG.md) lists what changed after 1.4.0.
 | PowerShell shell features | Prompt marks, directory/title reports, cursor features, `ssh-env`, `ssh-terminfo`, and `path` work in Windows PowerShell 5.1 and PowerShell 7. Interactive OpenSSH keeps the calling console. |
 | Window theme | The `set_window_theme` action accepts `light`, `dark`, `system`, or `config`. Use `config` to restore the configured `window-theme`. |
 | Tab overview and colors | The native overview lists searchable titles. Right-click a tab to set or clear its color. The color follows the tab when reordered or moved to a new window. Live thumbnails remain planned. |
-| Inspector and session undo/redo | The native WGL inspector shows shared terminal state, input and PTY events. Windows session undo/redo remains on the roadmap. |
+| Inspector and session undo/redo | The native WGL inspector shows shared terminal state, input and PTY events. After 1.4.1, `undo` and `redo` restore closed windows, tabs and splits with their running programs for `undo-timeout`, and reverse new ones and pane moves. |
 | Distribution | Portable x64 ZIP and, after 1.4.1, a per-user installer. |
 
 The Windows audit also covers clipboard ownership and malformed text,
@@ -278,7 +278,8 @@ PowerShell prompt injection, and hidden-window visibility. See the
 ### Platform-specific notes
 
 - Planned Windows work and completion criteria are tracked in the [roadmap](ROADMAP.md).
-- `undo`/`redo` — not implemented on Windows; a custom bounded undo stack is planned
+- `undo`/`redo` — a window closed when GhostWin then quits cannot be restored;
+  the default `quit-after-last-window-closed` is true on Windows
 - `secure_input` — macOS EnableSecureEventInput only
 - Tab overview uses a searchable title list; live thumbnails are not implemented
 - Screen readers can read the visible terminal text after 1.4.1. Colors and
@@ -309,6 +310,8 @@ All keybindings are configurable via the `keybind` config option. These are the 
 | Command palette | `Ctrl+Shift+P` |
 | Open config file | `Ctrl+,` |
 | Reload config | `Ctrl+Shift+,` |
+| Undo a closed or new window, tab or split | `Ctrl+Shift+Z` |
+| Redo | `Ctrl+Shift+Y` |
 | Quit | `Ctrl+Shift+Q` |
 
 ### Tabs

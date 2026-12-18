@@ -346,6 +346,19 @@ pub fn unref(self: *Surface, alloc: Allocator) void {
     }
 }
 
+/// Whether this pane is closed and waiting for its undo step: it is in no
+/// tab of a visible window (see Window.UndoOp).
+pub fn isKept(self: *Surface) bool {
+    const window = self.parent_window;
+    return window.kept or window.findTabIndex(self) == null;
+}
+
+/// Hide a kept pane, as a tab switch hides the panes of the other tabs.
+pub fn hideKept(self: *Surface) void {
+    self.setVisible(false);
+    if (self.hwnd) |h| _ = w32.ShowWindow(h, w32.SW_HIDE);
+}
+
 /// SplitTree view protocol: identity comparison.
 pub fn eql(self: *const Surface, other: *const Surface) bool {
     return self == other;
@@ -981,6 +994,8 @@ fn updateClientSize(self: *Surface) void {
 
 pub fn ringBell(self: *Surface) void {
     if (!self.core_surface_ready) return;
+    // A closed pane that waits for its undo step stays silent.
+    if (self.isKept()) return;
     self.bell.ringing = true;
     self.updateBellIndicators();
     const settings = self.core_surface.config.bell;
@@ -1005,6 +1020,49 @@ pub fn updateBellIndicators(self: *Surface) void {
     const width: u32 = if (self.bell.ringing and features.border) @intFromFloat(@max(1, @round(3 * self.scale))) else 0;
     if (self.bell.border_width.swap(width, .monotonic) != width and self.core_surface_ready)
         self.core_surface.renderer_thread.draw_now.notify() catch {};
+}
+
+test "a pane that is kept for undo rings no bell and shows no notification" {
+    const t = std.testing;
+    const alloc = t.allocator;
+    const CoreApp = @import("../../App.zig");
+    var core_app: CoreApp = undefined;
+    try core_app.init(alloc);
+    defer core_app.deinit();
+    var app: App = .{ .core_app = &core_app, .config = try configpkg.Config.default(alloc), .hinstance = undefined };
+    defer app.config.deinit();
+    const wide = std.unicode.utf8ToUtf16LeStringLiteral;
+    const hwnd = w32.CreateWindowExW(0, wide("STATIC"), wide(""), 0, 0, 0, 200, 100, null, null, null, null) orelse return error.Win32Error;
+    defer _ = w32.DestroyWindow(hwnd);
+    var win: Window = .{ .app = &app, .hwnd = hwnd, .tab_count = 1 };
+    // The first pane is in the window's only tab. The second is in none, as
+    // a closed pane is while an undo step holds it.
+    const panes = try alloc.alloc(Surface, 2);
+    defer alloc.free(panes);
+    const Tree = @import("../../datastruct/split_tree.zig").SplitTree(Surface);
+    var nodes = [_]Tree.Node{.{ .leaf = &panes[0] }};
+    win.tab_trees[0] = .{ .arena = undefined, .nodes = &nodes, .zoomed = null };
+    win.tab_active_surface[0] = &panes[0];
+    for (panes) |*pane| {
+        pane.* = .{ .app = &app, .parent_window = &win, .core_surface_ready = true };
+        pane.core_surface.rt_surface = pane;
+        pane.core_surface.app = &core_app;
+        pane.core_surface.config.bell = try @import("Bell.zig").Settings.init(alloc, &app.config);
+        pane.core_surface.config.bell.features = .{ .attention = false, .title = false, .border = false, .system = false, .audio = false };
+    }
+    const shown = &panes[0];
+    const kept = &panes[1];
+    try t.expect(!shown.isKept() and kept.isKept());
+
+    try t.expect(try app.performAction(.{ .surface = &kept.core_surface }, .ring_bell, {}));
+    try t.expect(!kept.bell.ringing);
+    try t.expect(try app.performAction(.{ .surface = &shown.core_surface }, .ring_bell, {}));
+    try t.expect(shown.bell.ringing);
+
+    // A message window makes the app try to show a notification.
+    app.msg_hwnd = hwnd;
+    try t.expect(try app.performAction(.{ .surface = &kept.core_surface }, .desktop_notification, .{ .title = "done", .body = "" }));
+    try t.expect(!kept.has_desktop_notifications);
 }
 
 test "native bell dispatch honors pane settings and clears visual alerts on key input and focus" {
@@ -1335,6 +1393,7 @@ test "a close requested again while the pane's close prompt is open asks once" {
     defer core_app.surfaces.deinit(testing.allocator);
     var app: App = undefined;
     app.core_app = &core_app;
+    app.initCloseStateForTest();
     var window: Window = undefined;
     window.hwnd = @ptrFromInt(0x1000);
     var surface: Surface = .{ .app = &app, .parent_window = &window, .hwnd = @ptrFromInt(0x2000) };
@@ -2067,7 +2126,7 @@ const Palette = struct {
         for (owner.core_surface.config.palette_entries) |entry| {
             // These bindings are explicitly unsupported by the native runtime.
             switch (entry.action) {
-                .toggle_secure_input, .show_gtk_inspector, .show_on_screen_keyboard, .undo, .redo => continue,
+                .toggle_secure_input, .show_gtk_inspector, .show_on_screen_keyboard => continue,
                 else => {},
             }
             try entries.append(alloc, .{
@@ -2078,6 +2137,8 @@ const Palette = struct {
         }
         for (owner.app.core_app.surfaces.items) |surface| {
             if (!surface.core_surface_ready or surface.parent_window.closing) continue;
+            // A closed pane that waits for its undo step cannot be focused.
+            if (surface.isKept()) continue;
             const title = try std.fmt.allocPrint(alloc, "Focus: {s}{s}", .{
                 if (surface.bell.title_visible) "🔔 " else "",
                 surface.effectiveTitle() orelse "Untitled",
@@ -2480,6 +2541,12 @@ test "command palette uses effective entries, reloads, and invokes a match beyon
     var win: Window = .{ .app = &app };
     surface.* = .{ .app = &app, .parent_window = &win, .core_surface_ready = true, .palette_active = true };
     surface.core_surface.id = 1;
+    // The palette lists the panes that are in a tab.
+    const Tree = @import("../../datastruct/split_tree.zig").SplitTree(Surface);
+    var only_tab = [_]Tree.Node{.{ .leaf = surface }};
+    win.tab_trees[0] = .{ .arena = undefined, .nodes = &only_tab, .zoomed = null };
+    win.tab_active_surface[0] = surface;
+    win.tab_count = 1;
     try core_app.surfaces.append(alloc, surface);
     defer core_app.surfaces.clearRetainingCapacity();
     defer surface.clearPalette();
@@ -2559,6 +2626,15 @@ test "command palette tracks live pane titles and directories, preserves identit
         .{ .leaf = wanted },
     };
     var other_tab = [_]Tree.Node{.{ .leaf = &surfaces[2] }};
+    // The palette lists the panes that are in a tab.
+    var source_tab = [_]Tree.Node{
+        .{ .split = .{ .layout = .horizontal, .ratio = 0.5, .left = @fromBackingInt(@intCast(1)), .right = @fromBackingInt(@intCast(2)) } },
+        .{ .leaf = &surfaces[0] },
+        .{ .leaf = &surfaces[1] },
+    };
+    windows[0].tab_count = 1;
+    windows[0].tab_trees[0] = .{ .arena = undefined, .nodes = &source_tab, .zoomed = null };
+    windows[0].tab_active_surface[0] = &surfaces[0];
     destination.tab_count = 2;
     destination.tab_trees[0] = .{ .arena = undefined, .nodes = &other_tab, .zoomed = null };
     destination.tab_trees[1] = .{ .arena = undefined, .nodes = &nodes, .zoomed = @fromBackingInt(@intCast(1)) };
@@ -5826,6 +5902,7 @@ const TypedKeyTest = struct {
         self.core_app.surfaces = .empty;
         self.app = undefined;
         self.app.core_app = &self.core_app;
+        self.app.initCloseStateForTest();
         self.mutex = .init;
 
         const surface = try alloc.create(Surface);
@@ -6060,6 +6137,7 @@ test "an IME commit that closes its pane ends the composition handling" {
     defer core_app.surfaces.deinit(testing.allocator);
     var app: App = undefined;
     app.core_app = &core_app;
+    app.initCloseStateForTest();
     const surface = try testing.allocator.create(Surface);
     defer testing.allocator.destroy(surface);
     surface.* = .{ .app = &app, .hwnd = hwnd, .core_surface_ready = true };
@@ -6859,6 +6937,7 @@ test "a pane whose program exits during the unsafe paste prompt closes after the
     defer core_app.surfaces.deinit(testing.allocator);
     var app: App = undefined;
     app.core_app = &core_app;
+    app.initCloseStateForTest();
     app.selection_clipboard = .{};
     defer app.selection_clipboard.deinit();
     // A newline makes the paste unsafe, so the core asks to confirm it.
@@ -7355,6 +7434,7 @@ test "an all: close_window closes every window once their panes' input events en
     defer core_app.surfaces.deinit(alloc);
     var app: App = undefined;
     app.core_app = &core_app;
+    app.initCloseStateForTest();
     var windows: [2]Window = undefined;
     for (&windows, 0..) |*window, i| {
         errdefer for (windows[0..i]) |*w| {
@@ -7438,6 +7518,7 @@ test "closing a tab whose pane is in an input event waits for the event" {
     defer core_app.surfaces.deinit(alloc);
     var app: App = undefined;
     app.core_app = &core_app;
+    app.initCloseStateForTest();
     // The surviving tab is selected again, which consults the tab bar.
     app.config.@"window-show-tab-bar" = .never;
 
@@ -7631,6 +7712,7 @@ const KeyBindingTest = struct {
         self.core_app.surfaces = .empty;
         self.app = undefined;
         self.app.core_app = &self.core_app;
+        self.app.initCloseStateForTest();
         // Without an HWND, the pane status that shows a sequence or a key
         // table is not drawn.
         self.window = undefined;
@@ -8592,6 +8674,7 @@ test "a pane whose program exits during the right-click paste prompt closes afte
         defer core_app.surfaces.deinit(testing.allocator);
         var app: App = undefined;
         app.core_app = &core_app;
+        app.initCloseStateForTest();
         // Without an HWND, the window draws no pane status.
         var window: Window = .{ .app = &app };
         const surface = try testing.allocator.create(Surface);
