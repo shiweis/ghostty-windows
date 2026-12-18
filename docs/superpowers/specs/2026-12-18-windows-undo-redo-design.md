@@ -29,8 +29,9 @@ Match the macOS app. The reference is
   zero records nothing.
 - A restored session is the same session: the same child process, the same
   pane window, the same scrollback.
-- "Close other tabs", "close tabs to the right", "close all windows" and a
-  pane move each undo as one step.
+- "Close other tabs", "close tabs to the right" and a pane move each undo as
+  one step. `close_all_windows` quits GhostWin on Windows, as `quit` does, so
+  it records nothing.
 - Undo returns the focus to the pane that had it before the operation.
 
 ## Non-goals
@@ -147,7 +148,6 @@ The recorded operations map to steps like this:
 | New window                                | `window_hide`                                                                                                         |
 | Close window                              | `window_show`                                                                                                         |
 | Close other tabs, close tabs to the right | One step with a `tab_insert` per closed tab                                                                           |
-| Close all windows                         | One step with a `window_show` per window                                                                              |
 | Move split                                | One step: a `tree` per changed tab, plus `tab_insert` or `window_show` when the move emptied the source tab or window |
 
 Dropping an operation releases what it holds. `tree` and `tab_insert`
@@ -167,8 +167,8 @@ operations and their apply functions live in `Window.zig` and `App.zig`.
   gets a matching restore path used when a step is applied. A recording
   failure (out of memory) falls back to today's behavior: the close happens
   and is not undoable.
-- A step is opened and closed around the loops of `closeTabMode` and "close
-  all windows" so that their operations share one step.
+- A step is opened and closed around the loops of `closeTabMode` and around
+  `movePane` so that their operations share one step.
 - Installing a tree into a tab makes every pane in it a child of that tab's
   window (`Surface.reparentNativeWindows`). After the whole step is applied,
   each affected window is laid out again, a pane that is then in no visible
