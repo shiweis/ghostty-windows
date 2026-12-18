@@ -6,6 +6,19 @@ includes the underlying upstream commit when known.
 
 ## Unreleased
 
+### Undo and redo
+
+- Restore a closed tab, split or window with Ctrl+Shift+Z, and close it again
+  with Ctrl+Shift+Y. The session comes back as it was, with its running
+  program. This works for 5 seconds after the close; `undo-timeout` changes
+  that, and 0 turns it off.
+- Undo also reverses a new tab, split or window and a pane that was dragged
+  to another place.
+- The keys reach the terminal program when there is nothing to undo or redo.
+- A window that was the last one is not kept, because GhostWin quits. Set
+  `quit-after-last-window-closed = false` to keep it.
+- Undo and Redo are in the command palette.
+
 ### Screen readers
 
 - Let screen readers read the terminal. Each pane gives its visible text, caret

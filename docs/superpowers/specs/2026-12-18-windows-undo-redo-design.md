@@ -150,6 +150,10 @@ The recorded operations map to steps like this:
 | Close other tabs, close tabs to the right | One step with a `tab_insert` per closed tab                                                                           |
 | Move split                                | One step: a `tree` per changed tab, plus `tab_insert` or `window_show` when the move emptied the source tab or window |
 
+`tab_insert` and `tab_remove` also carry a `select` flag. The tabs that
+"close other tabs" and "close tabs to the right" close are restored without
+being selected, so the tab that stayed open stays selected after the undo.
+
 Dropping an operation releases what it holds. `tree` and `tab_insert`
 release their tree; a pane that no other tree references is then destroyed.
 `window_show` destroys the hidden window. `tab_remove` and `window_hide` hold

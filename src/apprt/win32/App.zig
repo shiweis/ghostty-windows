@@ -1390,6 +1390,9 @@ pub fn performAction(
             switch (target) {
                 .app => {},
                 .surface => |core_surface| {
+                    // The program of a closed pane that waits for its undo
+                    // step ended: report nothing.
+                    if (core_surface.rt_surface.isKept()) return true;
                     const exit_code = value.exit_code;
                     if (exit_code != 0) {
                         // Show a message box including the actual exit code.
@@ -1581,6 +1584,9 @@ pub fn performAction(
             switch (target) {
                 .app => {},
                 .surface => |core_surface| {
+                    // A closed pane that waits for its undo step reports
+                    // no progress.
+                    if (core_surface.rt_surface.isKept()) return true;
                     const hwnd = core_surface.rt_surface.parent_window.hwnd orelse
                         return true;
                     const tb = self.taskbarList() orelse return true;

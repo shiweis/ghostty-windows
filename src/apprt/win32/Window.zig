@@ -1798,6 +1798,34 @@ test "closing the last tab or the last pane keeps the window" {
     try testing.expectEqual(pane, first.tab_active_surface[0]);
 }
 
+test "a kept window ignores a close request and is destroyed with its step" {
+    const testing = std.testing;
+    var t: UndoTest = undefined;
+    try t.init();
+    defer t.deinit();
+    _ = try t.newWindow();
+    const second = try t.newWindow();
+    _ = try t.newTab(second, 20, 1);
+    const hwnd = second.hwnd.?;
+
+    second.closeOrDefer();
+    try testing.expect(second.kept);
+    // An all: close_window binding reaches the panes of a kept window too.
+    second.closeOrDefer();
+    _ = w32.SetWindowLongPtrW(hwnd, w32.GWLP_USERDATA, @bitCast(@intFromPtr(second)));
+    _ = windowWndProc(hwnd, w32.WM_CLOSE, 0, 0);
+    _ = w32.SetWindowLongPtrW(hwnd, w32.GWLP_USERDATA, 0);
+    try testing.expect(second.kept);
+    try testing.expectEqual(@as(usize, 1), t.app.undo.undo.items.len);
+    try testing.expect(UndoTest.User32.IsWindow(hwnd) != 0);
+
+    // Destroying it takes its step along.
+    second.close();
+    try testing.expect(!t.app.undo.has(.undo));
+    try testing.expectEqual(@as(usize, 0), t.app.closed_windows.items.len);
+    try testing.expectEqual(@as(i32, 0), UndoTest.User32.IsWindow(hwnd));
+}
+
 test "undo hides a new window and redo shows it again" {
     const testing = std.testing;
     var t: UndoTest = undefined;
@@ -4668,6 +4696,8 @@ pub fn confirmCloseIfNeeded(self: *Window) bool {
 /// handlers still use those panes afterwards, so the close waits until the
 /// last such event ends (see Surface.deferClose).
 pub fn closeOrDefer(self: *Window) void {
+    // A window that is kept for undo is closed already.
+    if (self.kept) return;
     var deferred = false;
     for (self.tab_trees[0..self.tab_count]) |*tree| {
         var panes = tree.iterator();
@@ -4694,6 +4724,15 @@ pub fn requestDeferredClose(self: *Window) void {
 /// because Win32 destroys child HWNDs during DestroyWindow and the
 /// OpenGL driver crashes if contexts are still active on destroyed windows.
 pub fn close(self: *Window) void {
+    // A window that is kept for undo is destroyed by dropping its step,
+    // which calls this again through destroyKept.
+    if (self.kept and !self.closing) {
+        const app = self.app;
+        app.dropUndoFor(self);
+        // No step held it.
+        if (std.mem.indexOfScalar(*Window, app.closed_windows.items, self) != null) self.destroyKept();
+        return;
+    }
     // Pane windows die with this window: release the undo steps that hold
     // them, and those that name this window.
     self.app.dropUndoFor(self);
@@ -5059,6 +5098,8 @@ pub fn windowWndProc(
         w32.WM_CLOSE => {
             // Title-bar X / Alt+F4 / close_all_windows land here. Confirm
             // once for the whole window if any tab has a running process.
+            // A window that is kept for undo is closed already.
+            if (window.kept) return 0;
             if (!window.close_deferred and !window.confirmCloseIfNeeded()) return 0;
             window.closeOrDefer();
             return 0;
