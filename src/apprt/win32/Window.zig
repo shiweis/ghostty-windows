@@ -1849,6 +1849,111 @@ test "destroying a window drops the undo steps that hold its panes" {
     try testing.expectEqual(@as(usize, 1), first.tab_count);
 }
 
+test "undo returns a pane that moved within its tab" {
+    const testing = std.testing;
+    var t: UndoTest = undefined;
+    try t.init();
+    defer t.deinit();
+    const window = try t.newWindow();
+    const panes = try t.newTab(window, 10, 2);
+    window.layoutSplits();
+    const Layout = SplitTree(Surface).Split.Layout;
+    try testing.expectEqual(Layout.horizontal, window.tab_trees[0].nodes[0].split.layout);
+    // The panes in the order of the tree, to compare after the undo.
+    var before: [2]*Surface = undefined;
+    var order = window.tab_trees[0].iterator();
+    for (&before) |*pane| pane.* = order.next().?.view;
+
+    try testing.expect(try transferPane(panes[0], panes[1], .down));
+    try testing.expectEqual(Layout.vertical, window.tab_trees[0].nodes[0].split.layout);
+    try testing.expectEqual(@as(usize, 1), t.app.undo.undo.items.len);
+
+    try testing.expect(t.app.applyUndo(.undo, 0));
+    try testing.expectEqual(Layout.horizontal, window.tab_trees[0].nodes[0].split.layout);
+    order = window.tab_trees[0].iterator();
+    for (before) |pane| try testing.expectEqual(pane, order.next().?.view);
+    try testing.expect(UndoTest.visible(panes[0].hwnd.?) and UndoTest.visible(panes[1].hwnd.?));
+
+    try testing.expect(t.app.applyUndo(.redo, 0));
+    try testing.expectEqual(Layout.vertical, window.tab_trees[0].nodes[0].split.layout);
+}
+
+test "undo returns a pane that moved to another window and reopens its tab" {
+    const testing = std.testing;
+    var t: UndoTest = undefined;
+    try t.init();
+    defer t.deinit();
+    const first = try t.newWindow();
+    const second = try t.newWindow();
+    const moved = (try t.newTab(first, 10, 1))[0];
+    _ = try t.newTab(first, 11, 1);
+    const target = (try t.newTab(second, 20, 1))[0];
+    first.selectTabIndex(0);
+    second.layoutSplits();
+    const hwnd = moved.hwnd.?;
+
+    // The move empties the first tab of the first window.
+    try testing.expect(try transferPane(moved, target, .right));
+    try testing.expectEqual(@as(usize, 1), first.tab_count);
+    try testing.expectEqual(@as(u64, 11), first.tab_labels[0].id);
+    try testing.expect(second.tab_trees[0].isSplit());
+    try testing.expectEqual(second, moved.parent_window);
+    try testing.expectEqual(second.hwnd, w32.GetParent(hwnd));
+    try testing.expectEqual(@as(usize, 1), t.app.undo.undo.items.len);
+    // The kept tab names the pane, which is shown in the other window.
+    try testing.expect(!moved.isKept());
+    try testing.expect(UndoTest.visible(hwnd));
+
+    try testing.expect(t.app.applyUndo(.undo, 0));
+    try testing.expectEqual(@as(usize, 2), first.tab_count);
+    try testing.expectEqual(@as(u64, 10), first.tab_labels[0].id);
+    try testing.expectEqual(moved, first.tab_active_surface[0]);
+    try testing.expectEqual(first, moved.parent_window);
+    try testing.expectEqual(first.hwnd, w32.GetParent(hwnd));
+    try testing.expect(!second.tab_trees[0].isSplit());
+    try testing.expectEqual(target, second.tab_active_surface[0]);
+    try testing.expectEqual(hwnd, moved.hwnd.?);
+
+    try testing.expect(t.app.applyUndo(.redo, 0));
+    try testing.expectEqual(@as(usize, 1), first.tab_count);
+    try testing.expect(second.tab_trees[0].isSplit());
+    try testing.expectEqual(second, moved.parent_window);
+    try testing.expectEqual(second.hwnd, w32.GetParent(hwnd));
+    try testing.expect(UndoTest.visible(hwnd));
+}
+
+test "undo returns the only pane of a window that moved away and shows the window again" {
+    const testing = std.testing;
+    var t: UndoTest = undefined;
+    try t.init();
+    defer t.deinit();
+    const first = try t.newWindow();
+    const second = try t.newWindow();
+    const moved = (try t.newTab(first, 10, 1))[0];
+    const target = (try t.newTab(second, 20, 1))[0];
+    _ = w32.ShowWindow(first.hwnd.?, w32.SW_SHOWNOACTIVATE);
+    const hwnd = moved.hwnd.?;
+
+    try testing.expect(try transferPane(moved, target, .left));
+    try testing.expect(first.kept);
+    try testing.expect(second.tab_trees[0].isSplit());
+    try testing.expectEqual(second.hwnd, w32.GetParent(hwnd));
+
+    try testing.expect(t.app.applyUndo(.undo, 0));
+    try testing.expect(!first.kept);
+    try testing.expectEqual(first.hwnd, w32.GetParent(hwnd));
+    try testing.expectEqual(moved, first.tab_active_surface[0]);
+    try testing.expect(!second.tab_trees[0].isSplit());
+
+    // Destroying the destination window while the source is kept again must
+    // not leave the kept window with a pane whose window is gone.
+    try testing.expect(t.app.applyUndo(.redo, 0));
+    try testing.expect(first.kept);
+    second.close();
+    try testing.expectEqual(@as(usize, 0), t.app.closed_windows.items.len);
+    try testing.expect(!t.app.undo.has(.undo) and !t.app.undo.has(.redo));
+}
+
 test "merging tabs clears the undo steps" {
     const testing = std.testing;
     var t: UndoTest = undefined;
@@ -2722,6 +2827,14 @@ pub fn movePane(source: *Surface, target: *Surface, direction: SplitTree(Surface
     if (source == target or from.closing or to.closing or from.is_quick_terminal or to.is_quick_terminal or
         !source.core_surface_ready or !target.core_surface_ready or
         source.core_surface.child_exited or target.core_surface.child_exited) return false;
+    return transferPane(source, target, direction);
+}
+
+/// Move a pane that movePane accepted, and record the undo step that moves
+/// it back.
+fn transferPane(source: *Surface, target: *Surface, direction: SplitTree(Surface).Split.Direction) !bool {
+    const from = source.parent_window;
+    const to = target.parent_window;
     const src_idx = from.findTabIndex(source) orelse return false;
     const dst_idx = to.findTabIndex(target) orelse return false;
     const src = &from.tab_trees[src_idx];
@@ -2740,20 +2853,32 @@ pub fn movePane(source: *Surface, target: *Surface, direction: SplitTree(Surface
     errdefer inserted.deinit();
     if (from != to) try source.reparentNativeWindows(to.hwnd orelse return error.Win32Error);
 
-    dst.deinit();
+    // One undo step holds the trees of both sides from before the move. The
+    // source side is recorded first: undo then restores the destination
+    // before it gives the pane back to the source window.
+    const app = from.app;
+    app.beginUndoStep();
+    defer app.endUndoStep();
+    const dst_id = to.tab_labels[dst_idx].id;
+    const dst_old = dst.*;
+    const dst_focus = to.tab_active_surface[dst_idx];
     dst.* = inserted;
     source.parent_window = to;
     if (src != dst) {
-        src.deinit();
-        src.* = remaining;
-        remaining = .empty;
         // A moved visible HWND must no longer identify the displayed source tab.
         if (from.displayed_tab == source.hwnd) from.displayed_tab = null;
         if (from.pending_tab_reveal == source.hwnd) from.cancelPendingTabReveal(null);
         if (source.hwnd) |hwnd| _ = w32.ShowWindow(hwnd, w32.SW_HIDE);
-        if (src.isEmpty()) {
+        if (remaining.isEmpty()) {
+            // The source tab leaves with its tree, which still names the
+            // moved pane, so that undo can put the tab or its window back.
             _ = from.closeTabByIndex(src_idx);
         } else {
+            const src_old = src.*;
+            const src_id = from.tab_labels[src_idx].id;
+            const src_focus = from.tab_active_surface[src_idx];
+            src.* = remaining;
+            remaining = .empty;
             if (from.tab_active_surface[src_idx] == source) {
                 var it = src.iterator();
                 from.tab_active_surface[src_idx] = it.next().?.view;
@@ -2761,8 +2886,10 @@ pub fn movePane(source: *Surface, target: *Surface, direction: SplitTree(Surface
             // An inactive pane may have supplied the tab's bell indicator.
             from.refreshTabTitle(src_idx);
             from.layoutSplits();
+            app.recordUndo(.{ .tree = .{ .tab_id = src_id, .tree = src_old, .focus = src_focus } });
         }
     }
+    app.recordUndo(.{ .tree = .{ .tab_id = dst_id, .tree = dst_old, .focus = dst_focus } });
 
     if (from != to) to.refreshOpacity();
     if (to.hwnd) |hwnd| _ = w32.SetForegroundWindow(hwnd);

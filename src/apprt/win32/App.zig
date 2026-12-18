@@ -289,7 +289,12 @@ pub fn dropUndoFor(self: *App, window: *Window) void {
                 .tree => |*t| tree(target, &t.tree),
                 .tab_insert => |*t| t.window == target or tree(target, &t.tree),
                 .tab_remove => false,
-                .window_show, .window_hide => |w| w == target,
+                .window_hide => |w| w == target,
+                // A pane of a kept window can be shown in another window
+                // after a move (see Window.transferPane).
+                .window_show => |w| w == target or for (w.tab_trees[0..w.tab_count]) |*t| {
+                    if (tree(target, t)) break true;
+                } else false,
             };
         }
     };
