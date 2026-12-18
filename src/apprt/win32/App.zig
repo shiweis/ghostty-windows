@@ -231,10 +231,34 @@ pub fn requestUndo(self: *App, side: Undo.Side) bool {
 pub fn applyUndo(self: *App, side: Undo.Side, now_ms: u64) bool {
     const alloc = self.core_app.alloc;
     self.undo.expire(alloc, self, now_ms);
+    // A step can take a pane out of its tab, and the pane then ends with the
+    // step. A pane that is delivering an input event must stay, as a close
+    // waits for the event (see Surface.deferClose). A prompt that such an
+    // event opened dispatches this request from its own message loop.
+    if (self.inputEventOpen()) return false;
     const applied = self.undo.apply(alloc, self, side, now_ms, self.undoTimeoutMs());
     self.undoSweep();
     self.armUndoTimer();
     return applied;
+}
+
+/// Whether a pane of any tab is delivering an input event.
+fn inputEventOpen(self: *const App) bool {
+    const open = struct {
+        fn in(window: *const Window) bool {
+            for (window.tab_trees[0..window.tab_count]) |*tree| {
+                var it = tree.iterator();
+                while (it.next()) |entry| {
+                    if (entry.view.input_event_depth > 0) return true;
+                }
+            }
+            return false;
+        }
+    };
+    for (self.windows.items) |window| if (open.in(window)) return true;
+    for (self.closed_windows.items) |window| if (open.in(window)) return true;
+    if (self.quick_terminal) |qt| return open.in(qt.window);
+    return false;
 }
 
 /// Drop the steps whose deadline has passed, which ends the sessions that
@@ -321,9 +345,16 @@ pub fn undoSweep(self: *App) void {
         }
     };
     self.undo.each(self, hide.op);
-    for (self.windows.items) |window| {
-        if (!window.closing and window.hwnd != null) window.layoutSplits();
-    }
+    for (self.windows.items) |window| self.undoLayout(window);
+    if (self.quick_terminal) |qt| self.undoLayout(qt.window);
+}
+
+fn undoLayout(_: *App, window: *Window) void {
+    const hwnd = window.hwnd orelse return;
+    // A minimized window has no client area to lay out; its panes keep
+    // their sizes until it is restored (see the WM_SIZE handler).
+    if (window.closing or w32.IsIconic(hwnd) != 0) return;
+    window.layoutSplits();
 }
 
 pub fn requestPaletteRefresh(self: *App) void {
@@ -929,6 +960,9 @@ pub fn wakeup(self: *App) void {
 fn confirmQuitIfNeeded(self: *App) bool {
     for (self.core_app.surfaces.items) |surface| {
         if (!surface.core_surface_ready or !surface.core_surface.needsConfirmQuit()) continue;
+        // A closed pane that waits for its undo step was confirmed when it
+        // closed.
+        if (surface.isKept()) continue;
         // A task-modal dialog with no owner disables all of our windows.
         return w32.MessageBoxW(
             null,
@@ -1390,11 +1424,11 @@ pub fn performAction(
             switch (target) {
                 .app => {},
                 .surface => |core_surface| {
-                    // The program of a closed pane that waits for its undo
-                    // step ended: report nothing.
-                    if (core_surface.rt_surface.isKept()) return true;
                     const exit_code = value.exit_code;
                     if (exit_code != 0) {
+                        // The program of a closed pane that waits for its
+                        // undo step ended: report nothing.
+                        if (core_surface.rt_surface.isKept()) return true;
                         // Show a message box including the actual exit code.
                         const hwnd_val = core_surface.rt_surface.parent_window.hwnd;
                         var utf8_buf: [128]u8 = undefined;
@@ -1755,7 +1789,8 @@ pub fn performAction(
             if (target != .surface) return false;
             const surface = target.surface.rt_surface;
             const win = surface.parent_window;
-            if (!surface.core_surface_ready or win.closing) return false;
+            // A window that is kept for undo comes back by undo only.
+            if (!surface.core_surface_ready or win.closing or win.kept) return false;
             const idx = win.findTabIndex(surface) orelse return false;
             if (self.quick_terminal) |qt| {
                 if (qt.window == win and (if (qt.animating) qt.animation_direction == .out else !qt.visible)) qt.toggle();

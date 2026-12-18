@@ -850,29 +850,29 @@ fn takeTab(self: *Window, idx: usize) RemovedTab {
 
 /// Close tabs based on mode: this (current), other (all but current), right (all after current).
 pub fn closeTabMode(self: *Window, mode: apprt.action.CloseTabMode, surface: *Surface) void {
-    // The tabs closed by one request are restored by one undo.
-    self.app.beginUndoStep();
-    defer self.app.endUndoStep();
     switch (mode) {
         .this => self.closeSplitSurface(surface),
-        .other => {
-            var current = self.findTabIndex(surface) orelse return;
-            var i: usize = self.tab_count;
-            while (i > 0) {
-                i -= 1;
-                if (i != current) {
-                    if (self.closeTabByIndexSelecting(i, false) and i < current) current -= 1;
-                }
-            }
-        },
-        .right => {
-            const current = self.findTabIndex(surface) orelse return;
-            var i: usize = self.tab_count;
-            while (i > current + 1) {
-                i -= 1;
-                _ = self.closeTabByIndexSelecting(i, false);
-            }
-        },
+        .other, .right => self.closeTabsAround(self.findTabIndex(surface) orelse return, mode),
+    }
+}
+
+/// Close every other tab, or the tabs to the right of `tab`. The tab bar's
+/// menu and the close_tab action both end here.
+fn closeTabsAround(self: *Window, tab: usize, mode: apprt.action.CloseTabMode) void {
+    // The tabs closed by one request are restored by one undo, which leaves
+    // the tab that stayed open selected.
+    self.app.beginUndoStep();
+    defer self.app.endUndoStep();
+    var current = tab;
+    var i: usize = self.tab_count;
+    while (i > 0) {
+        i -= 1;
+        const wanted = switch (mode) {
+            .this => false,
+            .other => i != current,
+            .right => i > current,
+        };
+        if (wanted and self.closeTabByIndexSelecting(i, false) and i < current) current -= 1;
     }
 }
 
@@ -1805,7 +1805,7 @@ test "a kept window ignores a close request and is destroyed with its step" {
     defer t.deinit();
     _ = try t.newWindow();
     const second = try t.newWindow();
-    _ = try t.newTab(second, 20, 1);
+    const pane = (try t.newTab(second, 20, 1))[0];
     const hwnd = second.hwnd.?;
 
     second.closeOrDefer();
@@ -1818,6 +1818,14 @@ test "a kept window ignores a close request and is destroyed with its step" {
     try testing.expect(second.kept);
     try testing.expectEqual(@as(usize, 1), t.app.undo.undo.items.len);
     try testing.expect(UndoTest.User32.IsWindow(hwnd) != 0);
+
+    // A click on a notification of one of its panes does not show it.
+    pane.core_surface.rt_surface = pane;
+    pane.core_surface_ready = true;
+    const presented = try t.app.performAction(.{ .surface = &pane.core_surface }, .present_terminal, {});
+    pane.core_surface_ready = false;
+    try testing.expect(!presented);
+    try testing.expect(!UndoTest.visible(hwnd));
 
     // Destroying it takes its step along.
     second.close();
@@ -1980,6 +1988,58 @@ test "undo returns the only pane of a window that moved away and shows the windo
     second.close();
     try testing.expectEqual(@as(usize, 0), t.app.closed_windows.items.len);
     try testing.expect(!t.app.undo.has(.undo) and !t.app.undo.has(.redo));
+}
+
+test "undo and redo work in the quick terminal's window" {
+    const testing = std.testing;
+    var t: UndoTest = undefined;
+    try t.init();
+    defer t.deinit();
+    const normal = try t.newWindow();
+    const added = (try t.newTab(normal, 10, 2))[1];
+    const window = try t.newWindow();
+    const panes = try t.newTab(window, 20, 2);
+    // The quick terminal's window is not in the App's list.
+    _ = t.app.windows.pop();
+    window.is_quick_terminal = true;
+    var quick: @import("QuickTerminal.zig") = .{ .app = &t.app, .window = window };
+    t.app.quick_terminal = &quick;
+    defer t.app.quick_terminal = null;
+    const closed = panes[1].hwnd.?;
+
+    // An older step of another window, which the undo must leave alone.
+    normal.closeSplitSurface(added);
+    window.closeSplitSurface(panes[1]);
+    try testing.expectEqual(@as(usize, 2), t.app.undo.undo.items.len);
+
+    try testing.expect(t.app.applyUndo(.undo, 0));
+    try testing.expect(window.tab_trees[0].isSplit());
+    try testing.expect(UndoTest.alive(closed));
+    try testing.expect(!normal.tab_trees[0].isSplit());
+    try testing.expectEqual(@as(usize, 1), t.app.undo.undo.items.len);
+
+    try testing.expect(t.app.applyUndo(.redo, 0));
+    try testing.expect(!window.tab_trees[0].isSplit());
+}
+
+test "undo waits while a pane is delivering an input event" {
+    const testing = std.testing;
+    var t: UndoTest = undefined;
+    try t.init();
+    defer t.deinit();
+    const window = try t.newWindow();
+    const panes = try t.newTab(window, 10, 2);
+    window.closeSplitSurface(panes[1]);
+
+    // A paste prompt of the other pane dispatches the request.
+    panes[0].input_event_depth = 1;
+    try testing.expect(!t.app.applyUndo(.undo, 0));
+    try testing.expect(t.app.undo.has(.undo));
+    try testing.expect(!window.tab_trees[0].isSplit());
+
+    panes[0].input_event_depth = 0;
+    try testing.expect(t.app.applyUndo(.undo, 0));
+    try testing.expect(window.tab_trees[0].isSplit());
 }
 
 test "merging tabs clears the undo steps" {
@@ -2855,6 +2915,10 @@ pub fn movePane(source: *Surface, target: *Surface, direction: SplitTree(Surface
     if (source == target or from.closing or to.closing or from.is_quick_terminal or to.is_quick_terminal or
         !source.core_surface_ready or !target.core_surface_ready or
         source.core_surface.child_exited or target.core_surface.child_exited) return false;
+    // A pane that is delivering an input event, such as one with a paste
+    // prompt open, cannot leave its tab: closing the emptied tab would wait
+    // for the event.
+    if (source.input_event_depth > 0) return false;
     return transferPane(source, target, direction);
 }
 
@@ -3264,7 +3328,8 @@ pub fn validUndoOp(app: *App, op: *const UndoOp) bool {
         .tree => |*held| tabById(app, held.tab_id) != null,
         .tab_insert => |*held| !held.window.closing and held.window.tab_count < MAX_TABS and
             (std.mem.indexOfScalar(*Window, app.windows.items, held.window) != null or
-                std.mem.indexOfScalar(*Window, app.closed_windows.items, held.window) != null),
+                std.mem.indexOfScalar(*Window, app.closed_windows.items, held.window) != null or
+                (if (app.quick_terminal) |qt| qt.window == held.window else false)),
         .tab_remove => |held| valid: {
             const target = tabById(app, held.tab_id) orelse break :valid false;
             // Removing the only tab hides the window instead.
@@ -3356,7 +3421,12 @@ pub fn applyUndoOp(app: *App, op: UndoOp) ?UndoOp {
             } };
         },
         .window_show => |window| {
-            if (!window.kept or !window.unkeep()) return null;
+            if (!window.kept) return null;
+            if (!window.unkeep()) {
+                // Nothing holds the hidden window any more.
+                window.destroyKept();
+                return null;
+            }
             return .{ .window_hide = window };
         },
         .window_hide => |window| {
@@ -4181,6 +4251,15 @@ fn tabById(app: *App, id: u64) ?struct { window: *Window, index: usize } {
             if (label.id == id) return .{ .window = window, .index = i };
         }
     }
+    // The quick terminal's window is not in the list.
+    if (app.quick_terminal) |qt| {
+        const window = qt.window;
+        if (!window.closing) {
+            for (window.tab_labels[0..window.tab_count], 0..) |*label, i| {
+                if (label.id == id) return .{ .window = window, .index = i };
+            }
+        }
+    }
     return null;
 }
 
@@ -4353,27 +4432,8 @@ fn handleTabBarRightClick(self: *Window, x: i16, y: i16) void {
         TAB_CTX_CLOSE => {
             if (clicked_tab) |tab| _ = self.closeTabByIndex(tab);
         },
-        TAB_CTX_CLOSE_OTHERS => {
-            if (clicked_tab) |tab| {
-                var current = tab;
-                var i: usize = self.tab_count;
-                while (i > 0) {
-                    i -= 1;
-                    if (i != current) {
-                        if (self.closeTabByIndex(i) and i < current) current -= 1;
-                    }
-                }
-            }
-        },
-        TAB_CTX_CLOSE_RIGHT => {
-            if (clicked_tab) |tab| {
-                var i: usize = self.tab_count;
-                while (i > tab + 1) {
-                    i -= 1;
-                    _ = self.closeTabByIndex(i);
-                }
-            }
-        },
+        TAB_CTX_CLOSE_OTHERS => if (clicked_tab) |tab| self.closeTabsAround(tab, .other),
+        TAB_CTX_CLOSE_RIGHT => if (clicked_tab) |tab| self.closeTabsAround(tab, .right),
         TAB_CTX_NEW_TAB => {
             _ = self.addTab() catch |err| {
                 log.err("failed to create new tab: {}", .{err});
