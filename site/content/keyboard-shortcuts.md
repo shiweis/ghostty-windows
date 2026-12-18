@@ -14,16 +14,18 @@ can be changed with the `keybind` option.
 
 ## Windows and application
 
-| Action               | Shortcut         |
-| -------------------- | ---------------- |
-| New window           | [[Ctrl+Shift+N]] |
-| Close window         | [[Alt+F4]]       |
-| Quit                 | [[Ctrl+Shift+Q]] |
-| Toggle fullscreen    | [[Ctrl+Enter]]   |
-| Command palette      | [[Ctrl+Shift+P]] |
-| Open the config file | [[Ctrl+,]]       |
-| Reload the config    | [[Ctrl+Shift+,]] |
-| Toggle the inspector | [[Ctrl+Shift+I]] |
+| Action                                    | Shortcut         |
+| ----------------------------------------- | ---------------- |
+| New window                                | [[Ctrl+Shift+N]] |
+| Close window                              | [[Alt+F4]]       |
+| Quit                                      | [[Ctrl+Shift+Q]] |
+| Toggle fullscreen                         | [[Ctrl+Enter]]   |
+| Command palette                           | [[Ctrl+Shift+P]] |
+| Open the config file                      | [[Ctrl+,]]       |
+| Reload the config                         | [[Ctrl+Shift+,]] |
+| Toggle the inspector                      | [[Ctrl+Shift+I]] |
+| Undo a closed or new window, tab or split | [[Ctrl+Shift+Z]] |
+| Redo                                      | [[Ctrl+Shift+Y]] |
 
 ## Tabs
 
@@ -133,8 +135,8 @@ A binding is a `keybind` line in the config file: the keys, an equals sign,
 and the action.
 
 ```
-# Zoom the current pane with Ctrl+Shift+Z
-keybind = ctrl+shift+z=toggle_split_zoom
+# Zoom the current pane with Alt+Shift+Z
+keybind = alt+shift+z=toggle_split_zoom
 
 # Move between panes without the Win key
 keybind = alt+bracket_left=goto_split:previous

@@ -54,9 +54,9 @@ to be what such an application would be, and nothing more.
 ## What you get
 
 <ul class="panes">
-<li><strong>A native Win32 app</strong> One portable <code>{{exe}}</code>. No WSL, Cygwin, MSYS2 or Electron underneath.</li>
+<li><strong>A native Win32 app</strong> One <code>{{exe}}</code>, as an installer that updates itself or as a portable ZIP. No WSL, Cygwin, MSYS2 or Electron underneath.</li>
 <li><strong>GPU rendering</strong> OpenGL with DirectComposition, including translucent windows with an acrylic-style blur behind them.</li>
-<li><strong>Tabs and split panes</strong> Drag tabs and panes between windows, rename and color tabs, zoom or equalize splits, merge tabs into splits.</li>
+<li><strong>Tabs and split panes</strong> Drag tabs and panes between windows, rename and color tabs, zoom or equalize splits, merge tabs into splits, and undo a close.</li>
 <li><strong>Quick terminal</strong> A drop-down terminal that slides in from a screen edge on a global hotkey, whichever application has focus.</li>
 <li><strong>Every Windows shell</strong> PowerShell 7, Windows PowerShell 5.1, cmd.exe, WSL distributions, Git Bash and SSH, all through ConPTY.</li>
 <li><strong>Modern terminal protocols</strong> Kitty graphics, Kitty clipboard (OSC 5522), OSC 52, desktop notifications and taskbar progress.</li>
@@ -67,8 +67,8 @@ to be what such an application would be, and nothing more.
 
 ## Start in three steps
 
-1. [Download](/download/) {{name}} from GitHub: the installer, which releases
-   after {{first_setup_after}} have, or the portable ZIP.
+1. [Download](/download/) {{name}} from GitHub: the installer or the portable
+   ZIP.
 2. Run the installer, or extract the ZIP to any folder.
 3. Start {{name}} from the Start menu, or run `{{exe}}`.
 
@@ -106,11 +106,12 @@ to GTK or macOS have no effect. Press [[Ctrl+,]] to open the file and
 The port aims to match upstream wherever Windows allows. These are the gaps
 today:
 
-- The `undo` and `redo` actions are not implemented yet.
 - The tab overview is a searchable list of titles. Live thumbnails are planned.
 - Secure keyboard entry is a macOS feature and has no Windows counterpart.
-- Screen readers cannot read the terminal text in version {{first_setup_after}}
-  and earlier. The next release adds this.
+- Screen readers read the visible terminal text. Colors and other text styles
+  are not reported.
+- Undo cannot bring back a window that was the last one, because {{name}}
+  quits when it closes. Set `quit-after-last-window-closed = false` to keep it.
 - Releases are not code-signed yet, so Windows may show a warning before the
   first start. The [code signing policy](/code-signing/) describes the plan.
 - Updates install from the notification only in a copy that came from the

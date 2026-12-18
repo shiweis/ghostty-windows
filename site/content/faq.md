@@ -110,9 +110,8 @@ enough. Enable GPU acceleration or install the vendor's graphics driver.
 
 ## What is missing compared to Ghostty on macOS and Linux?
 
-The `undo` and `redo` actions, and live thumbnails in the tab overview. Version
-{{first_setup_after}} and earlier also lack screen reader access to the terminal
-text. Secure keyboard entry is a macOS feature. The [home page](/#what-differs-from-ghostty-on-macos-and-linux)
+Live thumbnails in the tab overview, and text colors and styles for screen
+readers. Secure keyboard entry is a macOS feature. The [home page](/#what-differs-from-ghostty-on-macos-and-linux)
 lists the differences and the roadmap tracks them.
 
 ## Where do I report a bug or ask for a feature?
