@@ -694,6 +694,8 @@ pub fn addTabWithOptions(self: *Window, options: AddTabOptions) !*Surface {
     }
     self.updateTabBarVisibility();
     self.invalidateTabBar();
+    // The first tab comes with its window, which has its own undo step.
+    if (self.tab_count > 1) self.app.recordUndo(.{ .tab_remove = .{ .tab_id = self.tab_labels[pos].id } });
     return surface;
 }
 
@@ -767,6 +769,11 @@ pub fn closeTab(self: *Window, surface: *Surface) void {
 /// that is delivering an input event closes once the event ends instead
 /// (see Surface.deferClose).
 fn closeTabByIndex(self: *Window, idx: usize) bool {
+    return self.closeTabByIndexSelecting(idx, true);
+}
+
+/// `select` says whether undoing this close selects the restored tab.
+fn closeTabByIndexSelecting(self: *Window, idx: usize, select: bool) bool {
     if (idx >= self.tab_count) return false;
     var deferred = false;
     var panes = self.tab_trees[idx].iterator();
@@ -774,13 +781,49 @@ fn closeTabByIndex(self: *Window, idx: usize) bool {
         if (entry.view.deferClose(.tab)) deferred = true;
     }
     if (deferred) return false;
+    if (self.tab_count == 1) {
+        // Cancel any in-progress rename (the edit control may belong to this tab).
+        self.cancelTabRename();
+        // Releasing a pane hides its HWND and destroys its popups,
+        // synchronously sending focus and paint messages. Publish the empty
+        // window first. The message loop destroys the pane's HWND later.
+        var tree = self.tab_trees[idx];
+        defer tree.deinit();
+        self.tab_count = 0;
+        self.updateChromeRegion();
+        self.closing = true;
+        self.tab_overview.hide(false);
+        if (self.hwnd) |hwnd| _ = w32.PostMessageW(hwnd, w32.WM_CLOSE, 0, 0);
+        return true;
+    }
+    // The undo step keeps the tab and its processes until it expires. It
+    // releases them at once when it cannot be kept, after takeTab has
+    // published the surviving tabs.
+    const removed = self.takeTab(idx);
+    self.app.recordUndo(.{ .tab_insert = .{
+        .window = self,
+        .index = idx,
+        .tree = removed.tree,
+        .active = removed.active,
+        .label = removed.label,
+        .select = select,
+    } });
+    return true;
+}
+
+const RemovedTab = struct { tree: SplitTree(Surface), active: *Surface, label: TabLabel };
+
+/// Take the tab at `idx` out of the window and select a neighbor. The caller
+/// owns the result. The window must have another tab.
+fn takeTab(self: *Window, idx: usize) RemovedTab {
+    std.debug.assert(self.tab_count > 1 and idx < self.tab_count);
     // Cancel any in-progress rename (the edit control may belong to this tab).
     self.cancelTabRename();
-    // Releasing a pane hides its HWND and destroys its popups, synchronously
-    // sending focus and paint messages. Publish the surviving tabs first.
-    // The message loop destroys the pane's HWND later.
-    var tree = self.tab_trees[idx];
-    defer tree.deinit();
+    const removed: RemovedTab = .{
+        .tree = self.tab_trees[idx],
+        .active = self.tab_active_surface[idx],
+        .label = self.tab_labels[idx],
+    };
     var i: usize = idx;
     while (i + 1 < self.tab_count) : (i += 1) {
         self.tab_trees[i] = self.tab_trees[i + 1];
@@ -788,13 +831,6 @@ fn closeTabByIndex(self: *Window, idx: usize) bool {
         self.tab_labels[i] = self.tab_labels[i + 1];
     }
     self.tab_count -= 1;
-    if (self.tab_count == 0) {
-        self.updateChromeRegion();
-        self.closing = true;
-        self.tab_overview.hide(false);
-        if (self.hwnd) |hwnd| _ = w32.PostMessageW(hwnd, w32.WM_CLOSE, 0, 0);
-        return true;
-    }
     if (self.active_tab > idx) {
         self.active_tab -= 1;
     } else if (self.active_tab == idx) {
@@ -804,11 +840,14 @@ fn closeTabByIndex(self: *Window, idx: usize) bool {
     }
     self.selectTabIndex(self.active_tab);
     self.updateTabBarVisibility();
-    return true;
+    return removed;
 }
 
 /// Close tabs based on mode: this (current), other (all but current), right (all after current).
 pub fn closeTabMode(self: *Window, mode: apprt.action.CloseTabMode, surface: *Surface) void {
+    // The tabs closed by one request are restored by one undo.
+    self.app.beginUndoStep();
+    defer self.app.endUndoStep();
     switch (mode) {
         .this => self.closeSplitSurface(surface),
         .other => {
@@ -817,7 +856,7 @@ pub fn closeTabMode(self: *Window, mode: apprt.action.CloseTabMode, surface: *Su
             while (i > 0) {
                 i -= 1;
                 if (i != current) {
-                    if (self.closeTabByIndex(i) and i < current) current -= 1;
+                    if (self.closeTabByIndexSelecting(i, false) and i < current) current -= 1;
                 }
             }
         },
@@ -826,7 +865,7 @@ pub fn closeTabMode(self: *Window, mode: apprt.action.CloseTabMode, surface: *Su
             var i: usize = self.tab_count;
             while (i > current + 1) {
                 i -= 1;
-                _ = self.closeTabByIndex(i);
+                _ = self.closeTabByIndexSelecting(i, false);
             }
         },
     }
@@ -1149,6 +1188,8 @@ test "tab reveal shows the surviving tab immediately after the displayed tab clo
     };
     defer app.config.deinit();
     app.config.@"window-show-tab-bar" = .never;
+    // With undo on, the closed tab's pane lives until its undo step expires.
+    app.config.@"undo-timeout" = .{ .duration = 0 };
     var window: Window = .{ .app = &app, .hwnd = parent };
     defer for (window.tab_trees[0..window.tab_count]) |*tree| tree.deinit();
     for (0..2) |i| {
@@ -1214,6 +1255,8 @@ test "closing the active tab follows window-close-tab-focus" {
     };
     defer app.config.deinit();
     app.config.@"window-show-tab-bar" = .never;
+    // The closed tabs are released at once instead of kept for undo.
+    app.config.@"undo-timeout" = .{ .duration = 0 };
 
     // Four tabs, 0 to 3. Each case closes one and names the tab that is
     // active afterwards by its original number.
@@ -1557,6 +1600,94 @@ test "undo removes a new split and redo brings back the same pane" {
     try testing.expect(window.tab_trees[0].isSplit());
     try testing.expectEqual(panes[1], window.tab_active_surface[0]);
     try testing.expect(UndoTest.visible(panes[1].hwnd.?));
+}
+
+test "undo restores a closed tab at its index with its label and its panes" {
+    const testing = std.testing;
+    var t: UndoTest = undefined;
+    try t.init();
+    defer t.deinit();
+    const window = try t.newWindow();
+    var panes: [4]*Surface = undefined;
+    for (&panes, 0..) |*pane, i| pane.* = (try t.newTab(window, 10 + i, 1))[0];
+    window.tab_labels[2].color = 0x112233;
+    window.selectTabIndex(2);
+    const kept = panes[2].hwnd.?;
+
+    try testing.expect(window.closeTabByIndex(2));
+    try testing.expectEqual(@as(usize, 3), window.tab_count);
+    try testing.expectEqual(@as(u64, 13), window.tab_labels[window.active_tab].id);
+    try testing.expect(UndoTest.alive(kept));
+    try testing.expect(!UndoTest.visible(kept));
+
+    try testing.expect(t.app.applyUndo(.undo, 0));
+    try testing.expectEqual(@as(usize, 4), window.tab_count);
+    try testing.expectEqual(@as(u64, 12), window.tab_labels[2].id);
+    try testing.expectEqual(@as(?u32, 0x112233), window.tab_labels[2].color);
+    try testing.expectEqual(panes[2], window.tab_active_surface[2]);
+    try testing.expectEqual(@as(usize, 2), window.active_tab);
+    try testing.expectEqual(kept, panes[2].hwnd.?);
+    for (0..4) |i| try testing.expectEqual(@as(u64, 10 + i), window.tab_labels[i].id);
+
+    try testing.expect(t.app.applyUndo(.redo, 0));
+    try testing.expectEqual(@as(usize, 3), window.tab_count);
+    try testing.expect(UndoTest.alive(kept));
+
+    t.app.expireUndo(std.math.maxInt(u64));
+    try testing.expect(!UndoTest.alive(kept));
+    try testing.expectEqual(@as(usize, 3), window.tab_count);
+}
+
+test "undo removes a new tab and redo brings it back" {
+    const testing = std.testing;
+    var t: UndoTest = undefined;
+    try t.init();
+    defer t.deinit();
+    const window = try t.newWindow();
+    _ = try t.newTab(window, 10, 1);
+    const added = (try t.newTab(window, 11, 1))[0];
+    window.selectTabIndex(1);
+    // addTab needs a real terminal, so record what it records.
+    t.app.recordUndo(.{ .tab_remove = .{ .tab_id = 11 } });
+
+    try testing.expect(t.app.applyUndo(.undo, 0));
+    try testing.expectEqual(@as(usize, 1), window.tab_count);
+    try testing.expectEqual(@as(u64, 10), window.tab_labels[0].id);
+    try testing.expect(UndoTest.alive(added.hwnd.?));
+
+    try testing.expect(t.app.applyUndo(.redo, 0));
+    try testing.expectEqual(@as(usize, 2), window.tab_count);
+    try testing.expectEqual(added, window.tab_active_surface[1]);
+    try testing.expectEqual(@as(usize, 1), window.active_tab);
+}
+
+test "undo restores the tabs of close other tabs in one step" {
+    const testing = std.testing;
+    var t: UndoTest = undefined;
+    try t.init();
+    defer t.deinit();
+    const window = try t.newWindow();
+    var panes: [4]*Surface = undefined;
+    for (&panes, 0..) |*pane, i| pane.* = (try t.newTab(window, 10 + i, 1))[0];
+    window.selectTabIndex(1);
+
+    window.closeTabMode(.other, panes[1]);
+    try testing.expectEqual(@as(usize, 1), window.tab_count);
+    try testing.expectEqual(@as(usize, 1), t.app.undo.undo.items.len);
+
+    try testing.expect(t.app.applyUndo(.undo, 0));
+    try testing.expectEqual(@as(usize, 4), window.tab_count);
+    for (0..4) |i| {
+        try testing.expectEqual(@as(u64, 10 + i), window.tab_labels[i].id);
+        try testing.expectEqual(panes[i], window.tab_active_surface[i]);
+    }
+    // Undo ends on the tab that was selected, not on the last one restored.
+    try testing.expectEqual(@as(usize, 1), window.active_tab);
+    try testing.expect(!t.app.undo.has(.undo));
+
+    try testing.expect(t.app.applyUndo(.redo, 0));
+    try testing.expectEqual(@as(usize, 1), window.tab_count);
+    try testing.expectEqual(@as(u64, 11), window.tab_labels[0].id);
 }
 
 test "a zero undo-timeout ends a closed split at once" {
@@ -2759,10 +2890,12 @@ test "detached tab rolls back child and popup transfers" {
 pub const UndoOp = union(enum) {
     /// Swap the split tree of a tab with the held one.
     tree: struct { tab_id: u64, tree: SplitTree(Surface), focus: ?*Surface },
-    /// Put a removed tab back.
-    tab_insert: struct { window: *Window, index: usize, tree: SplitTree(Surface), active: *Surface, label: TabLabel },
+    /// Put a removed tab back. `select` is false for a tab that was closed
+    /// together with others while another tab stayed selected: undo then
+    /// leaves the selection where it is.
+    tab_insert: struct { window: *Window, index: usize, tree: SplitTree(Surface), active: *Surface, label: TabLabel, select: bool = true },
     /// Remove a tab and keep it.
-    tab_remove: struct { tab_id: u64 },
+    tab_remove: struct { tab_id: u64, select: bool = true },
     /// Show a window that was closed and kept.
     window_show: *Window,
     /// Hide a window and keep it.
@@ -2791,6 +2924,15 @@ pub fn dropUndoOp(app: *App, op: UndoOp) void {
 pub fn validUndoOp(app: *App, op: *const UndoOp) bool {
     return switch (op.*) {
         .tree => |*held| tabById(app, held.tab_id) != null,
+        .tab_insert => |*held| !held.window.closing and held.window.tab_count < MAX_TABS and
+            (std.mem.indexOfScalar(*Window, app.windows.items, held.window) != null or
+                std.mem.indexOfScalar(*Window, app.closed_windows.items, held.window) != null),
+        .tab_remove => |held| valid: {
+            const target = tabById(app, held.tab_id) orelse break :valid false;
+            // Removing the only tab hides the window instead.
+            if (target.window.tab_count > 1) break :valid true;
+            break :valid validUndoOp(app, &.{ .window_hide = target.window });
+        },
         else => false,
     };
 }
@@ -2831,6 +2973,46 @@ pub fn applyUndoOp(app: *App, op: UndoOp) ?UndoOp {
             }
             window.invalidateTabBar();
             return .{ .tree = .{ .tab_id = held.tab_id, .tree = replaced, .focus = replaced_focus } };
+        },
+        .tab_insert => |held| {
+            const window = held.window;
+            window.adoptPanes(&held.tree) catch |err| {
+                log.err("could not restore a tab: {}", .{err});
+                dropUndoOp(app, op);
+                return null;
+            };
+            window.cancelTabRename();
+            const pos = @min(held.index, window.tab_count);
+            var i: usize = window.tab_count;
+            while (i > pos) : (i -= 1) {
+                window.tab_trees[i] = window.tab_trees[i - 1];
+                window.tab_active_surface[i] = window.tab_active_surface[i - 1];
+                window.tab_labels[i] = window.tab_labels[i - 1];
+            }
+            window.tab_trees[pos] = held.tree;
+            window.tab_active_surface[pos] = held.active;
+            window.tab_labels[pos] = held.label;
+            window.tab_count += 1;
+            if (window.active_tab >= pos) window.active_tab += 1;
+            window.tab_bar_visible = window.shouldShowTabBar();
+            if (held.select) window.selectTabIndex(pos);
+            window.updateTabBarVisibility();
+            window.invalidateTabBar();
+            return .{ .tab_remove = .{ .tab_id = held.label.id, .select = held.select } };
+        },
+        .tab_remove => |held| {
+            const target = tabById(app, held.tab_id) orelse return null;
+            const window = target.window;
+            if (window.tab_count == 1) return applyUndoOp(app, .{ .window_hide = window });
+            const removed = window.takeTab(target.index);
+            return .{ .tab_insert = .{
+                .window = window,
+                .index = target.index,
+                .tree = removed.tree,
+                .active = removed.active,
+                .label = removed.label,
+                .select = held.select,
+            } };
         },
         else => {
             dropUndoOp(app, op);

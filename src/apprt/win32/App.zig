@@ -166,6 +166,18 @@ pub fn findReadySurface(self: *App, id: u64) ?*Surface {
     return null;
 }
 
+/// Set the state that closing a pane, a tab or a window reads, for a test
+/// fixture that leaves the App undefined. Undo is off: a close releases its
+/// panes at once.
+pub fn initCloseStateForTest(self: *App) void {
+    self.undo = .{};
+    self.windows = .empty;
+    self.closed_windows = .empty;
+    self.msg_hwnd = null;
+    self.quick_terminal = null;
+    self.config.@"undo-timeout" = .{ .duration = 0 };
+}
+
 pub fn undoValid(self: *App, op: *const Window.UndoOp) bool {
     return Window.validUndoOp(self, op);
 }

@@ -1348,6 +1348,7 @@ test "a close requested again while the pane's close prompt is open asks once" {
     defer core_app.surfaces.deinit(testing.allocator);
     var app: App = undefined;
     app.core_app = &core_app;
+    app.initCloseStateForTest();
     var window: Window = undefined;
     window.hwnd = @ptrFromInt(0x1000);
     var surface: Surface = .{ .app = &app, .parent_window = &window, .hwnd = @ptrFromInt(0x2000) };
@@ -5839,6 +5840,7 @@ const TypedKeyTest = struct {
         self.core_app.surfaces = .empty;
         self.app = undefined;
         self.app.core_app = &self.core_app;
+        self.app.initCloseStateForTest();
         self.mutex = .init;
 
         const surface = try alloc.create(Surface);
@@ -6073,6 +6075,7 @@ test "an IME commit that closes its pane ends the composition handling" {
     defer core_app.surfaces.deinit(testing.allocator);
     var app: App = undefined;
     app.core_app = &core_app;
+    app.initCloseStateForTest();
     const surface = try testing.allocator.create(Surface);
     defer testing.allocator.destroy(surface);
     surface.* = .{ .app = &app, .hwnd = hwnd, .core_surface_ready = true };
@@ -6872,6 +6875,7 @@ test "a pane whose program exits during the unsafe paste prompt closes after the
     defer core_app.surfaces.deinit(testing.allocator);
     var app: App = undefined;
     app.core_app = &core_app;
+    app.initCloseStateForTest();
     app.selection_clipboard = .{};
     defer app.selection_clipboard.deinit();
     // A newline makes the paste unsafe, so the core asks to confirm it.
@@ -7368,6 +7372,7 @@ test "an all: close_window closes every window once their panes' input events en
     defer core_app.surfaces.deinit(alloc);
     var app: App = undefined;
     app.core_app = &core_app;
+    app.initCloseStateForTest();
     var windows: [2]Window = undefined;
     for (&windows, 0..) |*window, i| {
         errdefer for (windows[0..i]) |*w| {
@@ -7451,6 +7456,7 @@ test "closing a tab whose pane is in an input event waits for the event" {
     defer core_app.surfaces.deinit(alloc);
     var app: App = undefined;
     app.core_app = &core_app;
+    app.initCloseStateForTest();
     // The surviving tab is selected again, which consults the tab bar.
     app.config.@"window-show-tab-bar" = .never;
 
@@ -7644,6 +7650,7 @@ const KeyBindingTest = struct {
         self.core_app.surfaces = .empty;
         self.app = undefined;
         self.app.core_app = &self.core_app;
+        self.app.initCloseStateForTest();
         // Without an HWND, the pane status that shows a sequence or a key
         // table is not drawn.
         self.window = undefined;
@@ -8605,6 +8612,7 @@ test "a pane whose program exits during the right-click paste prompt closes afte
         defer core_app.surfaces.deinit(testing.allocator);
         var app: App = undefined;
         app.core_app = &core_app;
+        app.initCloseStateForTest();
         // Without an HWND, the window draws no pane status.
         var window: Window = .{ .app = &app };
         const surface = try testing.allocator.create(Surface);
