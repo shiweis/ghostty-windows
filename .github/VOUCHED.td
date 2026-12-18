@@ -208,6 +208,7 @@ jake-stewart
 jakeriksen
 -jamesarch Bad AI etiquette
 jamylak
+janhejzl
 jarred-sumner
 jcollie
 jesusvazquez
@@ -395,6 +396,7 @@ shorsher
 shreeve
 silveirapf
 simonbcn
+sleepychaos
 slowdub
 slsrepo
 sm010422

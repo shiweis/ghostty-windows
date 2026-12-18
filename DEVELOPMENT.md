@@ -673,8 +673,8 @@ powershell.exe -ExecutionPolicy Bypass -File test/win32/test_splits.ps1 -ExePath
 
 This fork tracks `ghostty-org/ghostty` main branch.
 
-The latest merged upstream commit is `c390e717d` (December 14, 2026 UTC).
-The 710 commits since `v1.4.0` include DEC column and index operations,
+The latest merged upstream commit is `18a63623e` (December 18, 2026 UTC).
+The 727 commits since `v1.4.0` include DEC column and index operations,
 scrollback and snapshot fixes, faster text rendering, SSH terminfo setup
 updates, and independent versioning of libghostty-vt. Upstream accepts Zig
 0.17.0; `build.zig.zon` keeps 0.17.1 here, the version the app build and

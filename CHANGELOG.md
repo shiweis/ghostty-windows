@@ -6,6 +6,22 @@ includes the underlying upstream commit when known.
 
 ## Unreleased
 
+### Updates
+
+- `auto-update = download` now installs updates without asking. This value
+  only notified before, so check your config if you already use it.
+- Click the update notification to download and install the new version. Open
+  sessions keep running, and the new version is used the next time GhostWin
+  starts. This needs a copy that came from the installer; a portable copy opens
+  the download page as before.
+- Follow tip builds or stable releases with `auto-update-channel`. Tip builds now
+  update to newer tip builds.
+- Check once a day while GhostWin runs, not only when it starts.
+- Tell you the result when you check for updates yourself.
+- Keep an icon in the notification area while an update is available, so that
+  you can still click it after the notification is gone.
+- The update check no longer sends cookies that Windows had stored for GitHub.
+
 ### Undo and redo
 
 - Restore a closed tab, split or window with Ctrl+Shift+Z, and close it again
@@ -61,21 +77,14 @@ includes the underlying upstream commit when known.
 - Load shell integration when the path to GhostWin contains an apostrophe, as
   in a user folder named `O'Brien`.
 
-### Updates
+### Upstream
 
-- Click the update notification to download and install the new version. Open
-  sessions keep running, and the new version is used the next time GhostWin
-  starts. This needs a copy that came from the installer; a portable copy opens
-  the download page as before.
-- Install updates without asking with `auto-update = download`. This value only
-  notified before, so check your config if you already use it.
-- Follow tip builds or stable releases with `auto-update-channel`. Tip builds now
-  update to newer tip builds.
-- Check once a day while GhostWin runs, not only when it starts.
-- Tell you the result when you check for updates yourself.
-- Keep an icon in the notification area while an update is available, so that
-  you can still click it after the notification is gone.
-- The update check no longer sends cookies that Windows had stored for GitHub.
+- Merge 17 commits from upstream `main` through `18a63623e` (2026-12-18).
+- Report an invalid value for a renamed setting such as `scrollback-limit` as
+  an invalid value, not as an unknown setting.
+- Do not pass an `OSC7577_TOKEN` that GhostWin inherited from the terminal
+  that started it to the programs it runs. Programs take this variable to mean
+  that the terminal can resume them, which GhostWin cannot.
 
 ## win-v1.4.1 — 2026-12-15
 
