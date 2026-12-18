@@ -5099,7 +5099,7 @@ fn compatGtkTabsLocation(
     alloc: Allocator,
     key: []const u8,
     value: ?[]const u8,
-) bool {
+) cli.args.CompatibilityError!bool {
     _ = alloc;
     assert(std.mem.eql(u8, key, "gtk-tabs-location"));
 
@@ -5116,7 +5116,7 @@ fn compatGtkSingleInstance(
     alloc: Allocator,
     key: []const u8,
     value: ?[]const u8,
-) bool {
+) cli.args.CompatibilityError!bool {
     _ = alloc;
     assert(std.mem.eql(u8, key, "gtk-single-instance"));
 
@@ -5133,7 +5133,7 @@ fn compatCursorInvertFgBg(
     alloc: Allocator,
     key: []const u8,
     value_: ?[]const u8,
-) bool {
+) cli.args.CompatibilityError!bool {
     _ = alloc;
     assert(std.mem.eql(u8, key, "cursor-invert-fg-bg"));
 
@@ -5160,7 +5160,7 @@ fn compatSelectionInvertFgBg(
     alloc: Allocator,
     key: []const u8,
     value_: ?[]const u8,
-) bool {
+) cli.args.CompatibilityError!bool {
     _ = alloc;
     assert(std.mem.eql(u8, key, "selection-invert-fg-bg"));
 
@@ -5178,7 +5178,7 @@ fn compatBoldIsBright(
     alloc: Allocator,
     key: []const u8,
     value_: ?[]const u8,
-) bool {
+) cli.args.CompatibilityError!bool {
     _ = alloc;
     assert(std.mem.eql(u8, key, "bold-is-bright"));
 
@@ -5195,7 +5195,7 @@ fn compatMacOSDockDropBehavior(
     alloc: Allocator,
     key: []const u8,
     value: ?[]const u8,
-) bool {
+) cli.args.CompatibilityError!bool {
     _ = alloc;
     assert(std.mem.eql(u8, key, "macos-dock-drop-behavior"));
 
@@ -5212,7 +5212,7 @@ fn compatCopyOnSelect(
     alloc: Allocator,
     key: []const u8,
     value: ?[]const u8,
-) bool {
+) cli.args.CompatibilityError!bool {
     _ = alloc;
     assert(std.mem.eql(u8, key, "copy-on-select"));
 
@@ -11386,6 +11386,21 @@ test "compatibility: scrollback-limit renamed to bytes" {
         std.math.maxInt(usize),
         cfg.@"scrollback-limit-bytes".value,
     );
+}
+
+test "compatibility: invalid scrollback-limit reports invalid value" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var cfg = try Config.default(alloc);
+    defer cfg.deinit();
+
+    var it: TestIterator = .{ .data = &.{"--scrollback-limit=bogus"} };
+    try cfg.loadIter(alloc, &it);
+
+    const diagnostics = cfg._diagnostics.items();
+    try testing.expectEqual(@as(usize, 1), diagnostics.len);
+    try testing.expectEqualStrings("scrollback-limit", diagnostics[0].key);
+    try testing.expect(std.mem.startsWith(u8, diagnostics[0].message, "invalid value"));
 }
 
 test "compatibility: copy-on-select true and false" {

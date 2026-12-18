@@ -140,10 +140,19 @@ pub fn BlockingQueue(
                                 io,
                                 &self.mutex,
                                 deadline,
-                            ) catch return 0;
+                            ) catch |err| switch (err) {
+                                // The consumer may have made room just as
+                                // the deadline passed, so check below
+                                // rather than failing the push.
+                                error.Timeout => break,
+                                error.Canceled => return 0,
+                            };
                         }
                     },
                 }
+
+                // A timed wait can time out with the queue still full.
+                if (self.full()) return 0;
             }
 
             // Add our data and update our accounting
