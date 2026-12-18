@@ -346,6 +346,19 @@ pub fn unref(self: *Surface, alloc: Allocator) void {
     }
 }
 
+/// Whether this pane is closed and waiting for its undo step: it is in no
+/// tab of a visible window (see Window.UndoOp).
+pub fn isKept(self: *Surface) bool {
+    const window = self.parent_window;
+    return window.kept or window.findTabIndex(self) == null;
+}
+
+/// Hide a kept pane, as a tab switch hides the panes of the other tabs.
+pub fn hideKept(self: *Surface) void {
+    self.setVisible(false);
+    if (self.hwnd) |h| _ = w32.ShowWindow(h, w32.SW_HIDE);
+}
+
 /// SplitTree view protocol: identity comparison.
 pub fn eql(self: *const Surface, other: *const Surface) bool {
     return self == other;

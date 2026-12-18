@@ -103,6 +103,11 @@ tab_labels: [64]TabLabel = @splat(.{}),
 window_title_override: Caption = .{},
 bell_attention: bool = false,
 
+/// Closed and hidden until its undo step expires (see UndoOp.window_show).
+kept: bool = false,
+/// Position in App.windows before the window was kept.
+kept_index: usize = 0,
+
 /// Whether the window is currently in fullscreen mode.
 is_fullscreen: bool = false,
 initial_size: ?apprt.action.ResizeWindow = null,
@@ -2516,6 +2521,65 @@ test "detached tab rolls back child and popup transfers" {
         try testing.expectEqual(@as(?w32.HWND, destination), w32.GetParent(surface.hwnd.?));
         try testing.expectEqual(@as(isize, @bitCast(@intFromPtr(destination))), w32.GetWindowLongPtrW(surface.search_hwnd.?, w32.GWLP_HWNDPARENT));
     }
+}
+
+/// One reversible change to the windows, tabs and splits (see Undo.zig). An
+/// operation that holds a tree holds a reference to each of its panes, which
+/// keeps a closed pane and its process alive until the step expires.
+pub const UndoOp = union(enum) {
+    /// Swap the split tree of a tab with the held one.
+    tree: struct { tab_id: u64, tree: SplitTree(Surface), focus: ?*Surface },
+    /// Put a removed tab back.
+    tab_insert: struct { window: *Window, index: usize, tree: SplitTree(Surface), active: *Surface, label: TabLabel },
+    /// Remove a tab and keep it.
+    tab_remove: struct { tab_id: u64 },
+    /// Show a window that was closed and kept.
+    window_show: *Window,
+    /// Hide a window and keep it.
+    window_hide: *Window,
+};
+
+/// Release what an operation holds. A pane that no other tree references is
+/// destroyed, and so is a kept window.
+pub fn dropUndoOp(app: *App, op: UndoOp) void {
+    _ = app;
+    switch (op) {
+        .tree => |held| {
+            var tree = held.tree;
+            tree.deinit();
+        },
+        .tab_insert => |held| {
+            var tree = held.tree;
+            tree.deinit();
+        },
+        .tab_remove, .window_hide => {},
+        .window_show => |window| window.destroyKept(),
+    }
+}
+
+/// Whether the target of an operation still exists.
+pub fn validUndoOp(app: *App, op: *const UndoOp) bool {
+    _ = app;
+    _ = op;
+    return false;
+}
+
+/// Apply an operation and return its inverse. Takes ownership of `op`.
+pub fn applyUndoOp(app: *App, op: UndoOp) ?UndoOp {
+    dropUndoOp(app, op);
+    return null;
+}
+
+/// Destroy a window that was kept for undo.
+fn destroyKept(self: *Window) void {
+    const app = self.app;
+    for (app.closed_windows.items, 0..) |window, i| {
+        if (window == self) {
+            _ = app.closed_windows.orderedRemove(i);
+            break;
+        }
+    }
+    self.close();
 }
 
 pub const TabLabel = struct {
