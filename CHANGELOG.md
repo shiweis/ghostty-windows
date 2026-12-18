@@ -6,6 +6,8 @@ includes the underlying upstream commit when known.
 
 ## Unreleased
 
+## win-v1.4.2 — 2026-12-18
+
 ### Updates
 
 - `auto-update = download` now installs updates without asking. This value
