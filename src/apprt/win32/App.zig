@@ -254,6 +254,41 @@ fn armUndoTimer(self: *App) void {
     _ = w32.SetTimer(hwnd, UNDO_TIMER_ID, @intCast(wait), null);
 }
 
+/// Whether GhostWin keeps running once `window` is closed, so that a window
+/// kept for undo can still be restored. The macOS app decides the same way:
+/// a window is restorable until the application quits.
+pub fn keepsRunningWithout(self: *const App, window: *const Window) bool {
+    for (self.windows.items) |other| {
+        if (other != window and !other.closing) return true;
+    }
+    if (self.quick_terminal != null) return true;
+    if (!self.config.@"quit-after-last-window-closed") return true;
+    return self.config.@"quit-after-last-window-closed-delay" != null;
+}
+
+/// Drop every step that names `window` or holds a pane that is its child.
+/// Pane windows are destroyed with their top-level window.
+pub fn dropUndoFor(self: *App, window: *Window) void {
+    const touches = struct {
+        fn tree(target: *Window, held: *const SplitTree(Surface)) bool {
+            var it = held.iterator();
+            while (it.next()) |entry| {
+                if (entry.view.parent_window == target) return true;
+            }
+            return false;
+        }
+        fn op(target: *Window, held: *const Window.UndoOp) bool {
+            return switch (held.*) {
+                .tree => |*t| tree(target, &t.tree),
+                .tab_insert => |*t| t.window == target or tree(target, &t.tree),
+                .tab_remove => false,
+                .window_show, .window_hide => |w| w == target,
+            };
+        }
+    };
+    self.undo.dropIf(self.core_app.alloc, self, window, touches.op);
+}
+
 /// Hide every held pane that is in no visible tab, and lay out the windows.
 /// Recording and applying never hide a pane themselves: a pane can be in two
 /// trees until a step is complete.
@@ -968,6 +1003,7 @@ pub fn performAction(
                 log.err("failed to add tab to new window err={}", .{err});
                 return true;
             };
+            self.recordUndo(.{ .window_hide = window });
             return true;
         },
 
@@ -999,6 +1035,7 @@ pub fn performAction(
         .set_window_theme => {
             self.window_theme_override = value;
             for (self.windows.items) |window| window.updateTheme();
+            for (self.closed_windows.items) |window| window.updateTheme();
             if (self.quick_terminal) |qt| qt.window.updateTheme();
             self.requestColorSchemeSync();
             return true;
@@ -1035,6 +1072,7 @@ pub fn performAction(
                 // every live window so a config reload that changes
                 // the background color updates the title bar.
                 for (self.windows.items) |w| w.onConfigChange();
+                for (self.closed_windows.items) |w| w.onConfigChange();
 
                 // Re-register global hotkeys against the new keybinds.
                 for (self.global_hotkeys.items) |hk| _ = w32.UnregisterHotKey(null, hk.id);

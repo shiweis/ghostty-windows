@@ -760,6 +760,9 @@ pub fn requestCloseTab(self: *Window, id: u64) void {
 /// Close a tab by surface pointer. Removes from the tab list,
 /// deinits the tree, and adjusts the active tab index.
 pub fn closeTab(self: *Window, surface: *Surface) void {
+    // A pane of a window that is kept for undo stays until the window is
+    // shown again or destroyed.
+    if (self.kept) return;
     log.debug("closeTab called for surface={x} tab_count={}", .{ @intFromPtr(surface), self.tab_count });
     const idx = self.findTabIndex(surface) orelse return;
     _ = self.closeTabByIndex(idx);
@@ -781,6 +784,8 @@ fn closeTabByIndexSelecting(self: *Window, idx: usize, select: bool) bool {
         if (entry.view.deferClose(.tab)) deferred = true;
     }
     if (deferred) return false;
+    // Closing the last tab closes the window, which undo restores as a whole.
+    if (self.tab_count == 1 and self.keepForUndo()) return true;
     if (self.tab_count == 1) {
         // Cancel any in-progress rename (the edit control may belong to this tab).
         self.cancelTabRename();
@@ -875,6 +880,9 @@ pub fn closeTabMode(self: *Window, mode: apprt.action.CloseTabMode, surface: *Su
 /// in the tab, close the entire tab instead. A pane that is delivering an
 /// input event closes once the event ends instead (see Surface.deferClose).
 pub fn closeSplitSurface(self: *Window, surface: *Surface) void {
+    // A pane of a window that is kept for undo stays until the window is
+    // shown again or destroyed. So does a kept pane, which is in no tab.
+    if (self.kept) return;
     if (surface.deferClose(.pane)) return;
     const alloc = self.app.core_app.alloc;
     const tab = self.findTabIndex(surface) orelse {
@@ -1450,8 +1458,11 @@ const UndoTest = struct {
         for (self.windows.items) |window| {
             for (window.tab_trees[0..window.tab_count]) |*tree| tree.deinit();
             if (window.hwnd) |hwnd| {
-                pump(hwnd);
-                if (User32.IsWindow(hwnd) != 0) _ = w32.DestroyWindow(hwnd);
+                // A real close has destroyed the window already.
+                if (User32.IsWindow(hwnd) != 0) {
+                    pump(hwnd);
+                    _ = w32.DestroyWindow(hwnd);
+                }
             }
             alloc.destroy(window);
         }
@@ -1688,6 +1699,154 @@ test "undo restores the tabs of close other tabs in one step" {
     try testing.expect(t.app.applyUndo(.redo, 0));
     try testing.expectEqual(@as(usize, 1), window.tab_count);
     try testing.expectEqual(@as(u64, 11), window.tab_labels[0].id);
+}
+
+test "undo shows a closed window again with its tabs and expiry destroys it" {
+    const testing = std.testing;
+    var t: UndoTest = undefined;
+    try t.init();
+    defer t.deinit();
+    const first = try t.newWindow();
+    const second = try t.newWindow();
+    const panes = try t.newTab(first, 10, 2);
+    _ = try t.newTab(first, 11, 1);
+    _ = try t.newTab(second, 20, 1);
+    const hwnd = first.hwnd.?;
+    _ = w32.ShowWindow(hwnd, w32.SW_SHOWNOACTIVATE);
+    first.selectTabIndex(0);
+
+    first.closeOrDefer();
+    try testing.expect(first.kept);
+    try testing.expectEqualSlices(*Window, &.{second}, t.app.windows.items);
+    try testing.expectEqualSlices(*Window, &.{first}, t.app.closed_windows.items);
+    try testing.expect(!UndoTest.visible(hwnd));
+    try testing.expectEqual(@as(usize, 2), first.tab_count);
+    try testing.expect(panes[0].isKept());
+
+    try testing.expect(t.app.applyUndo(.undo, 0));
+    try testing.expect(!first.kept);
+    try testing.expectEqualSlices(*Window, &.{ first, second }, t.app.windows.items);
+    try testing.expectEqual(@as(usize, 0), t.app.closed_windows.items.len);
+    try testing.expect(UndoTest.visible(hwnd));
+    try testing.expectEqual(@as(usize, 2), first.tab_count);
+    try testing.expectEqual(@as(usize, 0), first.active_tab);
+    try testing.expect(!panes[0].isKept());
+
+    try testing.expect(t.app.applyUndo(.redo, 0));
+    try testing.expect(first.kept);
+    try testing.expect(!UndoTest.visible(hwnd));
+
+    // Expiry destroys the window and its panes.
+    const pane = panes[0].hwnd.?;
+    t.app.expireUndo(std.math.maxInt(u64));
+    try testing.expectEqual(@as(usize, 0), t.app.closed_windows.items.len);
+    try testing.expectEqual(@as(i32, 0), UndoTest.User32.IsWindow(hwnd));
+    try testing.expectEqual(@as(i32, 0), UndoTest.User32.IsWindow(pane));
+    try testing.expectEqual(@as(usize, 0), first.tab_count);
+}
+
+test "the last window is kept only when GhostWin keeps running" {
+    const testing = std.testing;
+    var t: UndoTest = undefined;
+    try t.init();
+    defer t.deinit();
+    const window = try t.newWindow();
+    _ = try t.newTab(window, 10, 1);
+
+    // Closing it quits, so nothing could restore it.
+    t.app.config.@"quit-after-last-window-closed" = true;
+    t.app.config.@"quit-after-last-window-closed-delay" = null;
+    try testing.expect(!window.keepForUndo());
+    try testing.expect(!window.kept);
+    try testing.expect(!t.app.undo.has(.undo));
+
+    // Without a message window the fixture starts no quit timer.
+    t.app.config.@"quit-after-last-window-closed" = false;
+    try testing.expect(window.keepForUndo());
+    try testing.expect(window.kept);
+    try testing.expect(t.app.applyUndo(.undo, 0));
+    try testing.expect(!window.kept);
+    // Hiding it again by redo is allowed for the same reason.
+    try testing.expect(t.app.applyUndo(.redo, 0));
+    try testing.expect(window.kept);
+    try testing.expect(t.app.applyUndo(.undo, 0));
+}
+
+test "closing the last tab or the last pane keeps the window" {
+    const testing = std.testing;
+    var t: UndoTest = undefined;
+    try t.init();
+    defer t.deinit();
+    const first = try t.newWindow();
+    _ = try t.newWindow();
+    const pane = (try t.newTab(first, 10, 1))[0];
+
+    first.closeSplitSurface(pane);
+    try testing.expect(first.kept);
+    try testing.expectEqual(@as(usize, 1), first.tab_count);
+    try testing.expectEqual(@as(usize, 1), t.app.undo.undo.items.len);
+
+    // A kept window ignores a pane that asks to close, as one does when its
+    // program exits.
+    first.closeSplitSurface(pane);
+    first.closeTab(pane);
+    try testing.expectEqual(@as(usize, 1), first.tab_count);
+    try testing.expectEqual(@as(usize, 1), t.app.undo.undo.items.len);
+
+    try testing.expect(t.app.applyUndo(.undo, 0));
+    try testing.expect(!first.kept);
+    try testing.expectEqual(pane, first.tab_active_surface[0]);
+}
+
+test "undo hides a new window and redo shows it again" {
+    const testing = std.testing;
+    var t: UndoTest = undefined;
+    try t.init();
+    defer t.deinit();
+    _ = try t.newWindow();
+    const added = try t.newWindow();
+    _ = try t.newTab(added, 20, 1);
+    // The new_window action needs a real terminal, so record what it records.
+    t.app.recordUndo(.{ .window_hide = added });
+
+    try testing.expect(t.app.applyUndo(.undo, 0));
+    try testing.expect(added.kept);
+    try testing.expectEqual(@as(usize, 1), t.app.windows.items.len);
+    try testing.expect(t.app.applyUndo(.redo, 0));
+    try testing.expect(!added.kept);
+    try testing.expectEqual(added, t.app.windows.items[1]);
+}
+
+test "destroying a window drops the undo steps that hold its panes" {
+    const testing = std.testing;
+    var t: UndoTest = undefined;
+    try t.init();
+    defer t.deinit();
+    const first = try t.newWindow();
+    const second = try t.newWindow();
+    _ = try t.newTab(first, 10, 1);
+    const panes = try t.newTab(second, 20, 2);
+    _ = try t.newTab(second, 21, 1);
+    const split = panes[1].hwnd.?;
+
+    // A closed split, a closed tab and then the window itself.
+    second.closeSplitSurface(panes[1]);
+    try testing.expect(second.closeTabByIndex(1));
+    second.closeOrDefer();
+    try testing.expect(second.kept);
+    try testing.expectEqual(@as(usize, 3), t.app.undo.undo.items.len);
+
+    // Dropping the window's own step destroys it, which drops the two
+    // older steps before the pane windows die with it.
+    t.app.undo.dropIf(t.alloc, &t.app, second, struct {
+        fn window(target: *Window, op: *const UndoOp) bool {
+            return op.* == .window_show and op.window_show == target;
+        }
+    }.window);
+    try testing.expect(!t.app.undo.has(.undo));
+    try testing.expectEqual(@as(usize, 0), t.app.closed_windows.items.len);
+    try testing.expectEqual(@as(i32, 0), UndoTest.User32.IsWindow(split));
+    try testing.expectEqual(@as(usize, 1), first.tab_count);
 }
 
 test "a zero undo-timeout ends a closed split at once" {
@@ -2933,7 +3092,10 @@ pub fn validUndoOp(app: *App, op: *const UndoOp) bool {
             if (target.window.tab_count > 1) break :valid true;
             break :valid validUndoOp(app, &.{ .window_hide = target.window });
         },
-        else => false,
+        .window_show => |window| std.mem.indexOfScalar(*Window, app.closed_windows.items, window) != null,
+        .window_hide => |window| !window.closing and !window.is_quick_terminal and
+            std.mem.indexOfScalar(*Window, app.windows.items, window) != null and
+            app.keepsRunningWithout(window),
     };
 }
 
@@ -3014,11 +3176,75 @@ pub fn applyUndoOp(app: *App, op: UndoOp) ?UndoOp {
                 .select = held.select,
             } };
         },
-        else => {
-            dropUndoOp(app, op);
-            return null;
+        .window_show => |window| {
+            if (!window.kept or !window.unkeep()) return null;
+            return .{ .window_hide = window };
+        },
+        .window_hide => |window| {
+            if (!window.keep()) return null;
+            return .{ .window_show = window };
         },
     }
+}
+
+/// Close this window by hiding it and recording an undo step, which keeps
+/// its tabs and their processes until the step expires. Returns false when
+/// the close must happen for real instead: undo is off, or GhostWin quits
+/// with this window, so nothing could restore it.
+pub fn keepForUndo(self: *Window) bool {
+    const app = self.app;
+    if (self.kept or self.closing or self.is_quick_terminal or self.tab_count == 0) return false;
+    if (app.config.@"undo-timeout".asMilliseconds() == 0) return false;
+    if (!app.keepsRunningWithout(self)) return false;
+    if (!self.keep()) return false;
+    // Destroys this window when the step cannot be stored.
+    app.recordUndo(.{ .window_show = self });
+    return true;
+}
+
+/// Hide the window and move it from the App's windows to its closed windows.
+fn keep(self: *Window) bool {
+    const app = self.app;
+    const index = std.mem.indexOfScalar(*Window, app.windows.items, self) orelse return false;
+    app.closed_windows.append(app.core_app.alloc, self) catch return false;
+    _ = app.windows.orderedRemove(index);
+    self.kept = true;
+    self.kept_index = index;
+    self.close_deferred = false;
+    self.cancelTabRename();
+    self.tab_overview.hide(false);
+    self.setActiveTabVisible(false);
+    if (self.hwnd) |hwnd| _ = w32.ShowWindow(hwnd, w32.SW_HIDE);
+    // As when the last window is destroyed (see onDestroy).
+    if (app.windows.items.len == 0 and app.quick_terminal == null) app.startQuitTimer();
+    return true;
+}
+
+/// Show a kept window again at its old place among the App's windows.
+fn unkeep(self: *Window) bool {
+    const app = self.app;
+    const index = @min(self.kept_index, app.windows.items.len);
+    app.windows.insert(app.core_app.alloc, index, self) catch return false;
+    for (app.closed_windows.items, 0..) |window, i| {
+        if (window == self) {
+            _ = app.closed_windows.orderedRemove(i);
+            break;
+        }
+    }
+    self.kept = false;
+    app.stopQuitTimer();
+    // A pane can have moved to another window and back while this one was
+    // hidden.
+    for (self.tab_trees[0..self.tab_count]) |*tree| {
+        self.adoptPanes(tree) catch |err| log.err("could not restore a window pane: {}", .{err});
+    }
+    if (self.hwnd) |hwnd| {
+        _ = w32.ShowWindow(hwnd, w32.SW_SHOW);
+        _ = w32.SetForegroundWindow(hwnd);
+    }
+    self.setActiveTabVisible(self.isVisible());
+    if (self.tab_count > 0) self.selectTabIndex(self.active_tab);
+    return true;
 }
 
 /// Make every pane of `tree` a child of this window.
@@ -3035,6 +3261,9 @@ fn adoptPanes(self: *Window, tree: *const SplitTree(Surface)) !void {
 /// Destroy a window that was kept for undo.
 fn destroyKept(self: *Window) void {
     const app = self.app;
+    // Closing drops the other steps of this window, which can end here again.
+    if (self.closing) return;
+    self.closing = true;
     for (app.closed_windows.items, 0..) |window, i| {
         if (window == self) {
             _ = app.closed_windows.orderedRemove(i);
@@ -4299,7 +4528,7 @@ pub fn closeOrDefer(self: *Window) void {
         self.close_deferred = true;
         return;
     }
-    self.close();
+    if (!self.keepForUndo()) self.close();
 }
 
 /// Retry a deferred close from the message loop (see closeOrDefer).
@@ -4314,6 +4543,9 @@ pub fn requestDeferredClose(self: *Window) void {
 /// because Win32 destroys child HWNDs during DestroyWindow and the
 /// OpenGL driver crashes if contexts are still active on destroyed windows.
 pub fn close(self: *Window) void {
+    // Pane windows die with this window: release the undo steps that hold
+    // them, and those that name this window.
+    self.app.dropUndoFor(self);
     self.tab_overview.deinit();
     // First, cleanly shut down all surfaces (renderer/IO threads, WGL, DC).
     self.cleanupAllSurfaces();
@@ -4380,12 +4612,14 @@ fn onDestroy(self: *Window) void {
         self.tab_font = null;
     }
     self.hwnd = null;
+    // A window that was kept for undo left the list when it was hidden.
+    const was_kept = self.kept;
 
     // Free the Window allocation.
     app.core_app.alloc.destroy(self);
 
     // If no windows remain (and no quick terminal), start the quit timer.
-    if (app.windows.items.len == 0 and app.quick_terminal == null) {
+    if (!was_kept and app.windows.items.len == 0 and app.quick_terminal == null) {
         app.startQuitTimer();
     }
 }
