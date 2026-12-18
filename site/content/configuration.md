@@ -160,8 +160,7 @@ Programs and existing setups depend on these, so the rename left them alone:
 ## Options without effect on Windows
 
 Options that configure the GTK or macOS applications are accepted and do
-nothing. Secure keyboard entry is a macOS feature. The `undo` and `redo`
-actions are not implemented yet.
+nothing. Secure keyboard entry is a macOS feature.
 
 ## Full option reference
 
