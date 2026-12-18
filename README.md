@@ -244,8 +244,8 @@ It is based on upstream `v1.4.0` (`83fb95624`, October 27, 2026)
 and includes 456 subsequent upstream commits through `167acf0c4` in
 the `1.4.1-dev` series.
 
-Development on `main` has since merged upstream through `c390e717d`
-(December 14, 2026), 254 commits more than 1.4.0 contains. Tip builds are made
+Development on `main` has since merged upstream through `18a63623e`
+(December 18, 2026), 271 commits more than 1.4.0 contains. Tip builds are made
 from `main`. The [changelog](CHANGELOG.md) lists what changed after 1.4.0.
 
 [Windows 1.4.0 release and download](https://github.com/shiweis/ghostwin/releases/tag/win-v1.4.0),
