@@ -2126,7 +2126,7 @@ const Palette = struct {
         for (owner.core_surface.config.palette_entries) |entry| {
             // These bindings are explicitly unsupported by the native runtime.
             switch (entry.action) {
-                .toggle_secure_input, .show_gtk_inspector, .show_on_screen_keyboard, .undo, .redo => continue,
+                .toggle_secure_input, .show_gtk_inspector, .show_on_screen_keyboard => continue,
                 else => {},
             }
             try entries.append(alloc, .{

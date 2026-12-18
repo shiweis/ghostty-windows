@@ -2754,7 +2754,7 @@ keybind: Keybinds = .{},
 /// `1h1h` is equivalent to `2h`. This is confusing and should be avoided.
 /// A future update may disallow this.
 ///
-/// This configuration is only supported on macOS. Linux doesn't
+/// This configuration is supported on macOS and Windows. Linux doesn't
 /// support undo operations at all so this configuration has no
 /// effect.
 ///
@@ -6951,6 +6951,23 @@ pub const Keybinds = struct {
                 .{ .key = .{ .unicode = 'w' }, .mods = .{ .ctrl = true, .shift = true } },
                 .{ .close_tab = .this },
             );
+            // Undo and redo exist in the macOS and Windows applications.
+            // The bindings are performable so that the keys reach the
+            // terminal program when there is nothing to undo or redo.
+            if (comptime builtin.target.os.tag == .windows) {
+                try self.set.putFlags(
+                    alloc,
+                    .{ .key = .{ .unicode = 'z' }, .mods = .{ .ctrl = true, .shift = true } },
+                    .{ .undo = {} },
+                    .{ .performable = true },
+                );
+                try self.set.putFlags(
+                    alloc,
+                    .{ .key = .{ .unicode = 'y' }, .mods = .{ .ctrl = true, .shift = true } },
+                    .{ .redo = {} },
+                    .{ .performable = true },
+                );
+            }
             try self.set.putFlags(
                 alloc,
                 .{ .key = .{ .physical = .arrow_left }, .mods = .{ .ctrl = true, .shift = true } },
@@ -11404,6 +11421,22 @@ test "compatibility: copy-on-select true and false" {
 
         try testing.expectEqual(CopyOnSelect.none, cfg.@"copy-on-select");
     }
+}
+
+test "Windows binds undo and redo by default" {
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    var cfg = try Config.default(testing.allocator);
+    defer cfg.deinit();
+    // A performable binding has no reverse mapping, so look up the keys.
+    const undo = cfg.keybind.set.get(.{ .key = .{ .unicode = 'z' }, .mods = .{ .ctrl = true, .shift = true } }) orelse
+        return error.TestExpectedBinding;
+    try testing.expect(undo.value_ptr.leaf.action == .undo);
+    try testing.expect(undo.value_ptr.leaf.flags.performable);
+    const redo = cfg.keybind.set.get(.{ .key = .{ .unicode = 'y' }, .mods = .{ .ctrl = true, .shift = true } }) orelse
+        return error.TestExpectedBinding;
+    try testing.expect(redo.value_ptr.leaf.action == .redo);
+    try testing.expect(redo.value_ptr.leaf.flags.performable);
 }
 
 test "copy-on-select default uses the selection clipboard on Linux and macOS" {
