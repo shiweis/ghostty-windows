@@ -23,14 +23,14 @@ installer. Signing needs only phase 1.
 - [x] **Phase 2: per-user installer.** An Inno Setup installer that needs no
   administrator rights, alongside the portable ZIP. Updating does not close a
   running session, and uninstalling keeps the user's configuration. Tip builds
-  have it now, and stable releases after 1.4.1. See
+  and stable releases since 1.4.2 have it. See
   [Installer](DEVELOPMENT.md#installer).
 - [ ] **Phase 3: code signing.** Sign the executable and the installer of
   stable releases. Tip builds stay unsigned. The signing service has to accept
   the project first.
 - [x] **Phase 4: updater.** Follow the stable or tip channel, and download,
   verify and install an update for an installed copy. Checking and notifying
-  stays the default. Tip builds have it now, and stable releases after 1.4.1.
+  stays the default. Tip builds and stable releases since 1.4.2 have it.
 - [ ] **Phase 5: winget and Scoop.** List stable releases on both and keep the
   listings current. The manifests for `shiweis.GhostWin` and `ghostwin` are
   ready and tested in CI. They can be submitted once a stable release has the
@@ -40,7 +40,7 @@ MSI, MSIX and Microsoft Store packages are not planned.
 
 ## Screen reader access
 
-Status: done on `main`, and in stable releases after 1.4.1. See
+Status: done, and in stable releases since 1.4.2. See
 [Since 1.4.0](#since-140).
 
 - Check it with Narrator and NVDA, and on a display at 150% scaling. The

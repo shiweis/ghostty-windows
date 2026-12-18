@@ -85,7 +85,7 @@ nothing more.
 
 ## Download and install
 
-**Installer** (releases after 1.4.1, and tip builds): download
+**Installer** (version 1.4.2 and later, and tip builds): download
 `ghostwin-x64-<version>-setup.exe` from the
 [latest release](https://github.com/shiweis/ghostwin/releases/latest) and run
 it. It installs for your user only and needs no administrator rights. It adds
@@ -142,7 +142,8 @@ GhostWin has no telemetry and collects no data about you. The
 - **GPU-accelerated rendering** with OpenGL and DirectComposition, including
   translucent windows with acrylic-style background blur.
 - **Tabs and split panes**: drag tabs and panes between windows, rename and
-  color tabs, and zoom or equalize splits.
+  color tabs, and zoom or equalize splits. Undo brings back a tab, split or
+  window that you closed, with its running program.
 - **Quick terminal**: a Quake-style drop-down terminal on a global hotkey.
 - **Any shell**: PowerShell 7, Windows PowerShell 5.1, cmd.exe, WSL
   distributions and SSH through ConPTY, with shell integration for PowerShell
@@ -156,6 +157,11 @@ GhostWin has no telemetry and collects no data about you. The
   and hundreds of bundled color themes.
 - **Same configuration as Ghostty on macOS and Linux**: the familiar
   `config.ghostty` format, hot reload, command palette and keybindings.
+- **Installer and updates**: a per-user installer that needs no administrator
+  rights, and updates that install with one click while open sessions keep
+  running.
+- **Screen reader access**: each pane gives its text, caret and selection
+  through UI Automation, the interface that Narrator and NVDA use.
 
 ## Features
 
@@ -179,12 +185,17 @@ GhostWin has no telemetry and collects no data about you. The
 - Tab drag-and-drop reorder, inline rename (double-click), right-click context menu
 - Close tab modes: current, all others, all to the right
 - Searchable native tab overview with keyboard switching and whole-tab closing
+- Merge selected tabs into one tab with splits from the tab overview
+- Undo and redo (`Ctrl+Shift+Z`, `Ctrl+Shift+Y`) for closed and new windows,
+  tabs and splits and for pane moves. A closed session comes back with its
+  running program for 5 seconds; `undo-timeout` changes that
 
 **Split Panes**
 - Split right/down/left/up, navigate between panes
 - Mouse drag to resize dividers, double-click to equalize
 - Toggle split zoom, equalize all splits
 - Independent split tree per tab
+- Drag a pane by its grip to another pane, tab or window
 
 **Security**
 - Paste protection: unsafe/multi-line pastes prompt before reaching the
@@ -236,6 +247,11 @@ GhostWin has no telemetry and collects no data about you. The
   updates with one click, or by itself if you turn that on, without closing
   open sessions
 - Horizontal scroll wheels / trackpad gestures (`WM_MOUSEHWHEEL`)
+- Screen reader access through UI Automation: the visible text, caret and
+  selection of each pane, announcements of new output and of focus changes
+- Native terminal inspector for terminal state, input and PTY events
+- Per-user installer with a Start menu entry, a `PATH` entry and "Open
+  GhostWin here" in File Explorer
 
 ### Ghostty 1.4 compatibility
 
@@ -244,9 +260,9 @@ It is based on upstream `v1.4.0` (`83fb95624`, October 27, 2026)
 and includes 456 subsequent upstream commits through `167acf0c4` in
 the `1.4.1-dev` series.
 
-Development on `main` has since merged upstream through `18a63623e`
-(December 18, 2026), 271 commits more than 1.4.0 contains. Tip builds are made
-from `main`. The [changelog](CHANGELOG.md) lists what changed after 1.4.0.
+Later releases merge upstream `main`. Version 1.4.2 contains upstream through
+`18a63623e` (December 18, 2026), 271 commits more than 1.4.0. Tip builds are
+made from `main`. The [changelog](CHANGELOG.md) lists what changed after 1.4.0.
 
 [Windows 1.4.0 release and download](https://github.com/shiweis/ghostwin/releases/tag/win-v1.4.0),
 [Candidate verification](ROADMAP.md#candidate-verification) and
@@ -266,8 +282,8 @@ from `main`. The [changelog](CHANGELOG.md) lists what changed after 1.4.0.
 | PowerShell shell features | Prompt marks, directory/title reports, cursor features, `ssh-env`, `ssh-terminfo`, and `path` work in Windows PowerShell 5.1 and PowerShell 7. Interactive OpenSSH keeps the calling console. |
 | Window theme | The `set_window_theme` action accepts `light`, `dark`, `system`, or `config`. Use `config` to restore the configured `window-theme`. |
 | Tab overview and colors | The native overview lists searchable titles. Right-click a tab to set or clear its color. The color follows the tab when reordered or moved to a new window. Live thumbnails remain planned. |
-| Inspector and session undo/redo | The native WGL inspector shows shared terminal state, input and PTY events. After 1.4.1, `undo` and `redo` restore closed windows, tabs and splits with their running programs for `undo-timeout`, and reverse new ones and pane moves. |
-| Distribution | Portable x64 ZIP and, after 1.4.1, a per-user installer. |
+| Inspector and session undo/redo | The native WGL inspector shows shared terminal state, input and PTY events. Since 1.4.2, `undo` and `redo` restore closed windows, tabs and splits with their running programs for `undo-timeout`, and reverse new ones and pane moves. |
+| Distribution | Portable x64 ZIP and, since 1.4.2, a per-user installer. |
 
 The Windows audit also covers clipboard ownership and malformed text,
 surface destruction during close confirmation, canceled graphics commands,
@@ -282,7 +298,7 @@ PowerShell prompt injection, and hidden-window visibility. See the
   the default `quit-after-last-window-closed` is true on Windows
 - `secure_input` — macOS EnableSecureEventInput only
 - Tab overview uses a searchable title list; live thumbnails are not implemented
-- Screen readers can read the visible terminal text after 1.4.1. Colors and
+- Screen readers can read the visible terminal text since 1.4.2. Colors and
   other text styles are not reported
 - The installer and the portable ZIP are not code-signed; signing and winget and
   Scoop listings are planned
