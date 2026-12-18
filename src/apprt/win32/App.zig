@@ -254,6 +254,13 @@ fn armUndoTimer(self: *App) void {
     _ = w32.SetTimer(hwnd, UNDO_TIMER_ID, @intCast(wait), null);
 }
 
+/// Drop every step. Used before a change that moves panes between tabs
+/// without recording a step, which the steps could not be applied after.
+pub fn clearUndo(self: *App) void {
+    self.undo.clear(self.core_app.alloc, self);
+    self.armUndoTimer();
+}
+
 /// Whether GhostWin keeps running once `window` is closed, so that a window
 /// kept for undo can still be restored. The macOS app decides the same way:
 /// a window is restorable until the application quits.
@@ -2398,6 +2405,8 @@ fn showDesktopNotification(self: *App, target: apprt.Target, title: []const u8, 
     const id: u64 = switch (target) {
         .app => 0,
         .surface => |core| blk: {
+            // A closed pane that waits for its undo step stays silent.
+            if (core.rt_surface.isKept()) return;
             core.rt_surface.has_desktop_notifications = true;
             break :blk core.id;
         },

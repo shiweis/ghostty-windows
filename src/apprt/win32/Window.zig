@@ -1849,6 +1849,25 @@ test "destroying a window drops the undo steps that hold its panes" {
     try testing.expectEqual(@as(usize, 1), first.tab_count);
 }
 
+test "merging tabs clears the undo steps" {
+    const testing = std.testing;
+    var t: UndoTest = undefined;
+    try t.init();
+    defer t.deinit();
+    const window = try t.newWindow();
+    var panes: [4]*Surface = undefined;
+    for (&panes, 0..) |*pane, i| pane.* = (try t.newTab(window, 10 + i, 1))[0];
+    const closed = panes[3].hwnd.?;
+    window.selectTabIndex(0);
+
+    try testing.expect(window.closeTabByIndex(3));
+    try testing.expect(t.app.undo.has(.undo));
+    try testing.expect(try window.mergeTabs(&.{ 0, 1 }, .right));
+    try testing.expect(!t.app.undo.has(.undo));
+    try testing.expect(!UndoTest.alive(closed));
+    try testing.expectEqual(@as(usize, 2), window.tab_count);
+}
+
 test "a zero undo-timeout ends a closed split at once" {
     const testing = std.testing;
     var t: UndoTest = undefined;
@@ -2471,6 +2490,8 @@ pub fn mergeTabs(
         if (idx >= self.tab_count or selected[idx]) return false;
         selected[idx] = true;
     }
+    // Merging moves panes between tabs without an undo step.
+    self.app.clearUndo();
 
     const anchor_idx = indices[0];
     const anchor_surface = self.tab_active_surface[anchor_idx];
@@ -2915,6 +2936,9 @@ pub fn moveTab(self: *Window, amount: isize) void {
 pub fn moveTabToNewWindow(self: *Window, surface: *Surface) !bool {
     if (self.is_quick_terminal or self.tab_count <= 1) return false;
     const tab_idx = self.findTabIndex(surface) orelse return false;
+    // Detaching moves a tab between windows without an undo step, and a
+    // pane that a step holds for this tab would stay a child of this window.
+    self.app.clearUndo();
 
     const alloc = self.app.core_app.alloc;
     const destination = try alloc.create(Window);
