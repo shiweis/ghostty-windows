@@ -876,8 +876,10 @@ pub fn closeSplitSurface(self: *Window, surface: *Surface) void {
     log.debug("closeSplitSurface: remove returned, new_tree nodes={}", .{new_tree.nodes.len});
 
     const was_pending = self.pending_tab_reveal != null and self.pending_tab_reveal == surface.hwnd;
+    // The tree before the close goes to the undo step, which keeps the
+    // closed pane and its process alive until the step expires.
     var old_tree = self.tab_trees[tab];
-    defer old_tree.deinit();
+    const tab_id = self.tab_labels[tab].id;
     self.tab_trees[tab] = new_tree;
 
     if (next_surface) |ns| {
@@ -890,8 +892,11 @@ pub fn closeSplitSurface(self: *Window, surface: *Surface) void {
             if (ns.hwnd) |h| _ = w32.SetFocus(h);
         }
         self.invalidateTabBar();
+        // Releases the pane when the step cannot be kept.
+        self.app.recordUndo(.{ .tree = .{ .tab_id = tab_id, .tree = old_tree, .focus = surface } });
     } else {
         log.debug("closeSplitSurface: no next surface, closing tab", .{});
+        old_tree.deinit();
         _ = self.closeTabByIndex(tab);
     }
 }
@@ -1291,6 +1296,8 @@ test "closed splits and tabs destroy their pane windows while the window stays o
     };
     defer app.config.deinit();
     app.config.@"window-show-tab-bar" = .never;
+    // With undo on, a closed pane lives until its undo step expires.
+    app.config.@"undo-timeout" = .{ .duration = 0 };
     var window: Window = .{ .app = &app, .hwnd = parent };
     defer for (window.tab_trees[0..window.tab_count]) |*tree| tree.deinit();
 
@@ -1342,6 +1349,229 @@ test "closed splits and tabs destroy their pane windows while the window stays o
     }
     try testing.expect(User32.IsWindow(hwnds[2]) != 0);
     try testing.expect(User32.IsWindow(parent) != 0);
+}
+
+/// Windows and panes for the undo tests. The panes have real windows whose
+/// class runs the pane window procedure, because a released pane's window is
+/// destroyed from the message loop. The top-level windows are plain: closing
+/// one for real destroys its window without freeing the `Window`, which this
+/// fixture owns.
+const UndoTest = struct {
+    const wide = std.unicode.utf8ToUtf16LeStringLiteral;
+    const class = wide("GhosttyUndoTestPane");
+    const User32 = struct {
+        extern "user32" fn IsWindow(hWnd: ?w32.HWND) callconv(.winapi) i32;
+    };
+
+    alloc: std.mem.Allocator,
+    instance: w32.HINSTANCE,
+    core: @import("../../App.zig"),
+    app: App,
+    windows: std.ArrayList(*Window) = .empty,
+
+    /// Initialized in place: `app` points at `core`.
+    fn init(self: *UndoTest) !void {
+        const alloc = std.testing.allocator;
+        const instance = w32.GetModuleHandleW(null) orelse return error.Win32Error;
+        if (w32.RegisterClassExW(&.{
+            .cbSize = @sizeOf(w32.WNDCLASSEXW),
+            .style = 0,
+            .lpfnWndProc = &App.surfaceWndProc,
+            .cbClsExtra = 0,
+            .cbWndExtra = 0,
+            .hInstance = instance,
+            .hIcon = null,
+            .hCursor = null,
+            .hbrBackground = null,
+            .lpszMenuName = null,
+            .lpszClassName = class,
+            .hIconSm = null,
+        }) == 0) return error.Win32Error;
+        errdefer _ = w32.UnregisterClassW(class, instance);
+        self.alloc = alloc;
+        self.instance = instance;
+        self.windows = .empty;
+        try self.core.init(alloc);
+        errdefer self.core.deinit();
+        self.app = .{
+            .core_app = &self.core,
+            .hinstance = instance,
+            .config = try @import("../../config.zig").Config.default(alloc),
+        };
+        self.app.config.@"window-show-tab-bar" = .never;
+    }
+
+    fn deinit(self: *UndoTest) void {
+        const alloc = self.alloc;
+        self.app.undo.clear(alloc, &self.app);
+        for (self.windows.items) |window| {
+            for (window.tab_trees[0..window.tab_count]) |*tree| tree.deinit();
+            if (window.hwnd) |hwnd| {
+                pump(hwnd);
+                if (User32.IsWindow(hwnd) != 0) _ = w32.DestroyWindow(hwnd);
+            }
+            alloc.destroy(window);
+        }
+        self.windows.deinit(alloc);
+        self.app.windows.deinit(alloc);
+        self.app.closed_windows.deinit(alloc);
+        self.app.config.deinit();
+        self.core.deinit();
+        _ = w32.UnregisterClassW(class, self.instance);
+    }
+
+    /// A top-level window that the app lists.
+    fn newWindow(self: *UndoTest) !*Window {
+        const alloc = self.alloc;
+        const hwnd = w32.CreateWindowExW(0, wide("STATIC"), wide(""), w32.WS_POPUP, 0, 0, 240, 160, null, null, self.instance, null) orelse
+            return error.Win32Error;
+        errdefer _ = w32.DestroyWindow(hwnd);
+        const result = try alloc.create(Window);
+        errdefer alloc.destroy(result);
+        result.* = .{ .app = &self.app, .hwnd = hwnd };
+        try self.windows.append(alloc, result);
+        errdefer _ = self.windows.pop();
+        try self.app.windows.append(alloc, result);
+        return result;
+    }
+
+    /// A new tab of `owner` with `count` panes side by side. Returns the
+    /// panes, which the tab's tree owns.
+    fn newTab(self: *UndoTest, owner: *Window, id: u64, comptime count: usize) ![count]*Surface {
+        const alloc = self.alloc;
+        var panes: [count]*Surface = undefined;
+        const idx = owner.tab_count;
+        for (&panes, 0..) |*pane, i| {
+            const hwnd = w32.CreateWindowExW(0, class, wide(""), w32.WS_CHILD, 0, 0, 120, 80, owner.hwnd, null, self.instance, null) orelse
+                return error.Win32Error;
+            pane.* = try alloc.create(Surface);
+            pane.*.* = .{ .app = &self.app, .hwnd = hwnd, .parent_window = owner };
+            _ = w32.SetWindowLongPtrW(hwnd, w32.GWLP_USERDATA, @bitCast(@intFromPtr(pane.*)));
+            var leaf = SplitTree(Surface).init(alloc, pane.*) catch |err| {
+                alloc.destroy(pane.*);
+                return err;
+            };
+            if (i == 0) {
+                owner.tab_trees[idx] = leaf;
+                owner.tab_active_surface[idx] = pane.*;
+                owner.tab_labels[idx] = .{ .id = id };
+                owner.tab_count += 1;
+            } else {
+                defer leaf.deinit();
+                const tree = &owner.tab_trees[idx];
+                const split = try tree.split(alloc, tree.locate(panes[i - 1]).?, .right, 0.5, &leaf);
+                tree.deinit();
+                tree.* = split;
+            }
+        }
+        return panes;
+    }
+
+    /// Run the messages queued for a window, which destroy a released pane.
+    fn pump(hwnd: w32.HWND) void {
+        var msg: w32.MSG = undefined;
+        while (w32.PeekMessageW(&msg, hwnd, 0, 0, w32.PM_REMOVE) != 0) {
+            if (msg.message == w32.WM_QUIT) {
+                // A quit pending from elsewhere matches any filter.
+                w32.PostQuitMessage(@bitCast(@as(u32, @truncate(msg.wParam))));
+                return;
+            }
+            _ = w32.DispatchMessageW(&msg);
+        }
+    }
+
+    fn alive(hwnd: w32.HWND) bool {
+        pump(hwnd);
+        return User32.IsWindow(hwnd) != 0;
+    }
+
+    fn visible(hwnd: w32.HWND) bool {
+        return w32.GetWindowLongW(hwnd, w32.GWL_STYLE) & w32.WS_VISIBLE_STYLE != 0;
+    }
+};
+
+test "undo restores a closed split with the same pane window and redo closes it again" {
+    const testing = std.testing;
+    var t: UndoTest = undefined;
+    try t.init();
+    defer t.deinit();
+    const window = try t.newWindow();
+    const panes = try t.newTab(window, 7, 2);
+    const kept = panes[1].hwnd.?;
+    window.layoutSplits();
+
+    window.closeSplitSurface(panes[1]);
+    try testing.expect(!window.tab_trees[0].isSplit());
+    try testing.expectEqual(panes[0], window.tab_active_surface[0]);
+    // The closed pane is kept: its window still exists and is hidden.
+    try testing.expect(UndoTest.alive(kept));
+    try testing.expect(!UndoTest.visible(kept));
+    try testing.expect(panes[1].isKept());
+    try testing.expect(t.app.undo.has(.undo));
+
+    try testing.expect(t.app.applyUndo(.undo, 0));
+    try testing.expect(window.tab_trees[0].isSplit());
+    try testing.expectEqual(panes[1], window.tab_active_surface[0]);
+    try testing.expectEqual(kept, panes[1].hwnd.?);
+    try testing.expect(UndoTest.visible(kept));
+    try testing.expect(!t.app.undo.has(.undo));
+    try testing.expect(t.app.undo.has(.redo));
+
+    try testing.expect(t.app.applyUndo(.redo, 0));
+    try testing.expect(!window.tab_trees[0].isSplit());
+    try testing.expectEqual(panes[0], window.tab_active_surface[0]);
+    try testing.expect(UndoTest.alive(kept));
+    try testing.expect(!UndoTest.visible(kept));
+
+    // Expiry ends the kept pane.
+    t.app.expireUndo(std.math.maxInt(u64));
+    try testing.expect(!t.app.undo.has(.undo));
+    try testing.expect(!UndoTest.alive(kept));
+    try testing.expect(UndoTest.alive(panes[0].hwnd.?));
+}
+
+test "undo removes a new split and redo brings back the same pane" {
+    const testing = std.testing;
+    var t: UndoTest = undefined;
+    try t.init();
+    defer t.deinit();
+    const alloc = t.alloc;
+    const window = try t.newWindow();
+    const panes = try t.newTab(window, 7, 2);
+    window.layoutSplits();
+
+    // newSplit needs a real terminal, so record what it records: the tree
+    // before the split, which holds the first pane only.
+    var before = try SplitTree(Surface).init(alloc, panes[0]);
+    window.tab_active_surface[0] = panes[1];
+    t.app.recordUndo(.{ .tree = .{ .tab_id = 7, .tree = before, .focus = panes[0] } });
+    before = .empty;
+
+    try testing.expect(t.app.applyUndo(.undo, 0));
+    try testing.expect(!window.tab_trees[0].isSplit());
+    try testing.expectEqual(panes[0], window.tab_active_surface[0]);
+    try testing.expect(UndoTest.alive(panes[1].hwnd.?));
+    try testing.expect(!UndoTest.visible(panes[1].hwnd.?));
+
+    try testing.expect(t.app.applyUndo(.redo, 0));
+    try testing.expect(window.tab_trees[0].isSplit());
+    try testing.expectEqual(panes[1], window.tab_active_surface[0]);
+    try testing.expect(UndoTest.visible(panes[1].hwnd.?));
+}
+
+test "a zero undo-timeout ends a closed split at once" {
+    const testing = std.testing;
+    var t: UndoTest = undefined;
+    try t.init();
+    defer t.deinit();
+    t.app.config.@"undo-timeout" = .{ .duration = 0 };
+    const window = try t.newWindow();
+    const panes = try t.newTab(window, 7, 2);
+    const closed = panes[1].hwnd.?;
+
+    window.closeSplitSurface(panes[1]);
+    try testing.expect(!t.app.undo.has(.undo));
+    try testing.expect(!UndoTest.alive(closed));
 }
 
 fn tabIndexForHwnd(self: *const Window, handle: ?w32.HWND) ?usize {
@@ -2161,9 +2391,8 @@ pub fn newSplit(self: *Window, direction: SplitTree(Surface).Split.Direction) !v
         &insert_tree,
     );
 
-    // Replace old tree.
-    var old_tree = self.tab_trees[tab];
-    old_tree.deinit();
+    // Replace old tree. It goes to the undo step.
+    const old_tree = self.tab_trees[tab];
     self.tab_trees[tab] = new_tree;
 
     // Focus the new surface.
@@ -2172,6 +2401,7 @@ pub fn newSplit(self: *Window, direction: SplitTree(Surface).Split.Direction) !v
 
     self.layoutSplits();
     if (new_surface.hwnd) |h| _ = w32.SetFocus(h);
+    self.app.recordUndo(.{ .tree = .{ .tab_id = self.tab_labels[tab].id, .tree = old_tree, .focus = active_surface } });
 }
 
 /// Transfer the live pane to an edge of the destination pane.
@@ -2559,15 +2789,65 @@ pub fn dropUndoOp(app: *App, op: UndoOp) void {
 
 /// Whether the target of an operation still exists.
 pub fn validUndoOp(app: *App, op: *const UndoOp) bool {
-    _ = app;
-    _ = op;
-    return false;
+    return switch (op.*) {
+        .tree => |*held| tabById(app, held.tab_id) != null,
+        else => false,
+    };
 }
 
-/// Apply an operation and return its inverse. Takes ownership of `op`.
+/// Apply an operation and return its inverse. Takes ownership of `op`. The
+/// caller hides the panes that left every tab and lays the windows out
+/// (App.undoSweep) once the whole step is applied.
 pub fn applyUndoOp(app: *App, op: UndoOp) ?UndoOp {
-    dropUndoOp(app, op);
-    return null;
+    switch (op) {
+        .tree => |held| {
+            const target = tabById(app, held.tab_id) orelse {
+                dropUndoOp(app, op);
+                return null;
+            };
+            const window = target.window;
+            const idx = target.index;
+            window.adoptPanes(&held.tree) catch |err| {
+                log.err("could not restore a split: {}", .{err});
+                dropUndoOp(app, op);
+                return null;
+            };
+            window.cancelTabRename();
+            const replaced = window.tab_trees[idx];
+            const replaced_focus = window.tab_active_surface[idx];
+            window.tab_trees[idx] = held.tree;
+            var first = held.tree.iterator();
+            const focus = held.focus orelse first.next().?.view;
+            window.tab_active_surface[idx] = focus;
+            if (idx == window.active_tab) {
+                // The pane that displays the tab, or that it waits for, can
+                // have left it.
+                window.cancelPendingTabReveal(idx);
+                window.displayed_tab = focus.hwnd;
+            }
+            window.refreshTabTitle(idx);
+            if (idx == window.active_tab and !window.tab_overview.active) {
+                if (focus.hwnd) |h| _ = w32.SetFocus(h);
+            }
+            window.invalidateTabBar();
+            return .{ .tree = .{ .tab_id = held.tab_id, .tree = replaced, .focus = replaced_focus } };
+        },
+        else => {
+            dropUndoOp(app, op);
+            return null;
+        },
+    }
+}
+
+/// Make every pane of `tree` a child of this window.
+fn adoptPanes(self: *Window, tree: *const SplitTree(Surface)) !void {
+    const hwnd = self.hwnd orelse return error.Win32Error;
+    var it = tree.iterator();
+    while (it.next()) |entry| {
+        if (entry.view.parent_window == self) continue;
+        try entry.view.reparentNativeWindows(hwnd);
+        entry.view.parent_window = self;
+    }
 }
 
 /// Destroy a window that was kept for undo.
