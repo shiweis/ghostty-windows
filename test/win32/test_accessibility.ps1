@@ -260,7 +260,7 @@ $script = Join-Path $taskDir 'start.cmd'
 [IO.File]::WriteAllText($script, "@echo off`r`nprompt `$`$`$S`r`ntitle reader-test`r`ncls`r`necho alpha beta`r`necho.`r`necho gamma delta`r`n")
 $arguments = '--config-default-files=false --auto-update=off --shell-integration=none --confirm-close-surface=false' +
     ' --window-width=60 --window-height=16 --keybind=f8=new_split:right --keybind=f7=goto_split:left --keybind=f6=goto_split:right' +
-    ' --keybind=f9=new_tab --keybind=f5=close_surface' +
+    ' --keybind=f9=new_tab --keybind=f5=close_surface --undo-timeout=1s' +
     ' --command="cmd.exe /d /q /k ' + $script + '"'
 $proc = $null
 $client = $null
@@ -379,14 +379,15 @@ try {
     Wait-For { $client.Read($second) -match '\nhidden\n' } 'output of a hidden pane'
     Write-Output 'PASS=a hidden pane stays readable'
 
-    # Objects of a closed pane fail, and do not take the app with them.
+    # Objects of a closed pane fail, and do not take the app with them. The
+    # pane lives on while the close can be undone, so they fail only after
+    # undo-timeout.
     $kept = $client.Document($third)
     Wait-For { $client.Read($third) -match 'gamma delta' } 'output of the third pane'
     [OwnedTestWindows]::Key($third, 0x74) # F5
     Wait-For { @(Panes).Count -eq 2 } 'closed tab'
-    $error1 = $null
-    try { [void]$kept.Text() } catch { $error1 = $_.Exception }
-    Assert-True ($null -ne $error1) 'a range of a closed pane fails'
+    Wait-For { try { [void]$kept.Text(); $false } catch { $true } } 'a range of a closed pane fails'
+    Write-Output 'PASS=a range of a closed pane fails'
     Assert-True ([UiaClient]::Responds($window)) 'the window responds after closing a pane that a client reads'
     Assert-True ($client.Read($first) -match 'alpha|echo') 'the other panes stay readable'
 
